@@ -1,18 +1,38 @@
+import 'dart:io';
+
+import 'package:sx_api/sx_api.dart';
+
+import '../../audio/music_runner.dart';
+import '../../dmx/enttec_pro.dart';
+import '../../dmx/helper_dmx.dart';
+import '../../dmx/nova.dart';
+import '../../player/player_show.dart';
 import '../../show/show_env.dart';
+import '../../sx/desktop_sx_app.dart';
+import '../../sx/sx_app.dart';
 import '../../system/laptop.dart';
+import '../../tools/player_check.dart';
 import '../../tools/preshow.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
 final _fixKey = RegExp(r'^(sleep|usb|restart)$', caseSensitive: false);
 
-/// The Pre-show Check. A test can hand the engine its own [Laptop] with
-/// `engine.provide<Laptop>(...)`.
+/// The Pre-show Check, with the SX Player's lines after the old tool's
+/// (`playerCheck`). A test can hand the engine its own [Laptop] with
+/// `engine.provide<Laptop>(...)`, and its own [PlayerCheckFacts] with
+/// `engine.provide<PlayerCheckFacts>(...)`.
 void registerPreshowRoutes(Engine e) {
   Laptop? real;
   Laptop laptop() => e.find<Laptop>() ?? (real ??= Laptop());
 
-  e.api.get('/api/pre', (req) => preshowCheck(e.show(), laptop()));
+  e.api.get('/api/pre', (req) async {
+    final env = e.show();
+    final l = _AskOnce(laptop());
+    final r = preshowCheck(env, l);
+    final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env);
+    return PreReport(show: r.show, items: [...r.items, ...playerCheck(env, facts, l.windows ? l.facts() : null)]);
+  });
 
   e.api.post('/api/pre/fix', (req) {
     final key = bodyText(req.body['key']);
@@ -20,3 +40,47 @@ void registerPreshowRoutes(Engine e) {
     return preshowFix(laptop(), key);
   });
 }
+
+/// Asks the operating system once per check: the old tool's lines and the
+/// SX Player's read the same facts, and asking takes a second or two.
+class _AskOnce implements Laptop {
+  _AskOnce(this._l);
+
+  final Laptop _l;
+  LaptopFacts? _f;
+
+  @override
+  bool get windows => _l.windows;
+
+  @override
+  LaptopFacts facts() => _f ??= _l.facts();
+
+  @override
+  String fix(LaptopFix f) => _l.fix(f);
+}
+
+/// What the SX Player's lines need, asked from this computer. Opens nothing:
+/// the DMX interface and ShowXpress stay as they are.
+Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env) async {
+  Json? buttons;
+  try {
+    buttons = playerList(env);
+  } on Object {
+    buttons = null;
+  }
+  return PlayerCheckFacts(
+    dmx: e.dmx.spec,
+    sxInstalled: _sxInstalled(e.sx),
+    serialPorts: serialPortNames(),
+    novaRunning: Platform.isWindows && await novaRunning(),
+    music: e.find<MusicRunner>()?.status(),
+    buttons: buttons,
+  );
+}
+
+/// ShowXpress is on this computer, so the safety handover can open it.
+bool _sxInstalled(SxApp sx) => switch (sx) {
+  DesktopSxApp(os: final WindowsSx w) => w.exe() != null,
+  DesktopSxApp(os: MacSx()) => findSxMacFolder() != null,
+  _ => false,
+};

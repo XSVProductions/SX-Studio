@@ -94,7 +94,7 @@ void main() {
   }
 
   group('phone', () {
-    test("a phone is kept off exactly the old server's six routes, and the new DMX output setting", () {
+    test("a phone is kept off exactly the old server's six routes, and the new DMX output and show file settings", () {
       final never = {
         for (final r in engine.api.routes)
           if (!r.phone) r.path,
@@ -103,6 +103,8 @@ void main() {
         '/api/update/install', '/api/phone', '/api/phone/set', '/api/phone/pin', '/api/phone/unpair', '/api/open',
         // new in the Flutter app: which interface this computer sends DMX through
         '/api/dmx-output', '/api/dmx-output/save', '/api/dmx-output/find', '/api/dmx-output/check',
+        // and whether the SX Player plays from SX Studio's own show file
+        '/api/show-file', '/api/show-file/save', '/api/show-file/build',
       });
     });
 

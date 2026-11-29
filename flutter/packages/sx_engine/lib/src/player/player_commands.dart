@@ -1,3 +1,5 @@
+import 'sx_show.dart';
+
 /// What can be asked of the running player. These were lines on the old
 /// player's stdin (see the top of `player.ps1`). Now they are messages to
 /// the player's isolate, so they are plain values.
@@ -150,4 +152,13 @@ class AddButtonCommand extends PlayerCommand {
 class RemoveButtonCommand extends PlayerCommand {
   const RemoveButtonCommand(this.sec);
   final String sec;
+}
+
+/// A newer .sxshow of the show playing: scenes and movements come from it
+/// from their next press on, as an edited file does when playing from the
+/// show's own files. The live board stays as it was at the start, as it does
+/// there too. New in SX Studio.
+class ShowFileCommand extends PlayerCommand {
+  const ShowFileCommand(this.show);
+  final SxShow show;
 }

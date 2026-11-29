@@ -626,17 +626,20 @@ List<MovePt> moveSorted(List<MovePt> p) {
 }
 
 /// A value graph at [x] (0..65535 = once round). [s] comes from [moveSorted].
-/// Port of `ValAt` (player.ps1) and `mvValAt`.
+/// Port of `ValAt` (player.ps1) and `mvValAt`, with Jump as ShowXpress plays
+/// it: the next point's value as soon as it leaves a point (the old ones were
+/// a point late).
 double moveValAt(List<MovePt> s, int tr, double x) {
   final n = s.length;
   if (n == 0) return 0;
-  if (n == 1 || x <= s[0].$1) return s[0].$2.toDouble();
+  if (n == 1) return s[0].$2.toDouble();
+  if (x <= s[0].$1) return s[tr == 0 ? 1 : 0].$2.toDouble();
   if (x >= s[n - 1].$1) return s[n - 1].$2.toDouble();
   var j = 0;
   while (j < n - 2 && x >= s[j + 1].$1) {
     j++;
   }
-  if (tr == 0) return s[j].$2.toDouble();
+  if (tr == 0) return s[j + 1].$2.toDouble();
   final w = s[j + 1].$1 - s[j].$1;
   final t = w > 0 ? (x - s[j].$1) / w : 0.0;
   if (tr == 1) return s[j].$2 + (s[j + 1].$2 - s[j].$2) * t;
@@ -666,8 +669,10 @@ double moveValAt(List<MovePt> s, int tr, double x) {
   return (x, y);
 }
 
-/// How far round head [k] is, [el] ms after the start (whole part = rounds done). Port of `mvPhase`.
-double movePhase(MoveSecState w, int k, double el) => el / math.max(100, w.dur * 100) - k * w.shift / 100;
+/// How far round head [k] is, [el] ms after the start (whole part = rounds done).
+/// Port of `mvPhase`, with Shift the way ShowXpress plays it: each head further
+/// on, not behind as in the old app.
+double movePhase(MoveSecState w, int k, double el) => el / math.max(100, w.dur * 100) + k * w.shift / 100;
 
 /// .NET `Math.Round` (halves to even), clamped to 16 bits. Port of `C16` (player.ps1).
 int _c16(double v) {

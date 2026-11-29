@@ -67,6 +67,9 @@ class Script {
   Json? auto;
   Json? status;
   Json? event;
+
+  /// When the engine hands over by itself, '' when it won't.
+  var handAt = '';
   Json layout = {'pages': [], 'order': {}, 'hidden': [], 'collapsed': [], 'custom': []};
 
   /// What `/api/lab/start` answers. Null: a plain success.
@@ -116,7 +119,10 @@ class Script {
           'settings': {'playerLayout': layout},
         };
       case '/api/lab/status':
-        j = {'ok': true, 'running': running, 'status': running ? status : null, 'event': event};
+        j = {'ok': true, 'running': running, 'status': running ? status : null, 'event': event, if (handAt.isNotEmpty) 'handAt': handAt};
+      case '/api/lab/handat':
+        handAt = body.isEmpty ? '' : '2026-11-29T20:30:00.0000000+00:00';
+        j = {'ok': true};
       case '/api/lab/snap':
         j = {'ok': true, 'titles': snapTitles.length == 1 ? snapTitles.first : snapTitles};
       case '/api/sx/close':

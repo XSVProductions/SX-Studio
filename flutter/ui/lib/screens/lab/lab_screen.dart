@@ -10,6 +10,7 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'compare_card.dart';
+import 'hand_later.dart';
 import 'lab_board.dart';
 import 'lab_dialogs.dart';
 import 'lab_live.dart';
@@ -85,6 +86,9 @@ class _LabScreenState extends State<LabScreen> {
   Note? _err;
   var _lastPlayErr = '';
   var _reopen = false;
+
+  /// When the engine hands over to ShowXpress by itself, '' when it won't.
+  var _handAt = '';
 
   /// A phone or tablet runs this screen (the old PH, from `/api/settings`).
   /// ShowXpress is the laptop's, so the phone doesn't offer to reopen it.
@@ -240,6 +244,10 @@ class _LabScreenState extends State<LabScreen> {
     if (r != null && g == _gen) {
       _running = r.running;
       _st = r.status;
+      if (r.handAt != _handAt) {
+        _handAt = r.handAt;
+        setState(() {});
+      }
       final before = _ev;
       _event(r.event);
       if (was != _running) {
@@ -659,6 +667,64 @@ class _LabScreenState extends State<LabScreen> {
 
   bool get _autoRunning => _app.status?.auto?.running ?? false;
 
+  /// Sets when the player hands over to ShowXpress by itself.
+  Future<void> _setLater() async {
+    final pick = await showDialog<HandLater>(context: context, builder: (_) => const HandLaterDialog());
+    if (pick == null || !mounted) return;
+    ToolResult r;
+    try {
+      r = await _client.labHandAt(mins: pick.mins, at: pick.at);
+    } on ApiException catch (e) {
+      r = ToolResult.failed(e.message);
+    }
+    if (!mounted) return;
+    if (!r.ok) {
+      await showFailure(context, r.error);
+      return;
+    }
+    _pollNow();
+  }
+
+  /// The player keeps playing until someone hands over.
+  Future<void> _cancelLater() async {
+    try {
+      await _client.labHandAt();
+    } on ApiException {
+      // the next poll shows what the engine has
+    }
+    _pollNow();
+  }
+
+  /// Hand over later, or once one is set, its time and Cancel.
+  Widget _later() {
+    final at = DateTime.tryParse(_handAt)?.toLocal();
+    if (at == null) return MiniButton('Hand over later', icon: Icons.schedule, onPressed: _setLater);
+    // a Wrap, so on a phone Cancel goes under the time instead of off the edge
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: Sx.tint(Sx.amber, radius: 99),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.schedule, size: 15, color: Sx.amber),
+              const SizedBox(width: 6),
+              Text(
+                'Hands over at ${clockOf(at)}',
+                style: TextStyle(color: Sx.amber, fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+        MiniButton('Cancel', onPressed: _cancelLater),
+      ],
+    );
+  }
+
   /// Stops the player (lbStop). Asks first while something plays.
   Future<void> _stop() async {
     final reo = !_phone && _reopen;
@@ -996,7 +1062,15 @@ class _LabScreenState extends State<LabScreen> {
               ),
             ],
           ),
-          MiniButton('Reload the show', onPressed: busy ? null : _load),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              // before a gig on the player: the gear, the laptop and what takes over if it stops
+              MiniButton('Pre-show check', icon: Icons.checklist, onPressed: () => AppScope.read(context).go('pre')),
+              MiniButton('Reload the show', onPressed: busy ? null : _load),
+            ],
+          ),
         ],
       );
     }
@@ -1055,6 +1129,7 @@ class _LabScreenState extends State<LabScreen> {
                   ],
                 ),
               ),
+            _later(),
             Tooltip(
               message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
               child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),

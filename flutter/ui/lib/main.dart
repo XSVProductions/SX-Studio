@@ -10,6 +10,7 @@ import 'package:sx_api/sx_api.dart';
 import 'app_state.dart';
 import 'boot/boot.dart';
 import 'boot/desktop_window.dart';
+import 'quit_guard.dart';
 import 'shell.dart';
 import 'theme.dart';
 
@@ -70,13 +71,50 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
   late ThemeMode _themeMode = widget.themeMode;
 
   /// Quitting the app (not closing its window, see [_closed]) stops the
-  /// lights the engine is driving first.
+  /// lights the engine is driving first. While the SX Player or the Auto Show
+  /// runs it asks first ([_mayQuit]).
   late final _exit = AppLifecycleListener(
     onExitRequested: () async {
+      if (!await _mayQuit()) return AppExitResponse.cancel;
       await shutdown();
       return AppExitResponse.exit;
     },
   );
+
+  /// The open window's navigator, for asking before quitting.
+  final _nav = GlobalKey<NavigatorState>();
+  var _asking = false;
+
+  /// True to quit. While the SX Player or the Auto Show runs, shows the window
+  /// (Cmd+Q works with it closed on a Mac) and asks, as quitting would stop
+  /// them. Quits as before when the engine doesn't answer or no window comes up.
+  Future<bool> _mayQuit() async {
+    if (!widget.desktop) return true;
+    if (_asking) return false;
+    _asking = true;
+    try {
+      final what = await quitStops(widget.client);
+      if (what == null) return true;
+      if (_page == null) {
+        try {
+          await windowChannel.invokeMethod<void>('show');
+        } on MissingPluginException {
+          // a runner without it: nothing to ask in
+        } on PlatformException {
+          // the same
+        }
+      }
+      // the page comes back on the runner's `opened`, a frame or two later
+      for (var i = 0; i < 40 && _nav.currentState?.overlay == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      final context = _nav.currentState?.overlay?.context;
+      if (context == null || !context.mounted) return true;
+      return await askQuit(context, what);
+    } finally {
+      _asking = false;
+    }
+  }
 
   @override
   void initState() {
@@ -171,7 +209,7 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
       // a new page each time the window opens again, as the old one was
       key: ObjectKey(page),
       state: page,
-      child: MaterialApp(title: 'SX Studio', debugShowCheckedModeBanner: false, theme: sxTheme(), home: const Shell()),
+      child: MaterialApp(navigatorKey: _nav, title: 'SX Studio', debugShowCheckedModeBanner: false, theme: sxTheme(), home: const Shell()),
     );
   }
 }

@@ -570,9 +570,12 @@ void main() {
           ]),
         );
       final ps = writePsScript(p.join(tmp.path, 'pin.ps1'), _pinScript);
+      // the old player, corrected to play like ShowXpress as the SX Player does
+      final fixedPlayer = File(p.join(tmp.path, 'player.ps1'))
+        ..writeAsStringSync(withShowXpressFixes(File(p.join(oldSrcPath!, 'player.ps1')).readAsStringSync()));
       final r = await Process.run(
         pwshPath!,
-        ['-NoProfile', '-NonInteractive', '-File', ps.path, '-Root', realShowPath!, '-Job', job.path, '-Player', p.join(oldSrcPath!, 'player.ps1')],
+        ['-NoProfile', '-NonInteractive', '-File', ps.path, '-Root', realShowPath!, '-Job', job.path, '-Player', fixedPlayer.path],
         stdoutEncoding: utf8,
         stderrEncoding: utf8,
       );

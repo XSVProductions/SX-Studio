@@ -523,3 +523,27 @@ void parityTest(
     if (diff.isNotEmpty) fail('Files differ after the run.\n$diff');
   });
 }
+
+/// The old player's source with the SX Player's three ShowXpress corrections
+/// (see `stepMs`, `headPhase` and `_valAt` in `player_files.dart`), so the
+/// old-versus-new tests still check everything else number for number. Each
+/// was measured on ShowXpress's own Art-Net on 2026-11-29. Throws when
+/// player.ps1 no longer has a line to correct.
+String withShowXpressFixes(String playerPs1) {
+  const fixes = [
+    ('len[i] = Math.Max(10, cs * 10);', 'len[i] = Math.Max(50, (cs * 10 + 49) / 50 * 50);'),
+    (
+      'int n = v.X.Length; if (n == 1 || x <= v.X[0]) return v.Y[0];',
+      'int n = v.X.Length; if (n == 1) return v.Y[0]; if (x <= v.X[0]) return v.Y[v.Tr == 0 ? 1 : 0];',
+    ),
+    ('if (v.Tr == 0) return v.Y[j];', 'if (v.Tr == 0) return v.Y[j + 1];'),
+    ('el / P.Dur - h.K * P.Shift / 100.0', 'el / P.Dur + h.K * P.Shift / 100.0'),
+    ('el / v.Dur - h.K * v.Shift / 100.0', 'el / v.Dur + h.K * v.Shift / 100.0'),
+  ];
+  var s = playerPs1;
+  for (final (from, to) in fixes) {
+    if (!s.contains(from)) throw StateError('player.ps1 changed: "$from" was not found');
+    s = s.replaceFirst(from, to);
+  }
+  return s;
+}

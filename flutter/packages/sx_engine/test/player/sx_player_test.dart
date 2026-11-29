@@ -52,6 +52,17 @@ void main() {
     expect(pl.send(const AllOffCommand()), isFalse);
   });
 
+  test('caughtUp: a status only counts once it shows every command sent', () async {
+    final pl = await start();
+    final seen = <(bool, int)>[];
+    pl.onStatus((s) => seen.add((pl.caughtUp, (s['on']! as List).length)));
+    pl.send(const PressCommand('page1_button1'));
+    expect(pl.caughtUp, isFalse, reason: 'sent, not applied yet');
+    await until(() => pl.caughtUp);
+    expect(seen.where((e) => e.$1).first.$2, 1, reason: 'the first caught-up status already shows RED on');
+    expect(seen.where((e) => !e.$1).every((e) => e.$2 == 0), isTrue);
+  });
+
   test('a refusal goes into the status, like a bad stdin line did', () async {
     final pl = await start();
     pl.send(const TitleOnCommand('NOT A BUTTON'));

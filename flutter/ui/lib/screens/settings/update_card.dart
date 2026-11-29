@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
+import '../../quit_guard.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'settings_bits.dart';
@@ -17,7 +18,12 @@ Future<void> startUpdate(BuildContext context, UpdateInfo u) async {
   final how = u.mac
       ? "SX Studio closes and the Mac installer opens. Follow it, and SX Studio opens again when it's done."
       : 'SX Studio closes and opens again by itself in a few seconds.';
-  if (!await confirm(context, 'Update to version ${u.latest}?', "Downloads it from GitHub and installs it. $how Your show isn't touched.", 'Update')) return;
+  // while the SX Player or the Auto Show runs, say what updating does to the lights
+  final stops = await quitStops(app.client);
+  if (!context.mounted) return;
+  final warn = stops == null ? '' : '\n\n${quitWarning(stops, update: true)}';
+  final yes = stops == null ? 'Update' : 'Update anyway';
+  if (!await confirm(context, 'Update to version ${u.latest}?', "Downloads it from GitHub and installs it. $how Your show isn't touched.$warn", yes)) return;
   if (!context.mounted) return;
   final line = ValueNotifier('Downloading the update...');
   unawaited(

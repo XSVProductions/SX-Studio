@@ -317,6 +317,9 @@ enum LabEventKind {
 
   /// The player stopped by itself and was started again.
   restart,
+
+  /// A handover set for later is under a minute away.
+  soon,
 }
 
 /// The latest player event. The screen shows it once, when [n] changes.
@@ -343,7 +346,7 @@ class LabEvent {
 
 /// `GET /api/lab/status`, polled while the screen is open.
 class LabStatus {
-  const LabStatus({required this.running, this.status, this.event});
+  const LabStatus({required this.running, this.status, this.event, this.handAt = ''});
 
   factory LabStatus.fromJson(Json j) => LabStatus(
     running: j.boolean('running'),
@@ -355,6 +358,7 @@ class LabStatus {
       final e? => LabEvent.fromJson(e),
       null => null,
     },
+    handAt: j.strOrNull('handAt') ?? '',
   );
 
   final bool running;
@@ -366,7 +370,11 @@ class LabStatus {
   /// Null until the first event since the server started.
   final LabEvent? event;
 
-  Json toJson() => {'ok': true, 'running': running, 'status': status?.toJson(), 'event': event?.toJson()};
+  /// When the player hands over to ShowXpress by itself, as
+  /// `ToString('o')`, or '' when it won't.
+  final String handAt;
+
+  Json toJson() => {'ok': true, 'running': running, 'status': status?.toJson(), 'event': event?.toJson(), if (handAt.isNotEmpty) 'handAt': handAt};
 }
 
 /// The answer to `/api/lab/start`.
@@ -639,4 +647,8 @@ extension LabApi on SxClient {
 
   /// Stops the player. The lights go out.
   Future<ToolResult> labStop() => run('/api/lab/stop');
+
+  /// Hands over to ShowXpress in [mins] minutes, or at [at] ('20:30', the next
+  /// time the clock says so). Neither cancels a handover set before.
+  Future<ToolResult> labHandAt({int? mins, String? at}) => run('/api/lab/handat', {'mins': ?mins, 'at': ?at});
 }

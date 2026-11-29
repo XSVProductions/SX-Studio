@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,9 @@ import 'package:sx_studio/shell.dart';
 /// A pretend engine that counts the window's status polls and keeps POSTs.
 class _Engine {
   var polls = 0;
+
+  /// The SX Player plays.
+  var play = false;
   final posts = <String>[];
 
   late final mock = MockClient((r) async {
@@ -26,6 +30,7 @@ class _Engine {
           'ok': true,
           'open': false,
           'q': {'items': <Object>[], 'reopen': true},
+          'play': play,
         };
       }(),
       '/api/settings' => {'ok': true, 'settings': const SxSettings().toJson(), 'ver': '2.0.0', 'phone': false},
@@ -93,6 +98,87 @@ void main() {
       await window(tester, 'closed');
       expect(engine.posts, contains('/api/live/stop'));
       expect(LiveWatch.mine, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  group('quitting', () {
+    Future<_Engine> pump(WidgetTester tester, {required bool play}) async {
+      tester.view.physicalSize = const Size(1300, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final engine = _Engine()..play = play;
+      await tester.pumpWidget(SxStudio(client: engine.client(), desktop: true));
+      await tester.pump();
+      await tester.pump();
+      return engine;
+    }
+
+    /// Asks the app to quit, as Cmd+Q does, and lets it get as far as it can.
+    Future<Future<AppExitResponse>> quit(WidgetTester tester) async {
+      final r = tester.binding.handleRequestAppExit();
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      return r;
+    }
+
+    testWidgets('with nothing playing it quits without asking', (tester) async {
+      await pump(tester, play: false);
+      final r = await quit(tester);
+      expect(find.text('Quit SX Studio?'), findsNothing);
+      expect(await r, AppExitResponse.exit);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('while the SX Player plays it asks, and Keep running keeps it running', (tester) async {
+      await pump(tester, play: true);
+      var r = await quit(tester);
+      expect(find.text('Quit SX Studio?'), findsOneWidget);
+      expect(find.textContaining('the room goes dark'), findsOneWidget);
+      await tester.tap(find.text('Keep running'));
+      await tester.pump();
+      expect(await r, AppExitResponse.cancel);
+      await tester.pumpAndSettle();
+
+      r = await quit(tester);
+      await tester.tap(find.text('Quit anyway'));
+      await tester.pump();
+      expect(await r, AppExitResponse.exit);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('with the window closed it brings the window up to ask', (tester) async {
+      await pump(tester, play: true);
+      final asked = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(windowChannel, (call) async {
+        asked.add(call.method);
+        // the Mac runner shows the window and says so
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          windowChannel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('opened')),
+          (_) {},
+        );
+        return true;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(windowChannel, null));
+      // closing waits for a frame, so pump while it runs
+      final closing = tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        windowChannel.name,
+        const StandardMethodCodec().encodeMethodCall(MethodCall('closed')),
+        (_) {},
+      );
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await closing;
+      expect(find.byType(Shell), findsNothing);
+      final r = await quit(tester);
+      expect(asked, ['show']);
+      expect(find.text('Quit SX Studio?'), findsOneWidget);
+      await tester.tap(find.text('Keep running'));
+      await tester.pump();
+      expect(await r, AppExitResponse.cancel);
       await tester.pumpWidget(const SizedBox());
     });
   });

@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_studio/screens/lab/hand_later.dart';
 import 'package:sx_studio/screens/lab/lab_live.dart';
 import 'package:sx_studio/screens/lab/lab_screen.dart';
 import 'package:sx_studio/widgets/sx_widgets.dart';
@@ -29,6 +30,15 @@ void main() {
     expect(find.text('scene file missing'), findsOneWidget);
     expect(find.text('[H] movement'), findsOneWidget);
     expect(find.text('Start the player'), findsOneWidget);
+    await h.end();
+  });
+
+  testWidgets('Pre-show check opens the Pre-show Check, which has the SX Player lines', (t) async {
+    final h = await pumpLab(t, Script(), width: 390);
+    await t.ensureVisible(find.text('Pre-show check'));
+    await t.tap(find.text('Pre-show check'));
+    await t.pump();
+    expect(h.app.tab, 'pre');
     await h.end();
   });
 
@@ -289,6 +299,53 @@ void main() {
     expect(s.posts.last.$1, '/api/lab/handoff');
     expect(find.text("Handed over: ShowXpress is starting. It will play RED, CIRCLE once it's ready."), findsOneWidget);
     expect(find.text('Start the player'), findsOneWidget);
+    await h.end();
+  });
+
+  testWidgets('hand over later: an hour from now, then shown with its time, and cancelled', (t) async {
+    final s = Script()
+      ..running = true
+      ..status = playerStatus();
+    final h = await pumpLab(t, s, width: 390);
+    await t.ensureVisible(find.text('Hand over later'));
+    await t.tap(find.text('Hand over later'));
+    await t.pumpAndSettle();
+    expect(find.text('Hand over to ShowXpress later'), findsOneWidget);
+    await t.tap(find.text('Set'));
+    await t.pumpAndSettle();
+    expect(s.posts.last.$1, '/api/lab/handat');
+    expect(s.posts.last.$2, {'mins': 60});
+    await h.poll();
+    final at = clockOf(DateTime.parse(s.handAt).toLocal());
+    expect(find.text('Hands over at $at'), findsOneWidget);
+    expect(find.text('Hand over later'), findsNothing);
+
+    await t.ensureVisible(find.text('Cancel'));
+    await t.tap(find.text('Cancel'));
+    await t.pump();
+    expect(s.posts.last.$1, '/api/lab/handat');
+    expect(s.posts.last.$2, isEmpty);
+    await h.poll();
+    expect(find.text('Hand over later'), findsOneWidget);
+    await h.end();
+  });
+
+  testWidgets('hand over later at a time of day', (t) async {
+    final s = Script()
+      ..running = true
+      ..status = playerStatus();
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Hand over later'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('At a time'));
+    await t.pumpAndSettle();
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Set')).enabled, isFalse);
+    await t.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), '21:15');
+    await t.pumpAndSettle();
+    await t.tap(find.text('Set'));
+    await t.pumpAndSettle();
+    expect(s.posts.last.$1, '/api/lab/handat');
+    expect(s.posts.last.$2, {'at': '21:15'});
     await h.end();
   });
 

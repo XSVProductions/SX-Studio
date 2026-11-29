@@ -2,10 +2,12 @@
 // check, on the same small synthetic show. Runs anywhere, no PowerShell needed.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/src/player/player_files.dart';
 import 'package:sx_engine/src/tools/move_edit/gpj.dart';
 import 'package:sx_engine/src/tools/move_edit/ps_json.dart';
 import 'package:sx_engine/sx_engine.dart';
@@ -461,9 +463,10 @@ void main() {
       expect(moveCR(0, 0, 100, 300, 0.5), 37.5);
     });
 
-    // The frames below come from the SX Player's own C# (player.ps1 LoadMove
-    // and Eval) run on this movement: 2 heads, one aimed, sized and reversed,
-    // shift on both channels, points out of order on the dimmer graph.
+    // The preview with player: true must give the SX Player's own frames
+    // (PlayerFiles.move and evalMove) on this movement: 2 heads, one aimed,
+    // sized and reversed, shift on both channels, points out of order on the
+    // dimmer graph. The old-versus-new test checks both against the old C#.
     test('DMX frames match the SX Player number for number', () {
       final tmp = Directory.systemTemp.createTempSync('sxm_curve_');
       addTearDown(() => tmp.deleteSync(recursive: true));
@@ -477,6 +480,7 @@ void main() {
         '[dimmer]\nSelected = 1\nTransition = 2\nDuration = 20\nShift = 30.0\nPoint_0 = 0,10000\nPoint_1 = 40000,65535\nPoint_2 = 20000,30000\nPoint_3 = 60000,0\n',
       );
       final d = moveOpen(ShowEnv(p.join(tmp.path, 'show')), 'T.gpj'), st = MoveState.of(d);
+      final m = PlayerFiles(readPlayerPatch(p.join(tmp.path, 'show', 'fixtures.ini'))).move(p.join(g.path, 'T.gpj'));
       String frame(double t) {
         final f = moveFrame(d, st, t, player: true);
         return [
@@ -485,19 +489,19 @@ void main() {
         ].join(' ');
       }
 
-      expect(
-        {
-          for (final t in [0.0, 250, 777, 1999.5, 3100, 5432.1]) t: frame(t.toDouble()),
-        },
-        {
-          0.0: '1:78 2:32 3:195 4:80 5:39 20:65 21:155 22:73 23:16 24:201',
-          250: '1:87 2:29 3:188 4:79 5:62 20:65 21:14 22:66 23:14 24:69',
-          777: '1:110 2:225 3:163 4:126 5:161 20:85 21:91 22:70 23:129 24:54',
-          1999.5: '1:101 2:147 3:203 4:31 20:123 21:161 22:75 23:67 24:202',
-          3100: '1:80 2:67 3:172 4:35 5:252 20:86 21:58 22:72 23:147 24:98',
-          5432.1: '1:116 2:52 3:177 4:45 5:186 20:124 21:225 22:92 23:71 24:179',
-        },
-      );
+      String player(double t) {
+        final f = Uint8List(dmxFrameSize);
+        evalMove(m, t, f);
+        return [
+          for (var i = 0; i < f.length; i++)
+            if (f[i] != 0) '${i + 1}:${f[i]}',
+        ].join(' ');
+      }
+
+      for (final t in [0.0, 250, 777, 1999.5, 3100, 5432.1]) {
+        expect(frame(t.toDouble()), player(t.toDouble()), reason: 'at $t ms');
+      }
+      expect(frame(250), isNot(frame(0)), reason: 'it moves');
     });
 
     test('the preview rounds an exact half up like the old page; the player rounds it to even', () {

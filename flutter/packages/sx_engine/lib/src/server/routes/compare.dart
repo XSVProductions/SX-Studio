@@ -45,5 +45,8 @@ void registerCompareRoutes(Engine e) {
     return (await runner.start(titles, secs)).toJson();
   });
 
-  e.api.post('/api/compare/stop', (req) => runner.stop().toJson());
+  e.api.post('/api/compare/stop', (req) {
+    runner.stop();
+    return runner.info().toJson();
+  });
 }

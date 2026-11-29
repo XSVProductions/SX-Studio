@@ -179,11 +179,9 @@ class CompareRunner {
     return info();
   }
 
-  /// Stops after the button being recorded now.
-  CompareInfo stop() {
-    _stop = true;
-    return info();
-  }
+  /// Stops after the button being recorded now. Needs no show, so the
+  /// engine can call it when it stops, with or without one.
+  void stop() => _stop = true;
 
   Future<void> _go(PlayerUnderTest player, ArtNetSource source, List<String> titles) async {
     final last = <int, Uint8List>{};

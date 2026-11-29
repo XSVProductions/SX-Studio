@@ -318,5 +318,16 @@ void main() {
       expect(runner.start(['RED'], 3), throwsA(isA<ToolError>()));
       expect(presses, isEmpty);
     });
+
+    test('stopping needs no show, so the engine stops cleanly on a computer without one', () async {
+      final none = CompareRunner(
+        show: () => throw ToolError("Can't find the show."),
+        settingsFolder: p.join(Directory.systemTemp.path, 'sx_compare_noshow'),
+        busy: () => '',
+        press: (a, t, {solo = false}) async => const RemoteState(),
+      );
+      none.stop();
+      await none.done;
+    });
   });
 }

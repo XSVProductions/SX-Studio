@@ -30,8 +30,12 @@ abstract interface class ArtNetSource {
   Future<void> close();
 }
 
-/// Art-Net from the network, on UDP [port]. Shares the port with ShowXpress,
-/// which listens on it too.
+/// Art-Net from the network, on UDP [port].
+///
+/// ShowXpress listens on the same port once its Art-Net is on, and holds it
+/// for itself: whichever program opens the port first gets it. So SX Studio
+/// opens it before ShowXpress starts, and ShowXpress shows a harmless
+/// "ArtNet listen error" and sends anyway.
 class UdpArtNetSource implements ArtNetSource {
   UdpArtNetSource._(this._socket) {
     _socket.listen((ev) {
@@ -48,9 +52,17 @@ class UdpArtNetSource implements ArtNetSource {
     try {
       return UdpArtNetSource._(await RawDatagramSocket.bind(InternetAddress.anyIPv4, port, reuseAddress: true));
     } on SocketException catch (e) {
+      final code = e.osError?.errorCode ?? 0;
+      // 10013 and 10048 on Windows, 48 (macOS) and 98 (Linux): someone else holds the port
+      if (const {10013, 10048, 48, 98}.contains(code)) throw ToolError(portTaken);
       throw ToolError("SX Studio can't listen for Art-Net on port $port: ${e.osError?.message ?? e.message}");
     }
   }
+
+  /// The refusal when ShowXpress got the port first.
+  static const portTaken =
+      'ShowXpress opened before SX Studio could listen, so it holds the Art-Net port. '
+      'Close ShowXpress (save first) and press Start again: SX Studio listens first, then opens ShowXpress itself.';
 
   final RawDatagramSocket _socket;
   final _out = StreamController<({int universe, Uint8List data})>.broadcast();
@@ -75,10 +87,16 @@ class CompareRunner {
     required this.settingsFolder,
     required this.press,
     required this.busy,
+    this.launch = _noLaunch,
     this.listen = UdpArtNetSource.bind,
     this.settle = const Duration(seconds: 2),
+    this.openWait = const Duration(minutes: 3),
+    this.warm = const Duration(seconds: 5),
+    this.retry = const Duration(seconds: 2),
     this.keepRuns = 5,
   });
+
+  static Future<ToolResult> _noLaunch() async => const ToolResult.failed('ShowXpress is not installed on this computer.');
 
   final ShowEnv Function() show;
   final String settingsFolder;
@@ -88,6 +106,13 @@ class CompareRunner {
   final String Function() busy;
   final Future<ArtNetSource> Function(int port) listen;
 
+  /// Opens ShowXpress, after SX Studio holds the Art-Net port.
+  final Future<ToolResult> Function() launch;
+
+  /// How long ShowXpress gets to open and answer the remote, how long it
+  /// then gets to start its DMX, and how often it is asked meanwhile.
+  final Duration openWait, warm, retry;
+
   /// The pause after all off, before each press.
   final Duration settle;
 
@@ -95,7 +120,7 @@ class CompareRunner {
   final int keepRuns;
 
   bool _running = false, _stop = false;
-  String _now = '', _error = '', _when = '', _folder = '';
+  String _now = '', _stage = '', _error = '', _when = '', _folder = '';
   int _done = 0, _total = 0, _secs = 20;
   List<CompareResult>? _results;
   Future<void>? _run;
@@ -133,6 +158,7 @@ class CompareRunner {
       artNetChanged: sxArtNetChanged(settingsFolder),
       running: _running,
       now: _now,
+      stage: _stage,
       done: _done,
       total: _total,
       error: _error,
@@ -151,12 +177,12 @@ class CompareRunner {
     final env = show();
     final why = busy();
     if (why.isNotEmpty) throw ToolError(why);
-    if (!env.sxRunning()) throw ToolError('Open ShowXpress first, with its DMX interface plugged in.');
-    if (!sxSendsArtNet(env)) throw ToolError('ShowXpress is not set to send Art-Net yet. Close it, set it up here, then open it again.');
+    if (!sxSendsArtNet(env)) throw ToolError('ShowXpress is not set to send Art-Net yet. Set it up here first, with ShowXpress closed.');
     final want = [for (final t in titles) t.trim()].where((t) => t.isNotEmpty).toList();
     if (want.isEmpty) throw ToolError('Pick at least one button.');
     final player = PlayerUnderTest(env.root); // throws when the show has no fixtures
     final source = await listen(_artNetPort(env));
+    final open = env.sxRunning();
     _running = true;
     _stop = false;
     _error = '';
@@ -170,10 +196,11 @@ class CompareRunner {
     final stamp = _when.replaceAll(':', '').replaceAll('T', '_');
     _folder = p.join(_runs, stamp);
     Directory(_folder).createSync(recursive: true);
-    _run = _go(player, source, want).whenComplete(() async {
+    _run = _go(player, source, want, launchFirst: !open).whenComplete(() async {
       await source.close();
       _running = false;
       _now = '';
+      _stage = '';
       _prune();
     });
     return info();
@@ -183,7 +210,33 @@ class CompareRunner {
   /// engine can call it when it stops, with or without one.
   void stop() => _stop = true;
 
-  Future<void> _go(PlayerUnderTest player, ArtNetSource source, List<String> titles) async {
+  /// Opens ShowXpress and waits until it answers the remote, then gives it
+  /// [warm] to start its DMX. False when [_error] says why not.
+  Future<bool> _openSx() async {
+    _stage = 'Opening ShowXpress. If it shows an ArtNet listen error, click OK there.';
+    final r = await launch();
+    if (!r.ok) {
+      _error = r.error.isEmpty ? "ShowXpress didn't open." : r.error;
+      return false;
+    }
+    final sw = Stopwatch()..start();
+    while (!_stop) {
+      final s = await press(RemoteAction.state, const []);
+      if (s.connected) break;
+      if (sw.elapsed >= openWait) {
+        _error = "ShowXpress didn't answer within ${openWait.inMinutes} minutes. If it shows a message, click OK there, then press Start again.";
+        return false;
+      }
+      await Future<void>.delayed(retry);
+    }
+    if (_stop) return false;
+    _stage = 'ShowXpress is open. Starting.';
+    await Future<void>.delayed(warm);
+    _stage = '';
+    return true;
+  }
+
+  Future<void> _go(PlayerUnderTest player, ArtNetSource source, List<String> titles, {bool launchFirst = false}) async {
     final last = <int, Uint8List>{};
     final frames = <int, List<RecordedFrame>>{};
     var recording = false, heard = 0;
@@ -197,6 +250,10 @@ class CompareRunner {
       (frames[f.universe] ??= []).add(RecordedFrame(sw.elapsedMilliseconds, f.data));
     });
     try {
+      if (launchFirst && !await _openSx()) {
+        _save();
+        return;
+      }
       for (final t in titles) {
         if (_stop) break;
         _now = t;
@@ -224,7 +281,7 @@ class CompareRunner {
         _done++;
         _save();
         if (heard == 0) {
-          _error = "No Art-Net came from ShowXpress. Check that its DMX interface is plugged in, and that it was opened after Art-Net was set up.";
+          _error = 'No Art-Net came from ShowXpress. Check that its DMX interface is plugged in, and that it was opened after Art-Net was set up.';
           break;
         }
       }

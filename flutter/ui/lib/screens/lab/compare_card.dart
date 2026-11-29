@@ -130,7 +130,7 @@ class _CompareCardState extends State<CompareCard> {
   Widget build(BuildContext context) {
     final i = _info;
     final titles = i == null ? const <String>[] : _titles(i, _set);
-    final canStart = i != null && !i.running && !_busy && i.sxOpen && i.artNetOn && titles.isNotEmpty;
+    final canStart = i != null && !i.running && !_busy && i.artNetOn && titles.isNotEmpty;
     return SxCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,8 +220,14 @@ class _CompareCardState extends State<CompareCard> {
           'Your files are kept in SX Studio, to put back afterwards.${i.sxOpen ? ' ShowXpress is open, so it waits until you close it.' : ''}',
           Sx.amber,
         )
-      else if (!i.sxOpen)
-        _note('Open ShowXpress, with its DMX interface plugged in, to start.', Sx.amber),
+      else if (!i.running)
+        _note(
+          i.sxOpen
+              ? 'ShowXpress is open. If it was opened before SX Studio started listening, it holds the Art-Net port and Start says so: then close ShowXpress (save first) and press Start again.'
+              : 'Plug in its DMX interface, then press Start with ShowXpress closed. SX Studio listens for Art-Net first, then opens ShowXpress itself. '
+                    'If ShowXpress shows an ArtNet listen error, click OK there: that is expected.',
+          i.sxOpen ? Sx.blue : Sx.amber,
+        ),
     ];
     final status = i.artNetOn ? 'Sends Art-Net to this computer${i.artNetChanged ? ' (set up by SX Studio)' : ''}.' : 'Not set up.';
     return Column(
@@ -251,7 +257,11 @@ class _CompareCardState extends State<CompareCard> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          i.now.isEmpty ? 'Starting.' : 'Recording ${i.now}',
+          i.stage.isNotEmpty
+              ? i.stage
+              : i.now.isEmpty
+              ? 'Starting.'
+              : 'Recording ${i.now}',
           style: TextStyle(color: Sx.text, fontSize: 15, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 4),

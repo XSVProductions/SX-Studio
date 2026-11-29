@@ -249,6 +249,8 @@ void main() {
     late CompareRunner runner;
     var busy = '';
     var noArtNet = false;
+    var answersAfter = 0; // state polls before ShowXpress answers, once launched
+    var launched = false;
 
     setUp(() {
       s = sxLayout();
@@ -259,13 +261,32 @@ void main() {
       presses = [];
       busy = '';
       noArtNet = false;
+      answersAfter = 0;
+      launched = false;
       runner = CompareRunner(
         show: () => env,
         settingsFolder: p.join(s.tmp.path, 'settings'),
         busy: () => busy,
-        listen: (port) async => net,
+        listen: (port) async {
+          presses.add('listen $port');
+          return net;
+        },
+        launch: () async {
+          presses.add('launch');
+          launched = true;
+          return const ToolResult(ok: true);
+        },
         settle: const Duration(milliseconds: 20),
+        openWait: const Duration(milliseconds: 300),
+        warm: Duration.zero,
+        retry: const Duration(milliseconds: 10),
         press: (action, titles, {solo = false}) async {
+          if (action == RemoteAction.state) {
+            if (!launched || answersAfter-- > 0) return const RemoteState();
+            presses.add('state');
+            s.setOpen(true);
+            return const RemoteState(connected: true);
+          }
           presses.add('${action.name} ${titles.join(',')}');
           if (action == RemoteAction.press && !noArtNet) {
             final t = titles.single;
@@ -288,7 +309,7 @@ void main() {
       expect(done.running, isFalse);
       expect(done.error, '');
       expect(done.results.map((r) => '${r.title} ${r.verdict}'), ['RED MATCH', 'BLUE DIFFERENT', 'NOPE NOT COMPARED']);
-      expect(presses, ['off ', 'press RED', 'release RED', 'off ', 'press BLUE', 'release BLUE', 'off ', 'press NOPE', 'release NOPE', 'off ']);
+      expect(presses, ['listen 6454', 'off ', 'press RED', 'release RED', 'off ', 'press BLUE', 'release BLUE', 'off ', 'press NOPE', 'release NOPE', 'off ']);
       expect(File(p.join(done.folder, 'RED.rec')).readAsStringSync(), contains('# pressed'));
       expect(File(p.join(done.folder, 'report.txt')).readAsStringSync(), contains('1 match, 1 different, 1 not compared'));
       // after a restart the last results are still there
@@ -310,14 +331,33 @@ void main() {
       expect(i.error, contains('No Art-Net came from ShowXpress'));
     }, timeout: const Timeout(Duration(seconds: 30)));
 
-    test('refused while something else plays the lights, or ShowXpress is closed', () async {
+    test('refused while something else plays the lights', () async {
       busy = 'The Auto Show is running. Stop it first.';
-      expect(runner.start(['RED'], 3), throwsA(isA<ToolError>()));
-      busy = '';
-      s.setOpen(false);
       expect(runner.start(['RED'], 3), throwsA(isA<ToolError>()));
       expect(presses, isEmpty);
     });
+
+    test('with ShowXpress closed it listens first, then opens ShowXpress and waits for it to answer', () async {
+      s.setOpen(false);
+      answersAfter = 3;
+      await runner.start(['RED'], 3);
+      await runner.done;
+      final i = runner.info();
+      expect(i.error, '');
+      expect(i.results.map((r) => '${r.title} ${r.verdict}'), ['RED MATCH']);
+      expect(presses, ['listen 6454', 'launch', 'state', 'off ', 'press RED', 'release RED', 'off ']);
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('a ShowXpress that never answers stops the run with the reason, and nothing is pressed', () async {
+      s.setOpen(false);
+      answersAfter = 1 << 30;
+      await runner.start(['RED'], 3);
+      await runner.done;
+      final i = runner.info();
+      expect(i.error, contains("ShowXpress didn't answer"));
+      expect(i.results, isEmpty);
+      expect(presses.where((x) => x.startsWith('press')), isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 30)));
 
     test('stopping needs no show, so the engine stops cleanly on a computer without one', () async {
       final none = CompareRunner(

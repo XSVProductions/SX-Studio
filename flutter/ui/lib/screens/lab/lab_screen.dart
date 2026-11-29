@@ -9,6 +9,7 @@ import '../../app_state.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import 'compare_card.dart';
 import 'lab_board.dart';
 import 'lab_dialogs.dart';
 import 'lab_live.dart';
@@ -892,6 +893,7 @@ class _LabScreenState extends State<LabScreen> {
             ],
             if (_arranging) _arrangeBar(),
             _boardCard(_boardWidth(context, box.maxWidth)),
+            const CompareCard(),
           ],
         ),
       ),

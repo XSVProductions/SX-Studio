@@ -58,3 +58,7 @@ export 'src/tools/rig_layout.dart';
 export 'src/tools/rig_test.dart';
 export 'src/tools/skip_flash.dart';
 export 'src/settings/config_io.dart';
+export 'src/compare/compare_runner.dart';
+export 'src/compare/dmx_recording.dart';
+export 'src/compare/output_compare.dart';
+export 'src/compare/sx_artnet.dart';

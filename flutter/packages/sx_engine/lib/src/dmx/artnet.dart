@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -37,6 +38,21 @@ Uint8List artDmxPacket(Uint8List data, {required int universe, int sequence = 0}
     out[18 + i] = data[i];
   }
   return out;
+}
+
+/// Reads an ArtDmx packet: its 15-bit port-address and its channels, always
+/// 512 of them (a short packet leaves the rest at 0). Null for anything that
+/// isn't ArtDmx (ArtPoll and the other Art-Net packets, or not Art-Net).
+({int universe, Uint8List data})? parseArtDmx(Uint8List p) {
+  if (p.length < 18) return null;
+  const id = 'Art-Net';
+  for (var i = 0; i < id.length; i++) {
+    if (p[i] != id.codeUnitAt(i)) return null;
+  }
+  if (p[7] != 0 || p[8] != 0x00 || p[9] != 0x50) return null;
+  final n = math.min(math.min(512, (p[16] << 8) | p[17]), p.length - 18);
+  final data = Uint8List(512)..setRange(0, n, p, 18);
+  return (universe: p[14] | ((p[15] & 0x7F) << 8), data: data);
 }
 
 /// DMX to Art-Net. SX Studio's universes 1 to [count] go to port-addresses

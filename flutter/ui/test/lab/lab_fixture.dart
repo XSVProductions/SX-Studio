@@ -136,6 +136,8 @@ class Script {
       case '/api/lab/stop':
         running = false;
         j = {'ok': true};
+      case '/api/compare':
+        j = {'ok': true, 'buttons': <Object>[], 'results': <Object>[]};
       default:
         j = {'ok': false, 'error': 'Unknown action'};
     }

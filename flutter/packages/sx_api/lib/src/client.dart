@@ -66,6 +66,7 @@ const queueablePaths = {
   '/api/remote/enable',
   '/api/scene/save',
   '/api/move/save',
+  '/api/compare/artnet',
 };
 
 /// HTTP client for the engine's `/api/...` routes.

@@ -152,6 +152,14 @@ class PlayerCore {
 
   bool isOn(String sec) => _plays.any((p) => p.slot == sec);
 
+  /// The scene or movement file of the button in [sec], '' when it has none.
+  /// New: for the output comparison (`compare/output_compare.dart`).
+  String pathOf(String sec) => _btns[sec]?.path ?? '';
+
+  /// True when the button in [sec] steps on the beat (speed = auto_bpm).
+  /// New: for the output comparison.
+  bool isBeat(String sec) => _btns[sec]?.bpm ?? false;
+
   /// On, not toggle. Port of `SetOn`.
   void setOn(String sec, double now) {
     if (!isOn(sec)) press(sec, now);

@@ -22,6 +22,7 @@ import 'sx.dart';
 import 'update.dart';
 import 'config.dart';
 import 'dmx_output.dart';
+import 'compare.dart';
 
 /// Every area's routes. One line per area, each in its own file.
 void registerRoutes(Engine e) {
@@ -48,4 +49,5 @@ void registerRoutes(Engine e) {
   registerConfigRoutes(e);
   registerDmxOutputRoutes(e);
   registerMusicRoutes(e);
+  registerCompareRoutes(e);
 }

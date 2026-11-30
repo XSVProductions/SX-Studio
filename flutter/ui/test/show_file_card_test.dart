@@ -77,16 +77,16 @@ void _test(String name, Future<void> Function(WidgetTester tester, _Engine engin
 });
 
 void main() {
-  _test('off by default, ticking it saves and says so', (tester, engine) async {
+  _test('ticking it saves and says so', (tester, engine) async {
     await _pump(tester, engine);
-    expect(find.textContaining('Off. The SX Player plays from the ShowXpress files'), findsOneWidget);
+    expect(find.text('Off. The SX Player plays from the ShowXpress files.'), findsOneWidget);
     expect(find.textContaining('Not made yet.'), findsOneWidget);
     await tester.tap(find.text('Play the SX Player from the show file'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/show-file/save'], [
       {'play': true},
     ]);
-    expect(find.textContaining('On. Turn it off to go back'), findsOneWidget);
+    expect(find.text('On, the default. Turn it off to play from the ShowXpress files instead.'), findsOneWidget);
     expect(find.text('Saved. The SX Player plays from the show file.'), findsOneWidget);
   });
 

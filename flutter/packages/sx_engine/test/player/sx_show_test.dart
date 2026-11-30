@@ -125,6 +125,16 @@ void main() {
     });
   });
 
+  test('playing from the show file is on unless it was turned off', () {
+    expect(readPlayFromShowFile(store.path), isTrue, reason: 'no setting yet');
+    writePlayFromShowFile(store.path, false);
+    expect(readPlayFromShowFile(store.path), isFalse);
+    writePlayFromShowFile(store.path, true);
+    expect(readPlayFromShowFile(store.path), isTrue);
+    showFileSetting(store.path).writeAsStringSync('{damaged');
+    expect(readPlayFromShowFile(store.path), isTrue, reason: 'a damaged setting means the default');
+  });
+
   test('numbers JSON has no word for survive the trip', () {
     for (final v in [double.nan, double.infinity, double.negativeInfinity, -0.0, 1.0, 0.1 + 0.2, 1e300]) {
       final back = numOfJson(jsonDecode(jsonEncode(numJson(v))));

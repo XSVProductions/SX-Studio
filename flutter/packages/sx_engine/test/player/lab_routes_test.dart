@@ -390,12 +390,13 @@ void main() {
     expect(await cmd({'cmd': 'press', 'sec': 'x1_b1'}), {'ok': false, 'error': 'That button is not in the show any more - press Reload.'});
   });
 
-  test('Settings > Show file: off by default, then the player plays from the .sxshow and follows an edited scene', () async {
+  test('Settings > Show file: on by default, off plays the files, on plays the .sxshow and follows an edited scene', () async {
     final path = sxShowPath(show.path, dir: engine.settingsFolder);
     var info = ShowFileInfo.fromJson(await call('/api/show-file'));
-    expect((info.play, info.built, info.stale), (false, '', true));
+    expect((info.play, info.built, info.stale), (true, '', true));
 
     // off: the player reads the ShowXpress files and makes no show file
+    await call('/api/show-file/save', {'play': false});
     expect((await call('/api/lab/start', {}))['ok'], isTrue);
     expect(File(path).existsSync(), isFalse);
     await call('/api/lab/stop', {});
@@ -435,7 +436,7 @@ void main() {
     File(p.join(show.path, 'scenes', 'BAD.scex')).writeAsStringSync('<Scene><Steps/></Scene>');
     final info = ShowFileInfo.fromJson(await call('/api/show-file/build', {}));
     expect(info.message, 'Made the show file from the ShowXpress files.');
-    expect((info.play, info.stale, info.scenes), (false, false, 3));
+    expect((info.play, info.stale, info.scenes), (true, false, 3));
     expect(info.broken, ['scenes/BAD.scex']);
     File(p.join(show.path, 'scenes', 'NEW.scex')).writeAsStringSync('<Scene/>');
     expect(ShowFileInfo.fromJson(await call('/api/show-file')).stale, isTrue, reason: 'a new scene');

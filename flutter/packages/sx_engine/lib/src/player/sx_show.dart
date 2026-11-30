@@ -37,16 +37,17 @@ String sxShowPath(String root, {String? dir}) => p.join(dir ?? settingsDir, 'sho
 /// The file saying whether the SX Player plays from the .sxshow, in SX Studio's own settings folder.
 File showFileSetting(String dir) => File(p.join(dir, 'show_file.json'));
 
-/// True when the SX Player should play from the .sxshow. Off when the file
-/// is missing or can't be read: the show's ShowXpress files are the default.
+/// True when the SX Player should play from the .sxshow: the default since
+/// phase 2. Only a saved `"play": false` turns it off. A missing or damaged
+/// setting file means on.
 bool readPlayFromShowFile(String dir) {
   try {
     final f = showFileSetting(dir);
-    if (!f.existsSync()) return false;
+    if (!f.existsSync()) return true;
     final j = jsonDecode(f.readAsStringSync());
-    return j is Map && j['play'] == true;
+    return !(j is Map && j['play'] == false);
   } on Object {
-    return false;
+    return true;
   }
 }
 

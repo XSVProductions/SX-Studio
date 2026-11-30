@@ -75,11 +75,7 @@ class _ShowFileCardState extends State<ShowFileCard> {
           if (i != null) ...[
             const SizedBox(height: 10),
             LinkCheck('Play the SX Player from the show file', value: i.play, onChanged: _busy ? null : (v) => _run((c) => c.showFileSave(v))),
-            _line(
-              i.play
-                  ? 'On. Turn it off to go back to the ShowXpress files, as before.'
-                  : 'Off. The SX Player plays from the ShowXpress files, as before. Turn it on once a test run on the rig went well.',
-            ),
+            _line(i.play ? 'On, the default. Turn it off to play from the ShowXpress files instead.' : 'Off. The SX Player plays from the ShowXpress files.'),
             _line(
               i.built.isEmpty
                   ? 'Not made yet. It is made when the SX Player starts, or with the button below.'

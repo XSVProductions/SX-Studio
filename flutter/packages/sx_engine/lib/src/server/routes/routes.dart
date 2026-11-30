@@ -24,6 +24,7 @@ import 'config.dart';
 import 'dmx_output.dart';
 import 'compare.dart';
 import 'show_file.dart';
+import 'fixture_list.dart';
 
 /// Every area's routes. One line per area, each in its own file.
 void registerRoutes(Engine e) {
@@ -52,4 +53,5 @@ void registerRoutes(Engine e) {
   registerMusicRoutes(e);
   registerCompareRoutes(e);
   registerShowFileRoutes(e);
+  registerFixtureListRoutes(e);
 }

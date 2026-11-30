@@ -176,11 +176,12 @@ class SxShow {
   int get sceneCount => files.values.where((f) => f.scene != null).length;
   int get moveCount => files.values.where((f) => f.move != null).length;
 
-  /// The scenes and movements that can't be played, from the show folder.
+  /// The scenes and movements that can't be played, from the show folder,
+  /// A to Z so every computer says them in the same order.
   List<String> get broken => [
     for (final f in files.values)
       if (f.error != null) f.rel,
-  ];
+  ]..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 
   /// Reads what [toJson] wrote. Throws [FormatException] for anything else,
   /// including another [sxShowVersion].

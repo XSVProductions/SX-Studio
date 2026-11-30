@@ -13,6 +13,7 @@ export 'src/player/os2l.dart' show splitJsonObjects;
 export 'src/player/sx_player.dart';
 export 'src/player/sx_show.dart'
     show SxShow, SxShowSource, ensureSxShow, importSxShow, readPlayFromShowFile, showFileSetting, sxShowPath, sxShowStale, sxShowVersion, writePlayFromShowFile;
+export 'src/player/sx_show_master.dart';
 export 'src/ps_compat.dart';
 export 'src/server/api.dart';
 export 'src/server/engine.dart';

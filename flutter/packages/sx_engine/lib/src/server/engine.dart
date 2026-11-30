@@ -82,7 +82,7 @@ class EngineConfig {
 /// HTTP, and so does a phone, which is why both see the same thing.
 class Engine {
   Engine(this.config, {SxApp? sx}) : sx = sx ?? defaultSxApp(), dmx = DmxHub(config.dmx ?? defaultDmxSpec()) {
-    queue = SaveQueue(sxOpen: () => this.sx.running, busy: () => dmx.busy || liveHold.on, reopenSx: this.sx.launch);
+    queue = SaveQueue(sxOpen: () => this.sx.running, busy: () => dmx.busy || liveHold.on, reopenSx: this.sx.launch, runSave: runSave);
     registerRoutes(this);
   }
 
@@ -94,6 +94,35 @@ class Engine {
   /// Set while someone aims live or the SX Player starts, so the queue does
   /// not reopen ShowXpress under them. The old server's `$liveHold`.
   final liveHold = LiveHold();
+
+  /// See every POST run ([runSave]).
+  final saveWatchers = <SaveWatcher>[];
+
+  /// Runs a POST route, with every [saveWatchers] told before and after.
+  Future<Json> runSave(ApiRoute route, ApiRequest req) async {
+    final tokens = [
+      for (final w in saveWatchers)
+        () {
+          try {
+            return w.before(route);
+          } on Object catch (e) {
+            stderr.writeln('save watcher failed before ${route.path}: $e');
+            return null;
+          }
+        }(),
+    ];
+    try {
+      return await runRoute(route, req);
+    } finally {
+      for (var i = 0; i < tokens.length; i++) {
+        try {
+          saveWatchers[i].after(route, tokens[i]);
+        } on Object catch (e, st) {
+          stderr.writeln('save watcher failed after ${route.path}: $e\n$st');
+        }
+      }
+    }
+  }
 
   final _parts = <Type, Object>{};
   final _onStop = <FutureOr<void> Function()>[];
@@ -264,7 +293,8 @@ class Engine {
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.
     if (route.queue != null && psTruthy(body['queue']) && sx.running) return _json(queue.add(route, body));
-    return _json(await runRoute(route, ApiRequest(body: body, query: req.url.queryParameters, fromPhone: fromPhone)));
+    final request = ApiRequest(body: body, query: req.url.queryParameters, fromPhone: fromPhone);
+    return _json(await (route.method == 'POST' ? runSave(route, request) : runRoute(route, request)));
   }
 
   /// `/api/phone/pair`: the one call a phone may make without a key.

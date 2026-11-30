@@ -7,6 +7,7 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'config_card.dart';
 import 'dmx_output_card.dart';
+import 'fixture_list_card.dart';
 import 'show_file_card.dart';
 import 'drive_card.dart';
 import 'phone_card.dart';
@@ -30,9 +31,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _names = <String, TextEditingController>{};
   final _focus = <String, FocusNode>{};
   var _tabsError = '';
+  FixtureListModel? _fixtures;
 
   @override
   void dispose() {
+    _fixtures?.dispose();
     for (final c in _names.values) {
       c.dispose();
     }
@@ -46,8 +49,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final m = SettingsModel.of(app);
+    final fixtures = _fixtures ??= FixtureListModel(app.client);
     return ListenableBuilder(
-      listenable: m,
+      listenable: Listenable.merge([m, fixtures]),
       builder: (context, _) => ScreenBody(
         children: [
           SxCard(
@@ -87,7 +91,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (m.loaded) ...[
             _tabsCard(m),
             const DriveCard(),
-            if (!m.phone) ...[const PhoneCard(), _SxCard(m), const DmxOutputCard(), const ShowFileCard(), const UpdateCard(), const ConfigCard()],
+            if (!m.phone) ...[
+              const PhoneCard(),
+              _SxCard(m),
+              const DmxOutputCard(),
+              const ShowFileCard(),
+              fixtureListCard(context, fixtures),
+              const UpdateCard(),
+              const ConfigCard(),
+            ],
           ],
         ],
       ),

@@ -13,7 +13,14 @@ class ShowFileInfo {
     this.scenes = 0,
     this.movements = 0,
     this.broken = const [],
+    this.fixtures = 0,
+    this.models = 0,
+    this.groups = 0,
+    this.notes = const [],
     this.running = false,
+    this.master = false,
+    this.masterPath = '',
+    this.pending = const [],
     this.message = '',
   });
 
@@ -25,7 +32,14 @@ class ShowFileInfo {
     scenes: j.integer('scenes'),
     movements: j.integer('movements'),
     broken: j.strList('broken'),
+    fixtures: j.integer('fixtures'),
+    models: j.integer('models'),
+    groups: j.integer('groups'),
+    notes: j.strList('notes'),
     running: j.boolean('running'),
+    master: j.boolean('master'),
+    masterPath: j.str('masterPath'),
+    pending: j.list('pending', ShowFileChange.fromJson),
     message: j.str('message'),
   );
 
@@ -44,8 +58,25 @@ class ShowFileInfo {
   /// Scenes and movements that can't be played, from the show folder.
   final List<String> broken;
 
+  /// Fixtures, fixture models with a profile, and groups in it.
+  final int fixtures, models, groups;
+
+  /// What is missing or odd in the rig part (a model without a profile, two
+  /// fixtures with the same id).
+  final List<String> notes;
+
   /// The SX Player is running.
   final bool running;
+
+  /// The show file in the show folder is the master copy of the show (phase C).
+  final bool master;
+
+  /// Where that master copy is, or would be.
+  final String masterPath;
+
+  /// Master copy only: ShowXpress files changed outside SX Studio, waiting
+  /// to be kept or put back.
+  final List<ShowFileChange> pending;
 
   /// What the last action did, for the screen.
   final String message;
@@ -59,9 +90,31 @@ class ShowFileInfo {
     'scenes': scenes,
     'movements': movements,
     'broken': broken,
+    'fixtures': fixtures,
+    'models': models,
+    'groups': groups,
+    'notes': notes,
     'running': running,
+    'master': master,
+    'masterPath': masterPath,
+    'pending': [for (final c in pending) c.toJson()],
     'message': message,
   };
+}
+
+/// A ShowXpress file that differs from the master show file's copy of it.
+class ShowFileChange {
+  const ShowFileChange(this.rel, this.kind);
+
+  factory ShowFileChange.fromJson(Json j) => ShowFileChange(j.str('rel'), j.str('kind'));
+
+  /// The file, relative to the show folder with `/`.
+  final String rel;
+
+  /// `changed`, `added` (the show file has no copy) or `gone` (deleted from the show folder).
+  final String kind;
+
+  Json toJson() => {'rel': rel, 'kind': kind};
 }
 
 extension ShowFileApi on SxClient {
@@ -72,4 +125,13 @@ extension ShowFileApi on SxClient {
 
   /// Makes the show file again from the ShowXpress files now.
   Future<ShowFileInfo> showFileBuild() => post('/api/show-file/build', const <String, Object?>{}, ShowFileInfo.fromJson);
+
+  /// Makes the show file in the show folder the master copy of the show, or stops that.
+  Future<ShowFileInfo> showFileMaster(bool on) => post('/api/show-file/master', {'on': on}, ShowFileInfo.fromJson);
+
+  /// Master copy: takes every change made outside SX Studio into the show file.
+  Future<ShowFileInfo> showFileKeep() => post('/api/show-file/keep', const <String, Object?>{}, ShowFileInfo.fromJson);
+
+  /// Master copy: writes the show file's copy back over the changed ShowXpress files.
+  Future<ShowFileInfo> showFilePutBack() => post('/api/show-file/put-back', const <String, Object?>{}, ShowFileInfo.fromJson);
 }

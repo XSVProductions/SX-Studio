@@ -390,12 +390,13 @@ void main() {
     expect(await cmd({'cmd': 'press', 'sec': 'x1_b1'}), {'ok': false, 'error': 'That button is not in the show any more - press Reload.'});
   });
 
-  test('Settings > Show file: off by default, then the player plays from the .sxshow and follows an edited scene', () async {
+  test('Settings > Show file: on by default, off plays the files, on plays the .sxshow and follows an edited scene', () async {
     final path = sxShowPath(show.path, dir: engine.settingsFolder);
     var info = ShowFileInfo.fromJson(await call('/api/show-file'));
-    expect((info.play, info.built, info.stale), (false, '', true));
+    expect((info.play, info.built, info.stale), (true, '', true));
 
     // off: the player reads the ShowXpress files and makes no show file
+    await call('/api/show-file/save', {'play': false});
     expect((await call('/api/lab/start', {}))['ok'], isTrue);
     expect(File(path).existsSync(), isFalse);
     await call('/api/lab/stop', {});
@@ -435,11 +436,95 @@ void main() {
     File(p.join(show.path, 'scenes', 'BAD.scex')).writeAsStringSync('<Scene><Steps/></Scene>');
     final info = ShowFileInfo.fromJson(await call('/api/show-file/build', {}));
     expect(info.message, 'Made the show file from the ShowXpress files.');
-    expect((info.play, info.stale, info.scenes), (false, false, 3));
+    expect((info.play, info.stale, info.scenes), (true, false, 3));
     expect(info.broken, ['scenes/BAD.scex']);
     File(p.join(show.path, 'scenes', 'NEW.scex')).writeAsStringSync('<Scene/>');
     expect(ShowFileInfo.fromJson(await call('/api/show-file')).stale, isTrue, reason: 'a new scene');
     File(p.join(show.path, 'fixtures.ini')).deleteSync();
     expect((await call('/api/show-file/build', {}))['error'], "The show's fixture list (fixtures.ini) was not found.");
+  });
+
+  test('Settings > Show file: the master copy in the show folder, what plays, keep and put back', () async {
+    // presses RED again until it plays [v]: the player looks at the show file every 2 seconds
+    Future<void> playsRed(int v, String reason) async {
+      final end = DateTime.now().add(const Duration(seconds: 8));
+      while (frameOf(log)[1] != v) {
+        if (DateTime.now().isAfter(end)) fail('timed out: $reason (plays ${frameOf(log)[1]})');
+        await cmd({'cmd': 'press', 'sec': 'page1_button2'});
+        await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+    }
+
+    final master = sxMasterPath(show.path);
+    var info = ShowFileInfo.fromJson(await call('/api/show-file'));
+    expect((info.master, info.masterPath), (false, master));
+    expect(info.pending, isEmpty);
+    expect((await call('/api/show-file/master', {'on': 'yes'}))['error'], 'Nothing to save.');
+    expect((await call('/api/show-file/keep', {}))['error'], 'The show file is not the master copy.');
+
+    info = ShowFileInfo.fromJson(await call('/api/show-file/master', {'on': true}));
+    expect(info.master, isTrue);
+    expect(info.message, startsWith('The show file is now the master copy, in the show folder.'));
+    expect(File(master).existsSync(), isTrue);
+    expect((info.buttons, info.scenes, info.stale), (3, 3, false));
+    expect((await call('/api/show-file/build', {}))['error'], startsWith('The show file is the master copy'));
+
+    expect((await call('/api/lab/start', {}))['ok'], isTrue);
+    await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+    await until(() => frameOf(log)[1] == 255);
+
+    // changed in ShowXpress: waits, and the player keeps the master copy
+    final red = File(p.join(show.path, 'scenes', 'RED.scex'));
+    final redBytes = red.readAsBytesSync();
+    red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="255"', 'value="90"'));
+    red.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+    info = ShowFileInfo.fromJson(await call('/api/show-file'));
+    expect([for (final c in info.pending) '${c.rel} ${c.kind}'], ['scenes/RED.scex changed']);
+    expect(info.stale, isTrue);
+    // longer than the player takes to see a change
+    await Future<void>.delayed(const Duration(milliseconds: 3500));
+    await cmd({'cmd': 'press', 'sec': 'page1_button2'});
+    await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(frameOf(log)[1], 255, reason: 'still the master copy of RED');
+
+    // put back: refused while ShowXpress is open, then the bytes come back
+    sx.running = true;
+    expect((await call('/api/show-file/put-back', {}))['error'], startsWith('ShowXpress is OPEN'));
+    sx.running = false;
+    info = ShowFileInfo.fromJson(await call('/api/show-file/put-back', {}));
+    expect(info.message, 'Put the show file copy back into 1 file.');
+    expect(red.readAsBytesSync(), redBytes);
+    expect(info.pending, isEmpty);
+
+    // keep: the player plays the change within a few seconds
+    red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="255"', 'value="60"'));
+    red.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 8)));
+    info = ShowFileInfo.fromJson(await call('/api/show-file/keep', {}));
+    expect(info.message, 'Kept 1 file as ShowXpress has it. The show file has the changes now.');
+    expect(info.pending, isEmpty);
+    await playsRed(60, 'the kept RED');
+    expect(ShowFileInfo.fromJson(await call('/api/show-file/keep', {})).message, 'Nothing changed outside SX Studio.');
+
+    // a save in SX Studio goes into the show file straight after, and plays
+    engine.api.post('/api/test/save-red', (req) {
+      red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="60"', 'value="45"'));
+      red.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 9)));
+      return {'ok': true};
+    }, phone: false);
+    await call('/api/test/save-red', {});
+    expect(ShowFileInfo.fromJson(await call('/api/show-file')).pending, isEmpty);
+    expect(utf8.decode(SxShow.read(master).bytesOf('scenes/RED.scex')!), contains('value="45"'));
+    await playsRed(45, 'the saved RED');
+
+    // off: the file goes, and the player goes back to following the ShowXpress files
+    info = ShowFileInfo.fromJson(await call('/api/show-file/master', {'on': false}));
+    expect((info.master, File(master).existsSync()), (false, false));
+    expect(info.message, 'Stopped. The ShowXpress files are the show again, and the show file follows them.');
+    red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="45"', 'value="30"'));
+    red.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 11)));
+    await playsRed(30, 'follows the files again');
+    await call('/api/lab/stop', {});
   });
 }

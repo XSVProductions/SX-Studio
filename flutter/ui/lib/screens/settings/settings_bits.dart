@@ -257,3 +257,22 @@ class _DetailsState extends State<Details> {
     ],
   );
 }
+
+/// Asks before a Settings action that changes the show's files. True when
+/// the user said yes.
+Future<bool> settingsAsk(BuildContext context, String title, String text, String yes) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title, style: Sx.title.copyWith(fontSize: 16)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Text(text, style: TextStyle(color: Sx.text2, fontSize: 14, height: 1.45)),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+        ],
+      ),
+    ) ??
+    false;

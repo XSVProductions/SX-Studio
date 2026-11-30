@@ -104,7 +104,7 @@ void main() {
         // new in the Flutter app: which interface this computer sends DMX through
         '/api/dmx-output', '/api/dmx-output/save', '/api/dmx-output/find', '/api/dmx-output/check',
         // and whether the SX Player plays from SX Studio's own show file
-        '/api/show-file', '/api/show-file/save', '/api/show-file/build',
+        '/api/show-file', '/api/show-file/save', '/api/show-file/build', '/api/show-file/master', '/api/show-file/keep', '/api/show-file/put-back',
       });
     });
 

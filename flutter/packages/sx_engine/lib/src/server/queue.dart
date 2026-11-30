@@ -24,7 +24,10 @@ class _Item {
 ///
 /// Port of the QUEUE block in `df_aim_gui.ps1`.
 class SaveQueue {
-  SaveQueue({required this.sxOpen, required this.busy, required this.reopenSx});
+  SaveQueue({required this.sxOpen, required this.busy, required this.reopenSx, this.runSave = runRoute});
+
+  /// Runs a queued save. The engine's `runSave`, so save watchers see it.
+  final Future<Json> Function(ApiRoute route, ApiRequest req) runSave;
 
   final bool Function() sxOpen;
 
@@ -97,7 +100,7 @@ class SaveQueue {
       _closedTicks = 0;
       final results = <Json>[];
       for (final it in items) {
-        final r = await runRoute(it.route, ApiRequest(body: it.body, query: const {}, fromPhone: false));
+        final r = await runSave(it.route, ApiRequest(body: it.body, query: const {}, fromPhone: false));
         results.add({'label': it.label, 'ok': r['ok'] != false, 'error': '${r['error'] ?? ''}', 'out': '${r['out'] ?? ''}'});
       }
       ToolResult? reopened;

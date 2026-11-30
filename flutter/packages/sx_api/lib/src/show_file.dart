@@ -18,6 +18,9 @@ class ShowFileInfo {
     this.groups = 0,
     this.notes = const [],
     this.running = false,
+    this.master = false,
+    this.masterPath = '',
+    this.pending = const [],
     this.message = '',
   });
 
@@ -34,6 +37,9 @@ class ShowFileInfo {
     groups: j.integer('groups'),
     notes: j.strList('notes'),
     running: j.boolean('running'),
+    master: j.boolean('master'),
+    masterPath: j.str('masterPath'),
+    pending: j.list('pending', ShowFileChange.fromJson),
     message: j.str('message'),
   );
 
@@ -62,6 +68,16 @@ class ShowFileInfo {
   /// The SX Player is running.
   final bool running;
 
+  /// The show file in the show folder is the master copy of the show (phase C).
+  final bool master;
+
+  /// Where that master copy is, or would be.
+  final String masterPath;
+
+  /// Master copy only: ShowXpress files changed outside SX Studio, waiting
+  /// to be kept or put back.
+  final List<ShowFileChange> pending;
+
   /// What the last action did, for the screen.
   final String message;
 
@@ -79,8 +95,26 @@ class ShowFileInfo {
     'groups': groups,
     'notes': notes,
     'running': running,
+    'master': master,
+    'masterPath': masterPath,
+    'pending': [for (final c in pending) c.toJson()],
     'message': message,
   };
+}
+
+/// A ShowXpress file that differs from the master show file's copy of it.
+class ShowFileChange {
+  const ShowFileChange(this.rel, this.kind);
+
+  factory ShowFileChange.fromJson(Json j) => ShowFileChange(j.str('rel'), j.str('kind'));
+
+  /// The file, relative to the show folder with `/`.
+  final String rel;
+
+  /// `changed`, `added` (the show file has no copy) or `gone` (deleted from the show folder).
+  final String kind;
+
+  Json toJson() => {'rel': rel, 'kind': kind};
 }
 
 extension ShowFileApi on SxClient {
@@ -91,4 +125,13 @@ extension ShowFileApi on SxClient {
 
   /// Makes the show file again from the ShowXpress files now.
   Future<ShowFileInfo> showFileBuild() => post('/api/show-file/build', const <String, Object?>{}, ShowFileInfo.fromJson);
+
+  /// Makes the show file in the show folder the master copy of the show, or stops that.
+  Future<ShowFileInfo> showFileMaster(bool on) => post('/api/show-file/master', {'on': on}, ShowFileInfo.fromJson);
+
+  /// Master copy: takes every change made outside SX Studio into the show file.
+  Future<ShowFileInfo> showFileKeep() => post('/api/show-file/keep', const <String, Object?>{}, ShowFileInfo.fromJson);
+
+  /// Master copy: writes the show file's copy back over the changed ShowXpress files.
+  Future<ShowFileInfo> showFilePutBack() => post('/api/show-file/put-back', const <String, Object?>{}, ShowFileInfo.fromJson);
 }

@@ -39,6 +39,16 @@ class Queueable {
   final String Function(Json body)? detail;
 }
 
+/// Sees every POST the engine runs, the queued ones too: [before] just
+/// before the handler, [after] once it is done, whatever it answered. The
+/// show file's master copy uses it to take in what a save changed.
+abstract interface class SaveWatcher {
+  /// Returns what [after] gets back, for example the files' times now.
+  Object? before(ApiRoute route);
+
+  void after(ApiRoute route, Object? token);
+}
+
 class ApiRoute {
   ApiRoute(this.method, this.path, this.handler, {required this.phone, this.queue});
 

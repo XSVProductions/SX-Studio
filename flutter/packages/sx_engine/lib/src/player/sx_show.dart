@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
@@ -20,13 +21,15 @@ import 'sx_show_rig.dart';
 //
 // Version 2 adds the rig (`sx_show_rig.dart`): fixtures with their own ids,
 // profiles, groups, 2D and 3D places, the hung heads and the APC40 pages.
-// The player doesn't use it yet.
+// The player doesn't use it yet. Version 3 adds each source file's bytes
+// (gzip) and SHA-256, so the show file can be the master copy and write the
+// ShowXpress files back (`sx_show_master.dart`).
 //
 // New in SX Studio, step 4 of moving off ShowXpress (phase A: the format, the
 // import and playing from it).
 
 /// The .sxshow layout this build writes and reads. A file with another is built again.
-const sxShowVersion = 2;
+const sxShowVersion = 3;
 
 final _showFileRx = RegExp(r'\.(scex|gpj)$', caseSensitive: false);
 
@@ -95,6 +98,8 @@ class SxShow {
     required this.board,
     required this.files,
     this.rig = const SxRig(),
+    this.hashes = const {},
+    this.raw = const {},
   });
 
   /// The show folder it was read from.
@@ -118,6 +123,28 @@ class SxShow {
   /// Fixtures, profiles, groups, places and the APC40 pages.
   final SxRig rig;
 
+  /// Each source file in the show folder (as [sources]) to the SHA-256 of
+  /// its bytes, or `-` for one that wasn't there.
+  final Map<String, String> hashes;
+
+  /// Each source file that was there to its bytes, gzip then base64.
+  final Map<String, String> raw;
+
+  /// The bytes [rel] had, or null when it wasn't there.
+  List<int>? bytesOf(String rel) => switch (raw[rel]) {
+    null => null,
+    final b => gzip.decode(base64Decode(b)),
+  };
+
+  /// The same show at another folder: a master show file copied to another
+  /// computer with its show.
+  SxShow withRoot(String root) =>
+      SxShow(root: root, builtAt: builtAt, sources: sources, patch: patch, startBpm: startBpm, board: board, files: files, rig: rig, hashes: hashes, raw: raw);
+
+  /// The same show with other [sources] stamps.
+  SxShow withSources(Map<String, String> sources) =>
+      SxShow(root: root, builtAt: builtAt, sources: sources, patch: patch, startBpm: startBpm, board: board, files: files, rig: rig, hashes: hashes, raw: raw);
+
   /// For the file.
   Json toJson() => {
     'format': 'sxshow',
@@ -131,6 +158,8 @@ class SxShow {
     'board': board.toJson(),
     'files': {for (final MapEntry(:key, :value) in files.entries) key: value.toJson()},
     'rig': rig.toJson(),
+    'hashes': hashes,
+    'raw': raw,
     'report': {
       'buttons': board.buttons.length,
       'scenes': sceneCount,
@@ -171,6 +200,8 @@ class SxShow {
           key: value is Map<String, Object?> ? SxShowFile.fromJson(value) : throw FormatException('file "$key" should be an object'),
       },
       rig: SxRig.fromJson(j.obj('rig')),
+      hashes: {for (final MapEntry(:key, :value) in j.obj('hashes').entries) key: '$value'},
+      raw: {for (final MapEntry(:key, :value) in j.obj('raw').entries) key: '$value'},
     );
   }
 
@@ -221,15 +252,30 @@ SxShow importSxShow(ShowEnv env, {DateTime? now, String? settings}) {
     }
   }
   final rig = importSxRig(env, settings: settings);
+  final sources = _stamps(root, {...rels, ...sxRigProfileFiles(rig)}, settings);
+  final hashes = <String, String>{}, raw = <String, String>{};
+  for (final rel in sources.keys) {
+    if (rel == _apc40Key) continue;
+    final f = File('$root/$rel');
+    if (!f.existsSync()) {
+      hashes[rel] = '-';
+      continue;
+    }
+    final bytes = f.readAsBytesSync();
+    hashes[rel] = sha256.convert(bytes).toString();
+    raw[rel] = base64Encode(gzip.encode(bytes));
+  }
   return SxShow(
     root: root,
     builtAt: (now ?? DateTime.now()).toUtc(),
-    sources: _stamps(root, {...rels, ...sxRigProfileFiles(rig)}, settings),
+    sources: sources,
     patch: patch,
     startBpm: playerStartBpm(root),
     board: board,
     files: files,
     rig: rig,
+    hashes: hashes,
+    raw: raw,
   );
 }
 
@@ -263,6 +309,16 @@ SxShow ensureSxShow(ShowEnv env, String path, {String? settings}) {
   final s = importSxShow(env, settings: settings)..write(path);
   return s;
 }
+
+/// Scenes and movements in the show's two folders, relative with `/`.
+Set<String> sxListed(String root) => _listed(root);
+
+/// The time and size of each of [rels] in the show at [root], and of the
+/// files every show file reads, or `-` for one that isn't there.
+Map<String, String> sxStamps(String root, Iterable<String> rels) => _stamps(root, rels.where((r) => r != _apc40Key), null);
+
+/// True for the source key of SX Studio's apc40.json, which isn't a show file.
+bool sxIsSettingsSource(String rel) => rel == _apc40Key;
 
 /// Scenes and movements in the show's two folders, relative with `/`.
 Set<String> _listed(String root) => {

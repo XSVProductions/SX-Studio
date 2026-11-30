@@ -16,6 +16,7 @@ import 'player_links.dart';
 import 'player_show.dart';
 import 'sx_player.dart';
 import 'sx_show.dart';
+import 'sx_show_master.dart';
 
 /// A title ShowXpress's remote control can press.
 final titleRx = RegExp(r'^[^"|\r\n]{1,80}$');
@@ -117,6 +118,9 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   SxShow? _sxShow;
   var _sxCheckedAt = DateTime(0);
 
+  /// The master show file's time and size when the player last read it.
+  String? _sxMasterStamp;
+
   /// What ShowXpress was playing just before it closed for the player.
   ({DateTime at, List<String> titles})? _carry;
 
@@ -173,10 +177,12 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     // Settings > Show file: play from the .sxshow, made again first when a ShowXpress file changed
     String? sxPath;
     _sxShow = null;
+    _sxMasterStamp = null;
     if (readPlayFromShowFile(e.settingsFolder)) {
-      sxPath = sxShowPath(root, dir: e.settingsFolder);
       try {
-        _sxShow = ensureSxShow(ShowEnv(root), sxPath, settings: e.settingsFolder);
+        final (to, show) = _showFileFor(root);
+        sxPath = to;
+        _sxShow = show;
       } on PlayerError catch (err) {
         return {'ok': false, 'error': err.message, 'out': ''};
       } on FileSystemException catch (err) {
@@ -354,6 +360,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// changed (a scene saved in the Scene Editor, say), makes it again and
   /// hands it to the player, so the next press plays the new version, as it
   /// does when playing from the show's own files.
+  ///
+  /// With the master show file in the show folder (phase C) it follows that
+  /// file instead: a save in SX Studio writes it straight after, and a
+  /// change made in ShowXpress isn't played until it is kept. Taken out or
+  /// put in while playing, the player moves to the other one.
   void _followShowFile() {
     final path = _sxPath, show = _sxShow;
     if (path == null || show == null) return;
@@ -362,6 +373,16 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     _sxCheckedAt = now;
     final env = ShowEnv(_root);
     try {
+      final masterPath = sxMasterPath(_root);
+      final masterStamp = _stampOf(masterPath);
+      if (masterStamp != null || path == masterPath) {
+        if (path == masterPath && masterStamp == _sxMasterStamp) return;
+        final (to, s) = _showFileFor(_root);
+        _sxPath = to;
+        _sxShow = s;
+        send(ShowFileCommand(s));
+        return;
+      }
       if (!sxShowStale(show, env, settings: e.settingsFolder)) return;
       final s = importSxShow(env, settings: e.settingsFolder)..write(path);
       _sxShow = s;
@@ -369,6 +390,38 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     } on Exception {
       // carries on with the one it has, and tries again in 2 seconds
     }
+  }
+
+  /// The show file to play for the show at [root], and what it holds: the
+  /// master in the show folder when there is one (made again from the
+  /// ShowXpress files only when it can't be read), else the one in the
+  /// settings folder, made again first when a ShowXpress file changed.
+  (String, SxShow) _showFileFor(String root) {
+    final env = ShowEnv(root);
+    final master = sxMasterPath(root);
+    if (File(master).existsSync()) {
+      SxShow? s;
+      try {
+        s = readSxMaster(env);
+      } on FormatException {
+        s = null;
+      } on FileSystemException {
+        s = null;
+      }
+      s ??= importSxShow(env, settings: e.settingsFolder)..write(master);
+      _sxMasterStamp = _stampOf(master);
+      return (master, s);
+    }
+    _sxMasterStamp = null;
+    final path = sxShowPath(root, dir: e.settingsFolder);
+    return (path, ensureSxShow(env, path, settings: e.settingsFolder));
+  }
+
+  static String? _stampOf(String path) {
+    final f = File(path);
+    if (!f.existsSync()) return null;
+    final s = f.statSync();
+    return '${s.modified.millisecondsSinceEpoch}:${s.size}';
   }
 
   /// The player stopped and won't start again: open ShowXpress so the room

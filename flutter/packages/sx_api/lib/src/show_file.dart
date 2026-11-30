@@ -13,6 +13,10 @@ class ShowFileInfo {
     this.scenes = 0,
     this.movements = 0,
     this.broken = const [],
+    this.fixtures = 0,
+    this.models = 0,
+    this.groups = 0,
+    this.notes = const [],
     this.running = false,
     this.message = '',
   });
@@ -25,6 +29,10 @@ class ShowFileInfo {
     scenes: j.integer('scenes'),
     movements: j.integer('movements'),
     broken: j.strList('broken'),
+    fixtures: j.integer('fixtures'),
+    models: j.integer('models'),
+    groups: j.integer('groups'),
+    notes: j.strList('notes'),
     running: j.boolean('running'),
     message: j.str('message'),
   );
@@ -44,6 +52,13 @@ class ShowFileInfo {
   /// Scenes and movements that can't be played, from the show folder.
   final List<String> broken;
 
+  /// Fixtures, fixture models with a profile, and groups in it.
+  final int fixtures, models, groups;
+
+  /// What is missing or odd in the rig part (a model without a profile, two
+  /// fixtures with the same id).
+  final List<String> notes;
+
   /// The SX Player is running.
   final bool running;
 
@@ -59,6 +74,10 @@ class ShowFileInfo {
     'scenes': scenes,
     'movements': movements,
     'broken': broken,
+    'fixtures': fixtures,
+    'models': models,
+    'groups': groups,
+    'notes': notes,
     'running': running,
     'message': message,
   };

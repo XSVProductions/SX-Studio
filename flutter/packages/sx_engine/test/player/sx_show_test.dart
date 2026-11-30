@@ -118,6 +118,10 @@ void main() {
       'scenes': 4,
       'movements': 4,
       'broken': ['scenes/BROKEN.scex', 'scenes/EMPTY.scex'],
+      'fixtures': 2,
+      'models': 0,
+      'groups': 0,
+      'notes': [],
     });
   });
 
@@ -152,7 +156,8 @@ void main() {
 
     File f(String rel) => File(p.join(show.path, rel));
     expect(stale(() {}), isFalse);
-    expect(stale(() => f('rig_state.json').writeAsStringSync('{}')), isFalse, reason: 'not a file the player reads');
+    expect(stale(() => f('df_aim_state.json').writeAsStringSync('{}')), isFalse, reason: 'not a file it reads');
+    expect(stale(() => f('rig_state.json').writeAsStringSync('{}')), isTrue, reason: 'the rig part reads it');
     expect(stale(() => f('scenes/RED.scex').writeAsStringSync('${f('scenes/RED.scex').readAsStringSync()} ')), isTrue);
     expect(stale(() => f('scenes/NEW.scex').writeAsStringSync('<Scene/>')), isTrue);
     expect(stale(() => f('scenes/SPARE.scex').deleteSync()), isTrue);

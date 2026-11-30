@@ -10,6 +10,7 @@ import '../show/text_files.dart';
 import 'player_files.dart';
 import 'player_show.dart';
 import 'player_source.dart';
+import 'sx_show_rig.dart';
 
 // An .sxshow file: everything the SX Player plays, read from the show's
 // ShowXpress files in one go. The patch, the live board, and every scene and
@@ -17,11 +18,15 @@ import 'player_source.dart';
 // it gives the frames playing from the files gives. It is built again when a
 // file it was read from changes. ShowXpress's files are never written.
 //
+// Version 2 adds the rig (`sx_show_rig.dart`): fixtures with their own ids,
+// profiles, groups, 2D and 3D places, the hung heads and the APC40 pages.
+// The player doesn't use it yet.
+//
 // New in SX Studio, step 4 of moving off ShowXpress (phase A: the format, the
 // import and playing from it).
 
 /// The .sxshow layout this build writes and reads. A file with another is built again.
-const sxShowVersion = 1;
+const sxShowVersion = 2;
 
 final _showFileRx = RegExp(r'\.(scex|gpj)$', caseSensitive: false);
 
@@ -88,6 +93,7 @@ class SxShow {
     required this.startBpm,
     required this.board,
     required this.files,
+    this.rig = const SxRig(),
   });
 
   /// The show folder it was read from.
@@ -108,6 +114,9 @@ class SxShow {
   /// Every scene and movement, by its path from the show folder in lower case.
   final Map<String, SxShowFile> files;
 
+  /// Fixtures, profiles, groups, places and the APC40 pages.
+  final SxRig rig;
+
   /// For the file.
   Json toJson() => {
     'format': 'sxshow',
@@ -120,7 +129,17 @@ class SxShow {
     'startBpm': numJson(startBpm),
     'board': board.toJson(),
     'files': {for (final MapEntry(:key, :value) in files.entries) key: value.toJson()},
-    'report': {'buttons': board.buttons.length, 'scenes': sceneCount, 'movements': moveCount, 'broken': broken},
+    'rig': rig.toJson(),
+    'report': {
+      'buttons': board.buttons.length,
+      'scenes': sceneCount,
+      'movements': moveCount,
+      'broken': broken,
+      'fixtures': rig.fixtures.length,
+      'models': rig.profiles.length,
+      'groups': rig.groups.length,
+      'notes': rig.notes,
+    },
   };
 
   /// How many scenes and movements it holds that can be played.
@@ -150,6 +169,7 @@ class SxShow {
         for (final MapEntry(:key, :value) in j.obj('files').entries)
           key: value is Map<String, Object?> ? SxShowFile.fromJson(value) : throw FormatException('file "$key" should be an object'),
       },
+      rig: SxRig.fromJson(j.obj('rig')),
     );
   }
 
@@ -168,11 +188,12 @@ class SxShow {
 }
 
 /// Reads the show at [env] for the SX Player: fixtures.ini, live.ini, the
-/// Auto Show's BPM, and every scene and movement in `scenes` and
-/// `Editor/Generator/projects`. Reads only. A file that can't be played is
+/// Auto Show's BPM, every scene and movement in `scenes` and
+/// `Editor/Generator/projects`, and the rig ([importSxRig], with the APC40
+/// pages from SX Studio's [settings] folder when given). Reads only. A file that can't be played is
 /// kept with the player's message, as pressing it on the files would say.
 /// Throws [PlayerError] when the show has no fixture list, as the player does.
-SxShow importSxShow(ShowEnv env, {DateTime? now}) {
+SxShow importSxShow(ShowEnv env, {DateTime? now, String? settings}) {
   final root = env.root;
   final fixtures = p.join(root, 'fixtures.ini');
   if (!File(fixtures).existsSync()) throw PlayerError("The show's fixture list (fixtures.ini) was not found.");
@@ -198,23 +219,26 @@ SxShow importSxShow(ShowEnv env, {DateTime? now}) {
       files[rel.toLowerCase()] = SxShowFile(rel, error: e.message);
     }
   }
+  final rig = importSxRig(env, settings: settings);
   return SxShow(
     root: root,
     builtAt: (now ?? DateTime.now()).toUtc(),
-    sources: _stamps(root, rels),
+    sources: _stamps(root, {...rels, ...sxRigProfileFiles(rig)}, settings),
     patch: patch,
     startBpm: playerStartBpm(root),
     board: board,
     files: files,
+    rig: rig,
   );
 }
 
 /// True when a file [show] was read from changed, went, or a new scene or
-/// movement came, so it must be built again.
-bool sxShowStale(SxShow show, ShowEnv env) {
+/// movement came, so it must be built again. Pass the [settings] folder
+/// [importSxShow] was given, for the APC40 pages.
+bool sxShowStale(SxShow show, ShowEnv env, {String? settings}) {
   if (show.root != env.root) return true;
   // what it was read from, and what is in the two folders now
-  final now = _stamps(env.root, {..._listed(env.root), ...show.sources.keys});
+  final now = _stamps(env.root, {..._listed(env.root), ...show.sources.keys.where((k) => k != _apc40Key)}, settings);
   if (now.length != show.sources.length) return true;
   for (final MapEntry(:key, :value) in now.entries) {
     if (show.sources[key] != value) return true;
@@ -224,18 +248,18 @@ bool sxShowStale(SxShow show, ShowEnv env) {
 
 /// The .sxshow at [path] for the show at [env], built again first when it is
 /// missing, unreadable, from another version, or out of date.
-SxShow ensureSxShow(ShowEnv env, String path) {
+SxShow ensureSxShow(ShowEnv env, String path, {String? settings}) {
   if (File(path).existsSync()) {
     try {
       final s = SxShow.read(path);
-      if (!sxShowStale(s, env)) return s;
+      if (!sxShowStale(s, env, settings: settings)) return s;
     } on FormatException {
       // built again below
     } on FileSystemException {
       // built again below
     }
   }
-  final s = importSxShow(env)..write(path);
+  final s = importSxShow(env, settings: settings)..write(path);
   return s;
 }
 
@@ -247,8 +271,12 @@ Set<String> _listed(String root) => {
         if (_showFileRx.hasMatch(f.path)) p.relative(f.path, from: root).replaceAll(r'\', '/'),
 };
 
-Map<String, String> _stamps(String root, Iterable<String> rels) => {
-  for (final rel in ['fixtures.ini', 'Live/live.ini', 'auto_show.json', ...rels]) rel: _stamp('$root/$rel'),
+/// The source key of SX Studio's apc40.json, which isn't in the show folder.
+const _apc40Key = '@settings/apc40.json';
+
+Map<String, String> _stamps(String root, Iterable<String> rels, String? settings) => {
+  for (final rel in ['fixtures.ini', 'Live/live.ini', 'auto_show.json', ...sxRigFiles, ...rels]) rel: _stamp('$root/$rel'),
+  if (settings != null) _apc40Key: _stamp(p.join(settings, 'apc40.json')),
 };
 
 String _stamp(String path) {

@@ -83,7 +83,8 @@ class _ShowFileCardState extends State<ShowFileCard> {
             _line(
               i.built.isEmpty
                   ? 'Not made yet. It is made when the SX Player starts, or with the button below.'
-                  : '${_made(i.built)} ${i.buttons} buttons, ${i.scenes} scenes, ${i.movements} movements.'
+                  : '${_made(i.built)} ${i.buttons} buttons, ${i.scenes} scenes, ${i.movements} movements, '
+                        '${i.fixtures} fixtures, ${i.models} fixture models, ${i.groups} groups.'
                         '${i.stale ? ' A ShowXpress file changed since, so it is made again when the player starts.' : ''}',
             ),
             if (i.broken.isNotEmpty)
@@ -93,6 +94,14 @@ class _ShowFileCardState extends State<ShowFileCard> {
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: Sx.tint(Sx.amber),
                 child: Text("These scenes or movements can't be played: ${i.broken.join(', ')}", style: TextStyle(color: Sx.text, fontSize: 13)),
+              ),
+            if (i.notes.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: Sx.tint(Sx.amber),
+                child: Text('In the fixture list: ${i.notes.join(' ')}', style: TextStyle(color: Sx.text, fontSize: 13)),
               ),
             if (i.message.isNotEmpty)
               Container(

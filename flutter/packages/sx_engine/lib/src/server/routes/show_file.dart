@@ -31,11 +31,15 @@ void registerShowFileRoutes(Engine e) {
     return ShowFileInfo(
       play: readPlayFromShowFile(dir),
       built: mine?.builtAt.toUtc().toIso8601String() ?? '',
-      stale: mine == null || sxShowStale(mine, env),
+      stale: mine == null || sxShowStale(mine, env, settings: dir),
       buttons: mine?.board.buttons.length ?? 0,
       scenes: mine?.sceneCount ?? 0,
       movements: mine?.moveCount ?? 0,
       broken: mine?.broken ?? const [],
+      fixtures: mine?.rig.fixtures.length ?? 0,
+      models: mine?.rig.profiles.length ?? 0,
+      groups: mine?.rig.groups.length ?? 0,
+      notes: mine?.rig.notes ?? const [],
       running: e.find<PlayerControl>()?.running ?? false,
       message: message,
     );
@@ -55,7 +59,7 @@ void registerShowFileRoutes(Engine e) {
   e.api.post('/api/show-file/build', (req) {
     final env = e.show();
     try {
-      importSxShow(env).write(sxShowPath(env.root, dir: dir));
+      importSxShow(env, settings: dir).write(sxShowPath(env.root, dir: dir));
     } on PlayerError catch (err) {
       throw ToolError(err.message);
     } on FileSystemException catch (err) {

@@ -176,7 +176,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     if (readPlayFromShowFile(e.settingsFolder)) {
       sxPath = sxShowPath(root, dir: e.settingsFolder);
       try {
-        _sxShow = ensureSxShow(ShowEnv(root), sxPath);
+        _sxShow = ensureSxShow(ShowEnv(root), sxPath, settings: e.settingsFolder);
       } on PlayerError catch (err) {
         return {'ok': false, 'error': err.message, 'out': ''};
       } on FileSystemException catch (err) {
@@ -362,8 +362,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     _sxCheckedAt = now;
     final env = ShowEnv(_root);
     try {
-      if (!sxShowStale(show, env)) return;
-      final s = importSxShow(env)..write(path);
+      if (!sxShowStale(show, env, settings: e.settingsFolder)) return;
+      final s = importSxShow(env, settings: e.settingsFolder)..write(path);
       _sxShow = s;
       send(ShowFileCommand(s));
     } on Exception {

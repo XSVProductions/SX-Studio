@@ -33,6 +33,10 @@ class _Engine {
           scenes: 140,
           movements: 21,
           broken: ['scenes/BAD.scex'],
+          fixtures: 25,
+          models: 5,
+          groups: 4,
+          notes: ['No profile for Par (fixtures/Par.txt).'],
           message: 'Made the show file from the ShowXpress files.',
         );
         return info.toJson();
@@ -91,8 +95,9 @@ void main() {
     await tester.tap(find.text('Make it now'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/show-file/build'], hasLength(1));
-    expect(find.textContaining('52 buttons, 140 scenes, 21 movements.'), findsOneWidget);
+    expect(find.textContaining('52 buttons, 140 scenes, 21 movements, 25 fixtures, 5 fixture models, 4 groups.'), findsOneWidget);
     expect(find.textContaining("can't be played: scenes/BAD.scex"), findsOneWidget);
+    expect(find.text('In the fixture list: No profile for Par (fixtures/Par.txt).'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

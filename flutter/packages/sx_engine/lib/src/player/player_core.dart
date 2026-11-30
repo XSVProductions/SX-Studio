@@ -8,6 +8,7 @@ import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
+import 'sx_show.dart';
 
 /// One button the player can play: a live.ini button, or one on the SX
 /// Player's own pages.
@@ -628,6 +629,8 @@ class PlayerCore {
           if (was && b.path.isNotEmpty) on(b.sec, b.path, now); // edited while playing: carries on with the new settings
         case RemoveButtonCommand(:final sec):
           if (sec.startsWith('x')) removeButton(sec);
+        case ShowFileCommand(:final show):
+          files.source = SxShowSource(show, show.root);
       }
     } on Exception catch (e) {
       lastError = errorText(e);

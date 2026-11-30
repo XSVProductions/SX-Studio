@@ -29,14 +29,15 @@ const _refs =
     'System.Net.Sockets, System.IO.Pipes, System.Console, System.Threading, System.Threading.Thread, System.Runtime.InteropServices, '
     'System.Diagnostics.Process, System.Text.Encoding.Extensions, System.Linq, System.ComponentModel.Primitives';
 
-/// A copy of the old player that compiles under PowerShell 7. Its compiled
+/// A copy of the old player that compiles under PowerShell 7, with the
+/// corrections the SX Player makes to match ShowXpress ([withShowXpressFixes]). Its compiled
 /// class is cached under [_keyDir], keyed by the source, like the old app does.
 final _keyDir = p.join(Directory.systemTemp.path, 'sx_player_key');
 
 String _scratchPlayer() {
   Directory(_keyDir).createSync(recursive: true);
   final src = File(p.join(oldSrcPath!, 'player.ps1')).readAsStringSync();
-  final fixed = src.replaceAll('-ReferencedAssemblies System.Xml, System.Core ', '-ReferencedAssemblies $_refs ');
+  final fixed = withShowXpressFixes(src.replaceAll('-ReferencedAssemblies System.Xml, System.Core ', '-ReferencedAssemblies $_refs '));
   if (fixed == src) throw StateError('player.ps1 changed: the Add-Type call was not found');
   final out = p.join(_keyDir, 'player.ps1');
   File(out).writeAsStringSync(fixed);

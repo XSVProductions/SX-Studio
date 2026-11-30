@@ -20,7 +20,41 @@ void registerLabRoutes(Engine e) {
 
   e.api.get('/api/lab', (req) => playerList(e.show()));
 
-  e.api.get('/api/lab/status', (req) => {'ok': true, 'running': lab.running, 'status': lab.statusJson, 'event': lab.event?.toJson()});
+  e.api.get(
+    '/api/lab/status',
+    (req) => {
+      'ok': true,
+      'running': lab.running,
+      'status': lab.statusJson,
+      'event': lab.event?.toJson(),
+      if (lab.handAt case final at?) 'handAt': roundTripDate(at),
+    },
+  );
+
+  // Hand over to ShowXpress later: {mins: 1..600} from now, {at: 'HH:MM'} the
+  // next time the clock says so, or {} to cancel. New in SX Studio.
+  e.api.post('/api/lab/handat', (req) {
+    final mins = req.body['mins'], at = bodyText(req.body['at']).trim();
+    if (mins == null && at.isEmpty) {
+      lab.handOverAt(null);
+      return {'ok': true};
+    }
+    if (!lab.running) return {'ok': false, 'error': "The SX Player isn't playing."};
+    final now = DateTime.now();
+    DateTime when;
+    if (mins != null) {
+      if (mins is! int || mins < 1 || mins > 600) return {'ok': false, 'error': 'Pick 1 to 600 minutes.'};
+      when = now.add(Duration(minutes: mins));
+    } else {
+      final m = RegExp(r'^(\d{1,2})[:.](\d{2})$').firstMatch(at);
+      final h = m == null ? -1 : int.parse(m[1]!), mm = m == null ? -1 : int.parse(m[2]!);
+      if (h < 0 || h > 23 || mm < 0 || mm > 59) return {'ok': false, 'error': 'Type a time like 20:30.'};
+      when = DateTime(now.year, now.month, now.day, h, mm);
+      if (!when.isAfter(now)) when = when.add(const Duration(days: 1));
+    }
+    lab.handOverAt(when);
+    return {'ok': true, 'handAt': roundTripDate(when), 'out': '  Hands over to ShowXpress at ${clockText(when)}'};
+  });
 
   e.api.post('/api/lab/snap', (req) async => {'ok': true, 'titles': await lab.snap()});
 
@@ -103,6 +137,7 @@ void registerLabRoutes(Engine e) {
   });
 
   e.api.post('/api/lab/stop', (req) async {
+    lab.handOverAt(null);
     await lab.stop();
     // an Auto Show on the player goes back to ShowXpress (it waits there until ShowXpress is open)
     final auto = e.find<PlayerAutoShowLink>();

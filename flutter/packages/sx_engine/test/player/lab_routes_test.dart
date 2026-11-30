@@ -17,11 +17,12 @@ class _FakeSx implements SxApp {
   @override
   bool running = false;
   var launches = 0;
+  ToolResult opens = const ToolResult(ok: true, out: '  (test) ShowXpress would open now');
 
   @override
   Future<ToolResult> launch() async {
     launches++;
-    return const ToolResult(ok: true, out: '  (test) ShowXpress would open now');
+    return opens;
   }
 
   @override
@@ -81,7 +82,14 @@ void main() {
   tearDown(() async {
     http.close(force: true);
     await engine.stop();
-    show.deleteSync(recursive: true);
+    try {
+      show.deleteSync(recursive: true);
+    } on FileSystemException {
+      // On Windows a player the test killed in the middle of writing its
+      // frame file keeps that file open until the test run ends. The temp
+      // folder stays behind then.
+      if (!Platform.isWindows) rethrow;
+    }
   });
 
   Future<Map<String, Object?>> call(String path, [Map<String, Object?>? body]) async {
@@ -210,6 +218,122 @@ void main() {
     expect((lab().statusJson!['fd']! as List).first, 0.25);
   });
 
+  /// Crashes the player [n] times, each time waiting for the watchdog to act.
+  Future<void> crash(int n) async {
+    for (var i = 0; i < n; i++) {
+      final before = lab().event?.n ?? 0;
+      await until(() => lab().player?.running ?? false, max: const Duration(seconds: 4));
+      lab().player!.kill();
+      await until(() => (lab().event?.n ?? 0) > before, max: const Duration(seconds: 6));
+    }
+  }
+
+  test('a player that keeps stopping hands over to ShowXpress by itself, with what was playing', () async {
+    final remote = _FakeRemote();
+    engine.provide<PlayerShowXpressLink>(remote);
+    await call('/api/lab/start', {});
+    await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+    await until(() => (lab().statusJson?['on'] as List?)?.length == 1);
+    await crash(3);
+    expect(lab().event?.kind, 'restart');
+    expect(sx.launches, 0);
+    await crash(1);
+    expect(lab().event?.kind, 'handoff');
+    expect(
+      lab().event?.text,
+      'The SX Player stopped and could not be started again, so SX Studio opened ShowXpress to carry on. The lights are dark until it starts.',
+    );
+    expect(sx.launches, 1);
+    expect(remote.pending.single.$1, ['RED']);
+    expect(lab().running, isFalse);
+    expect(lab().player, isNull, reason: 'the watchdog is done, nothing restarts the player behind ShowXpress');
+  });
+
+  test("when ShowXpress can't open either, the screen says to open it", () async {
+    sx.opens = const ToolResult(ok: false, error: "Can't find ShowXpress.");
+    await call('/api/lab/start', {});
+    await crash(4);
+    expect(lab().event?.kind, 'gone');
+    expect(lab().event?.text, "The SX Player stopped and could not be started again, and ShowXpress did not open. Open it yourself. Can't find ShowXpress.");
+    expect(sx.launches, 1);
+  });
+
+  test('hand over later: set, shown in the status, checked, and cancelled', () async {
+    expect(await call('/api/lab/handat', {'mins': 30}), {'ok': false, 'error': "The SX Player isn't playing."});
+    await call('/api/lab/start', {});
+    final before = DateTime.now();
+    final r = await call('/api/lab/handat', {'mins': 30});
+    expect(r['ok'], isTrue);
+    final at = DateTime.parse('${(await call('/api/lab/status'))['handAt']}');
+    expect(at.difference(before).inMinutes, inInclusiveRange(29, 30));
+    expect(r['out'], startsWith('  Hands over to ShowXpress at '));
+
+    for (final bad in [
+      {'mins': 0},
+      {'mins': 601},
+      {'mins': '30'},
+    ]) {
+      expect(await call('/api/lab/handat', bad), {'ok': false, 'error': 'Pick 1 to 600 minutes.'});
+    }
+    for (final bad in ['25:00', '8', 'soon', '20:61']) {
+      expect(await call('/api/lab/handat', {'at': bad}), {'ok': false, 'error': 'Type a time like 20:30.'}, reason: bad);
+    }
+
+    // a time of day is the next time the clock says so
+    final soon = DateTime.now().add(const Duration(minutes: 2));
+    final hm = '${soon.hour}:${soon.minute.toString().padLeft(2, '0')}';
+    expect((await call('/api/lab/handat', {'at': hm}))['ok'], isTrue);
+    final next = DateTime.parse('${(await call('/api/lab/status'))['handAt']}').toLocal();
+    expect((next.hour, next.minute), (soon.hour, soon.minute));
+    expect(next.isAfter(DateTime.now()), isTrue);
+    final past = DateTime.now().subtract(const Duration(minutes: 2));
+    await call('/api/lab/handat', {'at': '${past.hour}.${past.minute.toString().padLeft(2, '0')}'});
+    final tomorrow = DateTime.parse('${(await call('/api/lab/status'))['handAt']}');
+    expect(tomorrow.difference(DateTime.now()).inHours, 23, reason: 'a time just gone is tomorrow');
+
+    expect(await call('/api/lab/handat', {}), {'ok': true});
+    expect((await call('/api/lab/status')).containsKey('handAt'), isFalse);
+
+    // Stop forgets it
+    await call('/api/lab/handat', {'mins': 30});
+    await call('/api/lab/stop', {});
+    expect(lab().handAt, isNull);
+    expect(sx.launches, 0);
+  });
+
+  test('at the time set the player hands over by itself, with what was playing, and says so a minute before', () async {
+    final remote = _FakeRemote();
+    engine.provide<PlayerShowXpressLink>(remote);
+    await call('/api/lab/start', {});
+    await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+    await until(() => (lab().statusJson?['on'] as List?)?.length == 1);
+    lab().handOverAt(DateTime.now().add(const Duration(seconds: 50)));
+    await until(() => lab().event?.kind == 'soon', max: const Duration(seconds: 3));
+    expect(lab().event?.text, startsWith('Handing over to ShowXpress at '));
+    expect(lab().running, isTrue);
+
+    lab().handOverAt(DateTime.now().add(const Duration(milliseconds: 1500)));
+    await until(() => lab().event?.kind == 'handoff', max: const Duration(seconds: 5));
+    expect(lab().event?.text, matches(RegExp(r'^Handed over to ShowXpress at \d{1,2}:\d\d [AP]M, as set\.$')));
+    expect(lab().running, isFalse);
+    expect(lab().handAt, isNull);
+    expect(sx.launches, 1);
+    expect(remote.pending.single.$1, ['RED']);
+  });
+
+  test('the Pre-show Check ends with the SX Player lines', () async {
+    engine.provide<Laptop>(const OtherLaptop());
+    final r = PreReport.fromJson(await call('/api/pre'));
+    final mine = [
+      for (final i in r.items)
+        if (i.group == 'SX Player') '${i.level} ${i.title}',
+    ];
+    expect(mine.first, 'warn ShowXpress not found', reason: 'the fake ShowXpress is no install');
+    expect(mine, contains('info The SX Player sends to a test file'));
+    expect(mine.where((t) => t.contains('buttons ready to play') || t.contains('no file')), isNotEmpty);
+    expect(r.items.last.group, 'SX Player');
+  });
+
   test('the Auto Show moves to the player and back', () async {
     final auto = _FakeAuto()..running = true;
     engine.provide<PlayerAutoShowLink>(auto);
@@ -264,5 +388,58 @@ void main() {
     engine.find<LabPlayerHooks>()!.syncExtras();
     await until(() => frameOf(log).isEmpty);
     expect(await cmd({'cmd': 'press', 'sec': 'x1_b1'}), {'ok': false, 'error': 'That button is not in the show any more - press Reload.'});
+  });
+
+  test('Settings > Show file: off by default, then the player plays from the .sxshow and follows an edited scene', () async {
+    final path = sxShowPath(show.path, dir: engine.settingsFolder);
+    var info = ShowFileInfo.fromJson(await call('/api/show-file'));
+    expect((info.play, info.built, info.stale), (false, '', true));
+
+    // off: the player reads the ShowXpress files and makes no show file
+    expect((await call('/api/lab/start', {}))['ok'], isTrue);
+    expect(File(path).existsSync(), isFalse);
+    await call('/api/lab/stop', {});
+
+    info = ShowFileInfo.fromJson(await call('/api/show-file/save', {'play': true}));
+    expect(info.play, isTrue);
+    expect(info.message, 'Saved. The SX Player plays from the show file.');
+    expect((await call('/api/show-file/save', {'play': 'yes'}))['error'], 'Nothing to save.');
+
+    final s = await call('/api/lab/start', {});
+    expect(s['ok'], isTrue, reason: '${s['error']}');
+    expect(File(path).existsSync(), isTrue, reason: 'made at the start');
+    info = ShowFileInfo.fromJson(await call('/api/show-file'));
+    expect((info.stale, info.buttons, info.scenes, info.running), (false, 3, 3, true));
+    expect(info.built, isNotEmpty);
+    expect(await cmd({'cmd': 'press', 'sec': 'page1_button1'}), {'ok': true});
+    await until(() => frameOf(log)[1] == 255, reason: 'RED from the show file');
+
+    // a save while it plays: made again within a few seconds, and the next press plays it
+    final red = File(p.join(show.path, 'scenes', 'RED.scex'));
+    red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="255"', 'value="90"'));
+    red.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+    await until(() => SxShow.read(path).builtAt.toIso8601String() != info.built, max: const Duration(seconds: 6), reason: 'made again');
+    expect(frameOf(log)[1], 255, reason: 'what plays carries on until pressed again, as with the files');
+    await cmd({'cmd': 'press', 'sec': 'page1_button2'});
+    await cmd({'cmd': 'press', 'sec': 'page1_button1'});
+    await until(() => frameOf(log)[1] == 90, reason: 'the edited RED');
+
+    expect(
+      (await call('/api/show-file/save', {'play': false}))['message'],
+      "Saved. The SX Player plays from the show's ShowXpress files. It applies the next time the SX Player starts.",
+    );
+    await call('/api/lab/stop', {});
+  });
+
+  test('Settings > Show file: made by hand, with what it holds and what is broken', () async {
+    File(p.join(show.path, 'scenes', 'BAD.scex')).writeAsStringSync('<Scene><Steps/></Scene>');
+    final info = ShowFileInfo.fromJson(await call('/api/show-file/build', {}));
+    expect(info.message, 'Made the show file from the ShowXpress files.');
+    expect((info.play, info.stale, info.scenes), (false, false, 3));
+    expect(info.broken, ['scenes/BAD.scex']);
+    File(p.join(show.path, 'scenes', 'NEW.scex')).writeAsStringSync('<Scene/>');
+    expect(ShowFileInfo.fromJson(await call('/api/show-file')).stale, isTrue, reason: 'a new scene');
+    File(p.join(show.path, 'fixtures.ini')).deleteSync();
+    expect((await call('/api/show-file/build', {}))['error'], "The show's fixture list (fixtures.ini) was not found.");
   });
 }

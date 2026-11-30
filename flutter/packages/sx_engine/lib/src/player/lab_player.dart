@@ -11,9 +11,11 @@ import '../ps_compat.dart';
 import '../server/engine.dart';
 import '../show/show_env.dart';
 import 'player_commands.dart';
+import 'player_files.dart' show PlayerError;
 import 'player_links.dart';
 import 'player_show.dart';
 import 'sx_player.dart';
+import 'sx_show.dart';
 
 /// A title ShowXpress's remote control can press.
 final titleRx = RegExp(r'^[^"|\r\n]{1,80}$');
@@ -33,7 +35,7 @@ class PlayEvent {
 
   final int n;
 
-  /// lost, back, restart, gone or handoff.
+  /// lost, back, restart, gone, handoff, or soon (a set handover is under a minute away).
   final String kind;
   final String text;
 
@@ -52,6 +54,9 @@ String roundTripDate(DateTime t) {
   return '${t.year.toString().padLeft(4, '0')}-${two(t.month)}-${two(t.day)}T${two(t.hour)}:${two(t.minute)}:${two(t.second)}.$frac'
       '$sign${two(o.inHours.abs())}:${two(o.inMinutes.abs() % 60)}';
 }
+
+/// "8:30 PM", as the screen shows times.
+String clockText(DateTime t) => '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'AM' : 'PM'}';
 
 /// A button the player can be asked to play: one from `-List`, or one on
 /// the player's own pages.
@@ -92,6 +97,25 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   Timer? _watch;
   PlayEvent? event;
   int _evN = 0;
+
+  /// When the player hands over to ShowXpress by itself, for a warm-up hour
+  /// or a formalities segment, or null. Set from the screen ([handOverAt]),
+  /// gone after any handover, a new start or Stop.
+  DateTime? get handAt => _handAt;
+  DateTime? _handAt;
+  var _warned = false;
+
+  /// Hands over to ShowXpress at [at], or never when null.
+  void handOverAt(DateTime? at) {
+    _handAt = at;
+    _warned = false;
+  }
+
+  /// The .sxshow the player plays from, and what it holds, or null when it
+  /// plays the show's own files (Settings > Show file).
+  String? _sxPath;
+  SxShow? _sxShow;
+  var _sxCheckedAt = DateTime(0);
 
   /// What ShowXpress was playing just before it closed for the player.
   ({DateTime at, List<String> titles})? _carry;
@@ -146,7 +170,22 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     final fake = spec is FakeDmxSpec;
     final dev = fake ? const PlayerDevices() : PlayerDevices.read(root);
     // the test copy listens on 47350 and doesn't announce itself, so it never meets the real VirtualDJ
-    final config = PlayerConfig(show: root, dmx: spec, midi: !fake, os2lPort: fake ? 47350 : dev.os2lPort, announce: !fake);
+    // Settings > Show file: play from the .sxshow, made again first when a ShowXpress file changed
+    String? sxPath;
+    _sxShow = null;
+    if (readPlayFromShowFile(e.settingsFolder)) {
+      sxPath = sxShowPath(root, dir: e.settingsFolder);
+      try {
+        _sxShow = ensureSxShow(ShowEnv(root), sxPath);
+      } on PlayerError catch (err) {
+        return {'ok': false, 'error': err.message, 'out': ''};
+      } on FileSystemException catch (err) {
+        return {'ok': false, 'error': 'Could not make the show file: ${err.message}', 'out': ''};
+      }
+    }
+    _sxPath = sxPath;
+    _sxCheckedAt = DateTime.now();
+    final config = PlayerConfig(show: root, dmx: spec, midi: !fake, os2lPort: fake ? 47350 : dev.os2lPort, announce: !fake, sxShow: sxPath);
     String why = '';
     for (var attempt = 0; attempt < 3; attempt++) {
       // right after ShowXpress closes the interface can take a moment to be free
@@ -157,7 +196,12 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         _root = root;
         _snap = null;
         _seen = null;
-        pl.onStatus((s) => _snap = s);
+        // what the watchdog carries over after a crash: only a status that
+        // shows every command sent, so one sent just before a restart's
+        // re-presses can't make it forget what was playing
+        pl.onStatus((s) {
+          if (pl.caughtUp) _snap = s;
+        });
         _watch ??= Timer.periodic(const Duration(seconds: 1), (_) => unawaited(watch()));
         _labXSent = {};
         syncExtras();
@@ -181,9 +225,13 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
 
   /// Stops the player and lets ShowXpress carry on with what was playing.
   /// The Auto Show goes back to ShowXpress by itself. Port of `Invoke-Handoff`.
-  Future<Json> handoff({required bool launch, required String why}) async {
+  ///
+  /// [last] is what was playing when the player is already gone: the status
+  /// it sent last.
+  Future<Json> handoff({required bool launch, required String why, Map<String, Object?>? last}) async {
+    handOverAt(null);
     final titles = <String>[];
-    final st = _player?.status;
+    final st = _player?.status ?? last;
     if (st != null) {
       for (final o in (st['on'] as List?) ?? const []) {
         final slot = '${(o as Map)['slot']}';
@@ -229,6 +277,25 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         await handoff(launch: false, why: 'ShowXpress was opened, so the SX Player stopped and handed over to it.');
         return;
       }
+      if (_handAt case final at?) {
+        final left = at.difference(DateTime.now());
+        if (left <= Duration.zero) {
+          final r = await handoff(launch: true, why: 'Handed over to ShowXpress at ${clockText(at)}, as set.');
+          if (r['ok'] != true) {
+            _setEvent(
+              'gone',
+              'It was time to hand over, but ShowXpress did not open, so the lights are dark. Open ShowXpress, or start the SX Player again. ${r['error']}'
+                  .trim(),
+            );
+          }
+          return;
+        }
+        if (!_warned && left <= const Duration(minutes: 1)) {
+          _warned = true;
+          _setEvent('soon', 'Handing over to ShowXpress at ${clockText(at)}, in under a minute.');
+        }
+      }
+      _followShowFile();
       final s = _player?.status;
       if (s != null) {
         final o = _seen;
@@ -246,18 +313,24 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     final snap = _snap;
     final now = DateTime.now();
     _tries.removeWhere((t) => now.difference(t).inSeconds >= 60);
-    if (_tries.length >= 3 || e.sx.running || e.dmx.liveOn || _root.isEmpty) {
+    if (e.sx.running || e.dmx.liveOn || _root.isEmpty) {
       _watch?.cancel();
       _watch = null;
       _setEvent('gone', 'The SX Player stopped and could not be started again. Start it again, or hand over to ShowXpress.');
       return;
     }
+    if (_tries.length >= 3) {
+      await _safetyHandoff(snap, '');
+      return;
+    }
     _tries.add(now);
     final r = await start(_root);
     if (r['ok'] != true) {
-      _setEvent('gone', 'The SX Player stopped and could not be started again: ${r['error']}');
+      await _safetyHandoff(snap, '${r['error']}');
       return;
     }
+    // a player that stops again before it says anything still hands over what was playing
+    _snap ??= snap;
     if (snap != null) {
       final fd = (snap['fd'] as List?) ?? const [];
       for (var f = 0; f < 16 && f < fd.length; f++) {
@@ -275,6 +348,42 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       if (snap['bo'] == true) send(const BlackoutCommand(true));
     }
     _setEvent('restart', 'The SX Player stopped by itself and was started again - the lights were dark for a few seconds.');
+  }
+
+  /// Playing from the .sxshow: every 2 seconds, when a ShowXpress file
+  /// changed (a scene saved in the Scene Editor, say), makes it again and
+  /// hands it to the player, so the next press plays the new version, as it
+  /// does when playing from the show's own files.
+  void _followShowFile() {
+    final path = _sxPath, show = _sxShow;
+    if (path == null || show == null) return;
+    final now = DateTime.now();
+    if (now.difference(_sxCheckedAt) < const Duration(seconds: 2)) return;
+    _sxCheckedAt = now;
+    final env = ShowEnv(_root);
+    try {
+      if (!sxShowStale(show, env)) return;
+      final s = importSxShow(env)..write(path);
+      _sxShow = s;
+      send(ShowFileCommand(s));
+    } on Exception {
+      // carries on with the one it has, and tries again in 2 seconds
+    }
+  }
+
+  /// The player stopped and won't start again: open ShowXpress so the room
+  /// doesn't stay dark, and let it carry on with [last]'s buttons. Only when
+  /// ShowXpress can't open either is the user left to act. [why] is the
+  /// last start's error, if it had one.
+  Future<void> _safetyHandoff(Map<String, Object?>? last, String why) async {
+    final r = await handoff(
+      launch: true,
+      last: last,
+      why: 'The SX Player stopped and could not be started again, so SX Studio opened ShowXpress to carry on. The lights are dark until it starts.',
+    );
+    if (r['ok'] == true) return;
+    final err = '${r['error']}'.isEmpty ? why : '${r['error']}';
+    _setEvent('gone', 'The SX Player stopped and could not be started again, and ShowXpress did not open. Open it yourself.${err.isEmpty ? '' : ' $err'}');
   }
 
   /// The status the watchdog saw last (`$script:playSnap` as the watchdog uses it).
@@ -302,6 +411,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
 
   /// Port of `/api/lab/start`.
   Future<Json> startFromScreen({required bool stopNova}) async {
+    handOverAt(null);
     if (e.sx.running) {
       return {
         'ok': false,

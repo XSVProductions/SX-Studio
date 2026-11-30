@@ -11,6 +11,8 @@ export 'src/player/player_commands.dart';
 export 'src/player/player_links.dart';
 export 'src/player/os2l.dart' show splitJsonObjects;
 export 'src/player/sx_player.dart';
+export 'src/player/sx_show.dart'
+    show SxShow, SxShowSource, ensureSxShow, importSxShow, readPlayFromShowFile, showFileSetting, sxShowPath, sxShowStale, sxShowVersion, writePlayFromShowFile;
 export 'src/ps_compat.dart';
 export 'src/server/api.dart';
 export 'src/server/engine.dart';
@@ -48,6 +50,7 @@ export 'src/apc40/bridge.dart';
 export 'src/apc40/runner.dart';
 export 'src/tools/health.dart';
 export 'src/tools/preshow.dart';
+export 'src/tools/player_check.dart';
 export 'src/tools/aim/aim.dart';
 export 'src/tools/aim/aim_math.dart';
 export 'src/tools/speed.dart';

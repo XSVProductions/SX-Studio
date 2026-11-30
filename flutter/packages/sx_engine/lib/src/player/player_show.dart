@@ -10,6 +10,7 @@ import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'cs_compat.dart';
 import 'player_core.dart';
+import 'player_source.dart' show numJson, numOfJson;
 
 // What the SX Player reads from the show before it plays: the live board,
 // ShowXpress's MIDI and OS2L settings, the start tempo, and the list the
@@ -28,16 +29,138 @@ String _title(LiveButton b) => b.title.isNotEmpty ? b.title : b.name.replaceFirs
 /// failed parse writes 0 over the default of 1).
 double _beats(String? v) => csDouble(v ?? '') ?? 0;
 
-/// Loads live.ini's buttons and master faders into [core]. Returns the
-/// number of buttons. Port of `Set-PlayerBoard`.
-int loadPlayerBoard(PlayerCore core, ShowEnv env) {
+/// A master fader as the player listens to it.
+class BoardFader {
+  const BoardFader(this.k, this.speed, this.ch, this.cc);
+
+  /// 0-based fader number.
+  final int k;
+
+  /// A speed fader, not a dimmer.
+  final bool speed;
+
+  /// MIDI channel, and the APC mini CC that moves it (-1 for none).
+  final int ch, cc;
+
+  /// For an .sxshow file.
+  List<Object> toJson() => [k, speed, ch, cc];
+
+  /// Reads what [toJson] wrote.
+  factory BoardFader.fromJson(Object? j) => switch (j) {
+    [final int k, final bool speed, final int ch, final int cc] => BoardFader(k, speed, ch, cc),
+    _ => throw FormatException('a fader should be [k, speed, channel, cc], got $j'),
+  };
+}
+
+/// A live.ini button as the player plays it.
+class BoardButton {
+  const BoardButton({
+    required this.sec,
+    required this.rel,
+    required this.title,
+    required this.page,
+    required this.swap,
+    required this.fader,
+    required this.key,
+    required this.inCh,
+    required this.note,
+    required this.outCh,
+    required this.outNote,
+    required this.onV,
+    required this.offV,
+    this.beat,
+  });
+
+  /// Its live.ini section.
+  final String sec;
+
+  /// Its file from the show folder (`scenes/RED.scex`), '' when none was found.
+  final String rel;
+  final String title;
+  final int page;
+
+  /// Its page swaps (one button on at a time).
+  final bool swap;
+
+  /// The master speed fader it follows, 0 for none.
+  final int fader;
+
+  /// Keyboard trigger.
+  final String key;
+
+  /// APC mini pad in (channel, note) and its light out (channel, note, on and off values). -1 for none.
+  final int inCh, note, outCh, outNote, onV, offV;
+
+  /// Runs to the beat: flash mode, and beats per round.
+  final ({bool flash, double beats})? beat;
+
+  /// For an .sxshow file.
+  Json toJson() => {
+    'sec': sec,
+    'rel': rel,
+    'title': title,
+    'page': page,
+    'swap': swap,
+    'fader': fader,
+    'key': key,
+    'midi': [inCh, note, outCh, outNote, onV, offV],
+    if (beat case final b?) 'beat': {'flash': b.flash, 'beats': numJson(b.beats)},
+  };
+
+  /// Reads what [toJson] wrote.
+  factory BoardButton.fromJson(Json j) {
+    final m = j.intList('midi');
+    if (m.length != 6) throw FormatException('"midi" should have 6 numbers, got $m');
+    final b = j.objOrNull('beat');
+    return BoardButton(
+      sec: j.str('sec'),
+      rel: j.str('rel'),
+      title: j.str('title'),
+      page: j.integer('page'),
+      swap: j['swap'] == true,
+      fader: j.integer('fader'),
+      key: j.str('key'),
+      inCh: m[0],
+      note: m[1],
+      outCh: m[2],
+      outNote: m[3],
+      onV: m[4],
+      offV: m[5],
+      beat: b == null ? null : (flash: b['flash'] == true, beats: numOfJson(b['beats'])),
+    );
+  }
+}
+
+/// What the player needs from live.ini: its master faders and buttons.
+class PlayerBoard {
+  const PlayerBoard(this.faders, this.buttons);
+
+  final List<BoardFader> faders;
+  final List<BoardButton> buttons;
+
+  /// For an .sxshow file.
+  Json toJson() => {
+    'faders': [for (final f in faders) f.toJson()],
+    'buttons': [for (final b in buttons) b.toJson()],
+  };
+
+  /// Reads what [toJson] wrote.
+  factory PlayerBoard.fromJson(Json j) => PlayerBoard([
+    if (j['faders'] case final List<Object?> fs)
+      for (final f in fs) BoardFader.fromJson(f),
+  ], j.list('buttons', BoardButton.fromJson));
+}
+
+/// Reads live.ini's buttons and master faders. The reading half of
+/// `Set-PlayerBoard`.
+PlayerBoard boardOf(ShowEnv env) {
   final info = LiveInfo.read(env);
-  core.clearBoard();
+  final faders = <BoardFader>[];
   for (final f in info.faders) {
     final n = f.k + 1;
     // A fader on another controller gets no CC: the player only listens to the APC mini (MIDI device 0).
     final ty = _int(info.live['fader${n}_midi_device'], 0) != 0 ? -1 : _int(info.live['fader${n}_midi_type'], -1);
-    core.addFader(f.k, f.type == '1', _int(info.live['fader${n}_midi_channel'], 1), ty == 1 ? _int(info.live['fader${n}_midi_note'], -1) : -1);
+    faders.add(BoardFader(f.k, f.type == '1', _int(info.live['fader${n}_midi_channel'], 1), ty == 1 ? _int(info.live['fader${n}_midi_note'], -1) : -1));
   }
   final swap = <int>{};
   final pageRx = RegExp(r'^page(\d+)$', caseSensitive: false);
@@ -45,31 +168,52 @@ int loadPlayerBoard(PlayerCore core, ShowEnv env) {
     final m = pageRx.firstMatch(name);
     if (m != null && psEq(keys['swap'] ?? '', 'yes')) swap.add(int.parse(m[1]!));
   }
+  final buttons = <BoardButton>[];
   for (final b in info.buttons) {
     final k = b.keys;
-    final path = scenePath(env, b.name) ?? '';
+    final path = scenePath(env, b.name);
     // Only the APC mini's pads (MIDI device 0). A button on another controller (the APC40) isn't on a pad here.
     final note = _int(k['trigger_midi_type'], -1) == 0 && _int(k['trigger_midi_device'], 0) == 0 ? _int(k['trigger_midi_note'], -1) : -1;
     final onote = _int(k['trigger_midiout_type'], -1) == 0 && _int(k['trigger_midiout_device'], 0) == 0 ? _int(k['trigger_midiout_note'], -1) : -1;
-    core.addButton(
-      b.sec,
-      path,
-      _title(b),
-      b.page,
-      swap.contains(b.page),
-      _int(k['masterspeedfader'], 0),
-      k['trigger_keyboard'] ?? '',
-      _int(k['trigger_midi_channel'], 1),
-      note,
-      _int(k['trigger_midiout_channel'], 1),
-      onote,
-      _int(k['trigger_midiout_data'], 0),
-      _int(k['trigger_midiout_data_off'], 0),
+    buttons.add(
+      BoardButton(
+        sec: b.sec,
+        rel: path == null ? '' : path.substring(env.root.length + 1),
+        title: _title(b),
+        page: b.page,
+        swap: swap.contains(b.page),
+        fader: _int(k['masterspeedfader'], 0),
+        key: k['trigger_keyboard'] ?? '',
+        inCh: _int(k['trigger_midi_channel'], 1),
+        note: note,
+        outCh: _int(k['trigger_midiout_channel'], 1),
+        outNote: onote,
+        onV: _int(k['trigger_midiout_data'], 0),
+        offV: _int(k['trigger_midiout_data_off'], 0),
+        beat: psEq(k['speed'] ?? '', 'auto_bpm') ? (flash: psEq(k['bpm_trigger'] ?? '', 'flash_mode'), beats: _beats(k['beats'])) : null,
+      ),
     );
-    if (psEq(k['speed'] ?? '', 'auto_bpm')) core.setBeat(b.sec, psEq(k['bpm_trigger'] ?? '', 'flash_mode'), _beats(k['beats']));
+  }
+  return PlayerBoard(faders, buttons);
+}
+
+/// Puts [board] into [core], each button's file under the show folder [root].
+/// Returns the number of buttons. The loading half of `Set-PlayerBoard`.
+int loadBoard(PlayerCore core, PlayerBoard board, String root) {
+  core.clearBoard();
+  for (final f in board.faders) {
+    core.addFader(f.k, f.speed, f.ch, f.cc);
+  }
+  for (final b in board.buttons) {
+    core.addButton(b.sec, b.rel.isEmpty ? '' : '$root/${b.rel}', b.title, b.page, b.swap, b.fader, b.key, b.inCh, b.note, b.outCh, b.outNote, b.onV, b.offV);
+    if (b.beat case final t?) core.setBeat(b.sec, t.flash, t.beats);
   }
   return core.buttons;
 }
+
+/// Loads live.ini's buttons and master faders into [core]. Returns the
+/// number of buttons. Port of `Set-PlayerBoard`.
+int loadPlayerBoard(PlayerCore core, ShowEnv env) => loadBoard(core, boardOf(env), env.root);
 
 /// ShowXpress's own MIDI and OS2L choices, from `param.ini` two folders above
 /// the show. Port of `Get-MidiNames`.

@@ -54,6 +54,7 @@ class CompareInfo {
     this.artNetChanged = false,
     this.running = false,
     this.now = '',
+    this.stage = '',
     this.done = 0,
     this.total = 0,
     this.error = '',
@@ -70,6 +71,7 @@ class CompareInfo {
     artNetChanged: j.boolean('artNetChanged'),
     running: j.boolean('running'),
     now: j.str('now'),
+    stage: j.str('stage'),
     done: j.integer('done'),
     total: j.integer('total'),
     error: j.str('error'),
@@ -92,6 +94,9 @@ class CompareInfo {
   /// A comparison is going on now: [now] is the button, [done] of [total].
   final bool running;
   final String now;
+
+  /// What it is doing before the first button (opening ShowXpress), '' once recording.
+  final String stage;
   final int done, total;
 
   /// Why the last comparison stopped early, '' when it didn't.
@@ -117,6 +122,7 @@ class CompareInfo {
     'artNetChanged': artNetChanged,
     'running': running,
     'now': now,
+    'stage': stage,
     'done': done,
     'total': total,
     'error': error,

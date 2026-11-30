@@ -5,7 +5,8 @@ import 'package:http/http.dart' as http;
 /// `macos/Runner/MainFlutterWindow.swift`). The runner calls `closed` when
 /// the window is closed (it only hides it) and `opened` when the app is
 /// started again. Dart calls `showOther(pid)` to bring up the window of the
-/// copy already running. There is no such channel in a browser.
+/// copy already running, and on a Mac `show` to bring up its own before
+/// asking about quitting. There is no such channel in a browser.
 const windowChannel = MethodChannel('sx/window');
 
 /// Asks the runner to show the window of the SX Studio running as [pid].

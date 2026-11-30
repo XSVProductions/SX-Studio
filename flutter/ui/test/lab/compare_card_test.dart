@@ -112,11 +112,26 @@ void main() {
     await _end(tester, app);
   });
 
-  testWidgets('Start waits for ShowXpress to be open', (tester) async {
+  testWidgets('with ShowXpress closed, Start is ready: SX Studio opens ShowXpress itself', (tester) async {
     final e = _Engine(const CompareInfo(buttons: _buttons, artNetOn: true));
     final app = await _pump(tester, e);
-    expect(_enabled(tester, 'Start'), isFalse);
-    expect(find.textContaining('Open ShowXpress, with its DMX interface plugged in'), findsOneWidget);
+    expect(_enabled(tester, 'Start'), isTrue);
+    expect(find.textContaining('SX Studio listens for Art-Net first, then opens ShowXpress itself'), findsOneWidget);
+    await _end(tester, app);
+  });
+
+  testWidgets('while ShowXpress opens, the card says so and what to click', (tester) async {
+    final e = _Engine(
+      const CompareInfo(
+        buttons: _buttons,
+        artNetOn: true,
+        running: true,
+        total: 2,
+        stage: 'Opening ShowXpress. If it shows an ArtNet listen error, click OK there.',
+      ),
+    );
+    final app = await _pump(tester, e, width: 390);
+    expect(find.text('Opening ShowXpress. If it shows an ArtNet listen error, click OK there.'), findsOneWidget);
     await _end(tester, app);
   });
 

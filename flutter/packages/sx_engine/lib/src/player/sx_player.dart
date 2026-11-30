@@ -16,11 +16,12 @@ import 'player_commands.dart';
 import 'player_core.dart';
 import 'player_files.dart';
 import 'player_show.dart';
+import 'sx_show.dart';
 import 'win32.dart' as win;
 
 /// How to start the player. A plain value, so it can go to the isolate.
 class PlayerConfig {
-  const PlayerConfig({required this.show, required this.dmx, this.midi = false, this.os2lPort = 0, this.announce = false});
+  const PlayerConfig({required this.show, required this.dmx, this.midi = false, this.os2lPort = 0, this.announce = false, this.sxShow});
 
   /// The show folder.
   final String show;
@@ -35,6 +36,11 @@ class PlayerConfig {
 
   /// Announce the OS2L port through Bonjour.
   final bool announce;
+
+  /// Play from this .sxshow (`sxShowPath`) instead of the show's ShowXpress
+  /// files: its patch, buttons, start BPM, scenes and movements. MIDI and OS2L
+  /// settings still come from ShowXpress. Null plays from the files.
+  final String? sxShow;
 }
 
 /// The SX Player: plays the show's scenes and movements straight to the DMX
@@ -81,6 +87,7 @@ class SxPlayer {
   bool _stopping = false;
   Map<String, Object?>? _status;
   final _statusListeners = <void Function(Map<String, Object?>)>[];
+  var _sent = 0, _applied = 0;
 
   /// False once the player has stopped, asked to or not.
   bool get running => !_done.isCompleted;
@@ -98,13 +105,19 @@ class SxPlayer {
   /// Called with every new status, on the engine's isolate.
   void onStatus(void Function(Map<String, Object?>) f) => _statusListeners.add(f);
 
+  /// True when the latest status came after every command [send] sent so far
+  /// was applied. One sent a moment before can arrive after new commands
+  /// went out, and doesn't show them yet. New in SX Studio.
+  bool get caughtUp => _applied >= _sent;
+
   Future<void> _listen(StreamIterator<Object?> it) async {
     while (await it.moveNext()) {
       final m = it.current;
-      if (m is Map<String, Object?>) {
-        _status = m;
+      if (m case (final int applied, final Map<String, Object?> st)) {
+        _applied = applied;
+        _status = st;
         for (final f in _statusListeners) {
-          f(m);
+          f(st);
         }
       }
     }
@@ -115,6 +128,7 @@ class SxPlayer {
   bool send(PlayerCommand c) {
     if (!running) return false;
     _commands.send(c);
+    _sent++;
     return true;
   }
 
@@ -153,15 +167,31 @@ class _Quit {
 
 Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   final (cfg, owner) = args;
-  final fixtures = p.join(cfg.show, 'fixtures.ini');
-  if (!File(fixtures).existsSync()) return owner.send("The show's fixture list (fixtures.ini) was not found.");
-  final patch = readPlayerPatch(fixtures);
-  if (patch.isEmpty) return owner.send("No fixtures found in the show's fixtures.ini.");
-  final core = PlayerCore(PlayerFiles(patch));
-  try {
-    loadPlayerBoard(core, ShowEnv(cfg.show));
-  } on Exception catch (e) {
-    return owner.send("Could not read the show's live pages: ${errorText(e)}");
+  final PlayerCore core;
+  final double startBpm;
+  if (cfg.sxShow case final path?) {
+    final SxShow show;
+    try {
+      show = SxShow.read(path);
+    } on Exception catch (e) {
+      return owner.send('Could not read the show file ($path): ${errorText(e)}');
+    }
+    if (show.patch.isEmpty) return owner.send("No fixtures found in the show's fixtures.ini.");
+    core = PlayerCore(PlayerFiles(show.patch, SxShowSource(show, cfg.show)));
+    loadBoard(core, show.board, cfg.show);
+    startBpm = show.startBpm;
+  } else {
+    final fixtures = p.join(cfg.show, 'fixtures.ini');
+    if (!File(fixtures).existsSync()) return owner.send("The show's fixture list (fixtures.ini) was not found.");
+    final patch = readPlayerPatch(fixtures);
+    if (patch.isEmpty) return owner.send("No fixtures found in the show's fixtures.ini.");
+    core = PlayerCore(PlayerFiles(patch));
+    try {
+      loadPlayerBoard(core, ShowEnv(cfg.show));
+    } on Exception catch (e) {
+      return owner.send("Could not read the show's live pages: ${errorText(e)}");
+    }
+    startBpm = playerStartBpm(cfg.show);
   }
   DmxOutput out;
   try {
@@ -171,7 +201,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   }
   final clock = Stopwatch()..start();
   double now() => clock.elapsedMicroseconds / 1000.0;
-  core.setBpm(playerStartBpm(cfg.show), 0, 'manual');
+  core.setBpm(startBpm, 0, 'manual');
   core.checkShow();
 
   // watch the interface: unplugged -> stop sending, plugged back -> open it again.
@@ -230,7 +260,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   }
 
   final commands = ReceivePort();
-  var run = true;
+  var run = true, applied = 0;
   Timer? timer;
   var lost = false, reopening = false;
   var lastStat = -1000.0, lastDev = -1000.0, backAt = -1.0, retryAt = 0.0, lastAwake = -1e9;
@@ -241,7 +271,8 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
       ..os2lPeer = os2l?.peer ?? ''
       ..os2lErr = os2l?.err ?? ''
       ..os2lPort = os2l?.port ?? 0;
-    owner.send(core.status());
+    // with how many commands it has applied, for [SxPlayer.caughtUp]
+    owner.send((applied, core.status()));
   }
 
   Future<void> reopen() async {
@@ -296,6 +327,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
       return;
     }
     core.apply(m as PlayerCommand, now());
+    applied++;
     sendStatus();
   });
 

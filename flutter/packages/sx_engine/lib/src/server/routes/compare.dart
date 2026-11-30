@@ -16,6 +16,7 @@ void registerCompareRoutes(Engine e) {
     show: e.show,
     settingsFolder: e.settingsFolder,
     press: (action, titles, {solo = false}) => remoteAction(e.show(), action, titles: titles, solo: solo),
+    launch: () => e.sx.launch(),
     busy: () {
       if (e.dmx.busy) return 'SX Studio is sending DMX itself (the SX Player or a live tool). Stop it first.';
       if (e.find<MusicRunner>()?.running ?? false) return 'The music detector is listening and would press buttons too. Stop it first (Strobe tab).';

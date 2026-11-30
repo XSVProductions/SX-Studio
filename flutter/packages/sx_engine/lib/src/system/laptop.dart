@@ -22,6 +22,8 @@ class LaptopFacts {
     this.sleepAc,
     this.usbSuspendAc,
     this.rebootPending = false,
+    this.updatesPausedUntil,
+    this.activeHours,
   });
 
   /// Present devices with status OK (`Get-PnpDevice -PresentOnly`).
@@ -45,6 +47,13 @@ class LaptopFacts {
 
   /// Windows Update or servicing wants a restart.
   final bool rebootPending;
+
+  /// Windows Update is paused until then, or null when it isn't (or Windows didn't say).
+  final DateTime? updatesPausedUntil;
+
+  /// Windows Update's active hours, start and end hour 0..23, when it restarts
+  /// by itself only outside them. Null when Windows didn't say.
+  final ({int start, int end})? activeHours;
 }
 
 /// The three things the Pre-show Check may change on the laptop.
@@ -106,10 +115,12 @@ function Get-AcIndex($sub, $set) {
   $o = & powercfg /q SCHEME_CURRENT $sub $set 2>$null | Out-String
   if ($o -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') { [Convert]::ToInt32($matches[1], 16) } else { $null }
 }
+$ux = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
 $rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
 @{ pnp = $pnp; tcp = $tcp; vdj = $vdj; line = "$($ps.PowerLineStatus)"; pct = [int]($ps.BatteryLifePercent * 100)
    battery = ("$($ps.BatteryChargeStatus)" -notmatch 'NoSystemBattery'); sleep = (Get-AcIndex 'SUB_SLEEP' 'STANDBYIDLE')
-   usb = (Get-AcIndex '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'); reboot = $rb } | ConvertTo-Json -Depth 4 -Compress
+   usb = (Get-AcIndex '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'); reboot = $rb
+   pause = "$($ux.PauseUpdatesExpiryTime)"; ahs = $ux.ActiveHoursStart; ahe = $ux.ActiveHoursEnd } | ConvertTo-Json -Depth 4 -Compress
 ''';
 
   @override
@@ -131,6 +142,11 @@ $rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\
       sleepAc: j.integerOrNull('sleep'),
       usbSuspendAc: j.integerOrNull('usb'),
       rebootPending: j.boolean('reboot'),
+      updatesPausedUntil: DateTime.tryParse(j.strOrNull('pause') ?? ''),
+      activeHours: switch ((j['ahs'], j['ahe'])) {
+        (final int a, final int b) when a >= 0 && a < 24 && b >= 0 && b < 24 => (start: a, end: b),
+        _ => null,
+      },
     );
   }
 

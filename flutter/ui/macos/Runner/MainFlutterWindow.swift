@@ -13,6 +13,15 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     channel = FlutterMethodChannel(name: "sx/window", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    // show: Cmd+Q with the window closed while the lights play brings it up to ask (main.dart)
+    channel?.setMethodCallHandler { [weak self] call, result in
+      if call.method == "show" {
+        self?.reopen()
+        result(true)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
     self.delegate = self
 
     super.awakeFromNib()

@@ -7,6 +7,7 @@ import 'package:sx_engine/src/dmx/artnet.dart';
 import 'package:sx_engine/src/dmx/dmx_output.dart';
 import 'package:sx_engine/src/dmx/enttec_pro.dart';
 import 'package:sx_engine/src/dmx/output_settings.dart';
+import 'package:sx_engine/src/dmx/sacn.dart';
 import 'package:test/test.dart';
 
 Uint8List frameWith(Map<int, int> ch) {
@@ -125,6 +126,90 @@ void main() {
     });
   });
 
+  group('sACN', () {
+    final cid = List<int>.generate(16, (i) => i + 1);
+
+    test('an E1.31 data packet, byte for byte', () {
+      final data = Uint8List(512)
+        ..[0] = 255
+        ..[511] = 9;
+      final m = sacnPacket(data, universe: 0x0102, cid: cid, sequence: 7);
+      expect(m.length, 638);
+      final b = ByteData.sublistView(m);
+      expect(m.sublist(0, 16), [0x00, 0x10, 0x00, 0x00, 0x41, 0x53, 0x43, 0x2D, 0x45, 0x31, 0x2E, 0x31, 0x37, 0, 0, 0]);
+      expect(b.getUint16(16), 0x7000 | 622); // root layer: flags and length
+      expect(b.getUint32(18), 4);
+      expect(m.sublist(22, 38), cid);
+      expect(b.getUint16(38), 0x7000 | 600); // framing layer
+      expect(b.getUint32(40), 2);
+      expect(String.fromCharCodes(m.sublist(44, 53)), 'SX Studio');
+      expect(m[53], 0);
+      expect(m[108], 100); // priority
+      expect((m[111], m[112]), (7, 0)); // sequence, options
+      expect(b.getUint16(113), 0x0102);
+      expect(b.getUint16(115), 0x7000 | 523); // DMP layer
+      expect(m.sublist(117, 126), [0x02, 0xA1, 0, 0, 0, 1, 0x02, 0x01, 0]); // 513 values: start code and 512 channels
+      expect(m[126], 255);
+      expect(m.last, 9);
+    });
+
+    test('read back, with the stopped flag', () {
+      final p = parseSacn(sacnPacket(Uint8List(24)..[3] = 40, universe: 9, cid: cid, terminated: true))!;
+      expect((p.universe, p.data.length, p.data[3], p.terminated), (9, 512, 40, true));
+      expect(parseSacn(artDmxPacket(Uint8List(512), universe: 0)), isNull);
+    });
+
+    test('multicast addresses and a source id that stays the same', () {
+      expect(sacnMulticast(1).address, '239.255.0.1');
+      expect(sacnMulticast(0x0105).address, '239.255.1.5');
+      expect(sacnCid('laptop'), sacnCid('laptop'));
+      expect(sacnCid('laptop'), isNot(sacnCid('other')));
+      expect(sacnCid('laptop'), hasLength(16));
+    });
+
+    test('sends each universe that changed, counts per universe, and says stopped three times on close', () async {
+      final rx = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final got = <({int universe, Uint8List data, bool terminated})>[];
+      final seq = <int>[];
+      rx.listen((ev) {
+        if (ev == RawSocketEvent.read) {
+          final d = rx.receive();
+          if (d != null) {
+            got.add(parseSacn(d.data)!);
+            seq.add(d.data[111]);
+          }
+        }
+      });
+      final out = await SacnDmx.open(host: '127.0.0.1', first: 3, count: 2, port: rx.port, cid: cid);
+      expect(out.name, 'sACN to 127.0.0.1, universe 3 to 4');
+      final f = frameWith({1: 200, 513: 50});
+      out.send(f);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect([for (final p in got) (p.universe, p.data[0])], [(3, 200), (4, 50)]);
+      expect(seq, [0, 0], reason: 'each universe has its own count');
+      out.send(f);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(got, hasLength(2));
+      out.send(frameWith({1: 200, 513: 51}));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect((got.last.universe, got.last.data[0], seq.last), (4, 51, 1));
+      await out.close();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final stop = got.skip(3).toList();
+      expect(stop, hasLength(6));
+      expect(stop.every((p) => p.terminated), isTrue);
+      expect(stop.last.data[0], 51, reason: 'the last look, marked stopped');
+      rx.close();
+    });
+
+    test('multicast by default, and a host that is not an IP address is refused', () async {
+      final out = await SacnDmx.open(host: '', first: 0, count: 1);
+      expect(out.name, 'sACN to the network (multicast), universe 1');
+      await out.close();
+      expect(() => SacnDmx.open(host: 'my node', first: 1, count: 1), throwsA(isA<DmxError>()));
+    });
+  });
+
   group('several outputs at once', () {
     test('every frame goes to each, and the name names both', () async {
       final dir = Directory.systemTemp.createTempSync('sx_multi');
@@ -176,12 +261,24 @@ void main() {
         isA<EnttecProSpec>().having((e) => e.port, 'port', 'COM5'),
       );
       expect(dmxSpecFor(const DmxOutputSettings(kind: DmxOutputKind.enttecArtnet), chauvet), isA<MultiDmxSpec>());
+      const sa = DmxOutputSettings(kind: DmxOutputKind.chauvetSacn, sacnHost: '10.0.0.20', sacnFirst: 5, sacnCount: 3);
+      writeDmxOutput(f, sa);
+      expect(readDmxOutput(f), sa);
+      final both = dmxSpecFor(sa, chauvet) as MultiDmxSpec;
+      expect(both.parts.first, same(chauvet));
+      final sacn = both.parts.last as SacnSpec;
+      expect((sacn.host, sacn.first, sacn.count), ('10.0.0.20', 5, 3));
+      expect(dmxSpecFor(const DmxOutputSettings(kind: DmxOutputKind.sacn), chauvet), isA<SacnSpec>().having((x) => x.first, 'first', 1));
+      expect((dmxSpecFor(const DmxOutputSettings(kind: DmxOutputKind.enttecSacn), chauvet) as MultiDmxSpec).parts.first, isA<EnttecProSpec>());
       dir.deleteSync(recursive: true);
     });
 
     test('out-of-range numbers from a hand-edited file are brought back in range', () {
       final s = DmxOutputSettings.fromJson({'kind': 'artnet', 'artnetFirst': -5, 'artnetCount': 99});
       expect((s.artnetFirst, s.artnetCount), (0, 16));
+      final sa = DmxOutputSettings.fromJson({'kind': 'sacn', 'sacnFirst': 0, 'sacnCount': 99});
+      expect((sa.kind, sa.sacnFirst, sa.sacnCount), (DmxOutputKind.sacn, 1, 16));
+      expect(DmxOutputSettings.fromJson({'kind': 'artnet'}).sacnFirst, 1, reason: 'an older file has no sACN keys');
       expect(DmxOutputSettings.fromJson({'kind': 'nonsense'}).kind, DmxOutputKind.chauvet);
     });
   });

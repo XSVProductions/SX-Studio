@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -108,6 +109,12 @@ class EffectsControl implements PlayerEffectsLink {
 
   List<FxSlot> get slots => List.unmodifiable(_slots);
 
+  /// The groups' keys in order, for the APC40's heads knob.
+  List<String> get groupKeys {
+    if (_rigKey.isEmpty) _loadRig();
+    return [for (final g in _groups) g.key];
+  }
+
   List<FxSlot> _read() {
     final out = List<FxSlot>.filled(fxSlotCount, const FxSlot());
     try {
@@ -125,6 +132,7 @@ class EffectsControl implements PlayerEffectsLink {
   }
 
   void _save() {
+    _saveTimer?.cancel();
     Directory(settingsFolder).createSync(recursive: true);
     final j = {
       'slots': [for (final s in _slots) s.copyWith(on: false).toJson()],
@@ -186,11 +194,22 @@ class EffectsControl implements PlayerEffectsLink {
     return info();
   }
 
-  /// Changes slot [n] with [change], for the APC40's knobs and pads.
+  /// Changes slot [n] with [change], for the APC40's knobs and pads. A knob
+  /// sends many changes a second: the file is written once it stops.
   void change(int n, FxSlot Function(FxSlot) change) {
     if (n < 0 || n >= fxSlotCount) return;
-    set(n, change(_slots[n]));
+    final was = _slots[n];
+    final now = _slots[n] = change(was);
+    if (now == was) return;
+    if (was.copyWith(on: false) != now.copyWith(on: false)) {
+      _saveTimer?.cancel();
+      _saveTimer = Timer(const Duration(seconds: 1), _save);
+    }
+    if (!_rigSent) _loadRig();
+    _push(withRig: false);
   }
+
+  Timer? _saveTimer;
 
   /// Turns every effect off.
   FxInfo off() {

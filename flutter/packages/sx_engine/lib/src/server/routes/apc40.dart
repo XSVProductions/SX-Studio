@@ -1,8 +1,16 @@
 import 'dart:io';
 
+import 'package:sx_api/sx_api.dart';
+
+import '../../apc40/player_link.dart';
 import '../../apc40/runner.dart';
+import '../../player/lab_player.dart';
+import '../../player/player_commands.dart';
+import '../../player/player_links.dart';
+import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
 import '../../tools/apc40.dart';
+import '../../tools/effects.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
@@ -17,6 +25,8 @@ void registerApc40Routes(Engine e) {
     showRoot: () => e.show().root,
     layoutFile: () => apc40LayoutFile(e.settingsFolder),
     sxRunning: () => e.sx.running,
+    playerState: () => _playerState(e),
+    onPlayer: (a) => _onPlayer(e, a),
   );
   e.provide<Apc40Runner>(runner);
   e.onStop(runner.stop);
@@ -40,4 +50,60 @@ void registerApc40Routes(Engine e) {
     runner.send('reload');
     return apc40Info(env, layout(), layout: saved, windows: windows, status: runner.status());
   });
+}
+
+/// The show's button colours by title (lower case), read again when live.ini changes.
+({String key, Map<String, String> colors})? _colorCache;
+
+Map<String, String> _buttonColors(ShowEnv env) {
+  final f = env.file('Live/live.ini');
+  final key = '${env.root}|${f.existsSync() ? f.lastModifiedSync().microsecondsSinceEpoch : 0}';
+  final c = _colorCache;
+  if (c != null && c.key == key) return c.colors;
+  final colors = <String, String>{};
+  for (final b in LiveInfo.read(env).buttons) {
+    final t = b.title.trim().toLowerCase();
+    if (t.isEmpty || colors.containsKey(t)) continue;
+    final v = b.keys['color'] ?? '';
+    colors[t] = RegExp(r'^-?\d+\n?$').hasMatch(v) ? '#${(int.parse(v.trim()) & 0xFFFFFF).toRadixString(16).toUpperCase().padLeft(6, '0')}' : '#FFFFFF';
+  }
+  _colorCache = (key: key, colors: colors);
+  return colors;
+}
+
+/// What the SX Player is doing, for the APC40, or null while it isn't
+/// playing. New in SX Studio.
+Apc40PlayerState? _playerState(Engine e) {
+  final pl = e.find<PlayerControl>();
+  if (pl == null || !pl.running) return null;
+  final on = <String>{};
+  if (pl is LabPlayer) {
+    for (final sec in pl.status?.on ?? const <String>[]) {
+      final t = pl.labButton(sec)?.title.trim().toLowerCase() ?? '';
+      if (t.isNotEmpty) on.add(t);
+    }
+  }
+  final fx = e.find<EffectsControl>();
+  return Apc40PlayerState(on: on, colors: _buttonColors(e.show()), fx: fx?.slots ?? const <FxSlot>[], groups: fx?.groupKeys ?? const []);
+}
+
+/// Does what was pressed or turned on the APC40 for the SX Player.
+void _onPlayer(Engine e, Apc40PlayerAction a) {
+  final pl = e.find<PlayerControl>();
+  final fx = e.find<EffectsControl>();
+  switch (a) {
+    case Apc40PlayerPad(:final title, :final on):
+      if (on) {
+        pl?.titleOn(title);
+      } else {
+        pl?.titleOff(title);
+      }
+    case Apc40PlayerFader(:final k, :final v):
+      if (pl is LabPlayer) pl.send(FaderCommand(k, double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4))));
+    case Apc40FxToggle(:final slot):
+      fx?.change(slot, (s) => s.copyWith(on: !s.on));
+    case Apc40FxKnob(:final slot, :final what, :final v):
+      final groups = fx?.groupKeys ?? const <String>[];
+      fx?.change(slot, (s) => apc40FxFromKnob(s, what, v, groups));
+  }
 }

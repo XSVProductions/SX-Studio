@@ -214,6 +214,29 @@ void main() {
       expect(() => fx.set(8, const FxSlot()), throwsA(isA<ToolError>()));
     });
 
+    test('a knob turned: the player has each change at once, the file once the knob stops', () async {
+      final player = _Player();
+      final fx = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      final file = File(p.join(settings, 'effects.json'));
+      for (final size in [0.1, 0.2, 0.3]) {
+        fx.change(1, (s) => s.copyWith(size: size));
+      }
+      expect(player.sent.length, 3);
+      expect(player.sent.first.$2?.heads.length, 3, reason: 'the first send carries the rig');
+      expect(player.sent.last.$1[1].size, 0.3);
+      expect(file.existsSync(), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      final saved = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      expect(((saved['slots'] as List)[1] as Map)['size'], 0.3);
+      // on and off: sent, never saved
+      file.deleteSync();
+      fx.change(1, (s) => s.copyWith(on: !s.on));
+      expect(player.sent.last.$1[1].on, isTrue);
+      fx.change(9, (s) => s.copyWith(on: true));
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      expect(file.existsSync(), isFalse);
+    });
+
     test('a player that starts again is sent the rig again', () {
       final player = _Player()..playing = false;
       final fx = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);

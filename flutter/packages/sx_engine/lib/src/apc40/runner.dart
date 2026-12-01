@@ -8,6 +8,7 @@ import 'package:sx_api/sx_api.dart';
 import '../show/show_env.dart';
 import '../sx/remote_setup.dart';
 import 'bridge.dart';
+import 'player_link.dart';
 import 'win_midi.dart';
 
 // Runs the APC40 bridge for as long as the engine does: on its own isolate,
@@ -28,7 +29,37 @@ class Apc40Runner {
     required this.sxRunning,
     this.noMidi = false,
     DateTime Function()? clock,
+    this.playerState,
+    this.onPlayer,
   }) : _clock = clock ?? DateTime.now;
+
+  /// What the SX Player is doing for the APC40, or null while it isn't
+  /// playing. Asked 4 times a second while the bridge runs. New in SX Studio.
+  final Apc40PlayerState? Function()? playerState;
+
+  /// Does what was pressed or turned on the APC40 for the SX Player.
+  final void Function(Apc40PlayerAction action)? onPlayer;
+
+  Timer? _stateTimer;
+  Apc40PlayerState? _stateSent;
+  var _stateKnown = false;
+
+  /// Tells the bridge what the SX Player is doing, when that changed.
+  void _pushState() {
+    final b = _b;
+    final f = playerState;
+    if (b == null || !b.alive || f == null) return;
+    Apc40PlayerState? st;
+    try {
+      st = f();
+    } catch (_) {
+      return; // no show for a moment: tried again next time
+    }
+    if (_stateKnown && st == _stateSent) return;
+    b.commands.send(st);
+    _stateSent = st;
+    _stateKnown = true;
+  }
 
   /// False on a Mac or Linux, in tests and with a show given for
   /// development: then nothing ever starts (the old rule: not on a Mac, not
@@ -93,8 +124,19 @@ class Apc40Runner {
   Future<void> _start() async {
     try {
       final open = sxRunning();
-      _b = await _Bridge.spawn((root: showRoot(), layout: layoutFile().path, noMidi: noMidi, sxOpen: open), (s) => _status = s)
-        ..sxSent = open;
+      _b =
+          await _Bridge.spawn((root: showRoot(), layout: layoutFile().path, noMidi: noMidi, sxOpen: open), (s) => _status = s, (a) {
+              try {
+                onPlayer?.call(a);
+              } catch (_) {
+                // a press the player couldn't take: the pad shows the truth at the next state
+              }
+              _pushState();
+            })
+            ..sxSent = open;
+      _stateKnown = false;
+      _stateTimer?.cancel();
+      _stateTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _pushState());
     } catch (_) {
       // no show yet, or the isolate didn't start: tried again in 20 s
     }
@@ -107,6 +149,8 @@ class Apc40Runner {
   /// is not killed here: winmm could still call into it, which would crash
   /// the whole app. The engine is on its way out anyway.
   Future<void> stop() async {
+    _stateTimer?.cancel();
+    _stateTimer = null;
     final b = _b;
     _b = null;
     if (b == null || !b.alive) return;
@@ -122,7 +166,8 @@ typedef _Args = ({String root, String layout, bool noMidi, bool sxOpen});
 class _Bridge {
   _Bridge._();
 
-  /// Strings are commands, a bool says whether ShowXpress is open.
+  /// Strings are commands, a bool says whether ShowXpress is open, an
+  /// [Apc40PlayerState] or null what the SX Player is doing.
   late final SendPort commands;
   final _exited = Completer<void>();
 
@@ -133,13 +178,14 @@ class _Bridge {
   /// What [commands] last said about ShowXpress.
   bool? sxSent;
 
-  static Future<_Bridge> spawn(_Args args, void Function(Apc40Status) onStatus) async {
+  static Future<_Bridge> spawn(_Args args, void Function(Apc40Status) onStatus, void Function(Apc40PlayerAction) onPlayer) async {
     final b = _Bridge._();
     final from = ReceivePort(), exit = ReceivePort();
     final first = Completer<SendPort>();
     from.listen((m) {
       if (m is SendPort) first.complete(m);
       if (m is Apc40Status) onStatus(m);
+      if (m is Apc40PlayerAction) onPlayer(m);
     });
     exit.listen((_) {
       exit.close();
@@ -165,9 +211,14 @@ Future<void> _main((_Args, SendPort) a) async {
     layoutFile: File(args.layout),
     pause: sleep,
     onStatus: owner.send,
+    onPlayer: owner.send,
   );
   commands.listen((m) {
-    if (m is bool) {
+    if (m == null) {
+      bridge.playerState = null;
+    } else if (m is Apc40PlayerState) {
+      bridge.playerState = m;
+    } else if (m is bool) {
       sx.running = m;
     } else if (m is String) {
       bridge.command(m);

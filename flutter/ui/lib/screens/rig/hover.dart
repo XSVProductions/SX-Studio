@@ -42,8 +42,8 @@ class _HoverTapState extends State<HoverTap> {
 }
 
 /// A tooltip for the mouse: [message] in a small box under the child once the
-/// pointer rests on it for a moment. A press hides it. Touch screens don't
-/// show it.
+/// pointer rests on it for a moment. A press hides it. On a touch screen a
+/// finger held still on it for half a second shows it, for two seconds.
 ///
 /// Material's `Tooltip` is eight widgets and an overlay controller per use.
 /// This is a `MouseRegion`, and the box exists only while it shows, one at a
@@ -78,18 +78,58 @@ class _HoverTipState extends State<HoverTip> {
   /// What the box points at, in the overlay's coordinates: below this point.
   var _anchor = Rect.zero;
 
-  void _hover(PointerHoverEvent e) {
+  /// What to say at [pos] (the child's coordinates) and where, or null.
+  ({String text, Rect anchor, OverlayState overlay})? _aim(Offset pos) {
     final at = widget.messageAt;
-    final text = at == null ? widget.message! : at(e.localPosition);
-    if (text == null || text.isEmpty) return _hide();
+    final text = at == null ? widget.message! : at(pos);
+    if (text == null || text.isEmpty) return null;
     final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !box.attached) return;
+    if (box == null || !box.attached) return null;
     final overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
+    if (overlay == null) return null;
     final ob = overlay.context.findRenderObject()! as RenderBox;
     // under the pointer for a painted row, under the whole child otherwise
-    final local = at == null ? Offset.zero & box.size : Rect.fromCenter(center: e.localPosition, width: 1, height: 16);
+    final local = at == null ? Offset.zero & box.size : Rect.fromCenter(center: pos, width: 1, height: 16);
     final anchor = Rect.fromPoints(box.localToGlobal(local.topLeft, ancestor: ob), box.localToGlobal(local.bottomRight, ancestor: ob));
+    return (text: text, anchor: anchor, overlay: overlay);
+  }
+
+  // ---- touch: hold a finger still to see the tip
+  Offset? _touchAt;
+
+  void _down(PointerDownEvent e) {
+    _hide();
+    if (e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.trackpad) return;
+    _touchAt = e.localPosition;
+    _timer = Timer(const Duration(milliseconds: 500), () {
+      final a = _touchAt == null || !mounted ? null : _aim(_touchAt!);
+      if (a == null) return;
+      _text = a.text;
+      _anchor = a.anchor;
+      _show(a.overlay);
+      _timer = Timer(const Duration(seconds: 2), _hide);
+    });
+  }
+
+  void _move(PointerMoveEvent e) {
+    final t = _touchAt;
+    if (t != null && (e.localPosition - t).distance > kTouchSlop && _entry == null) {
+      _touchAt = null;
+      _hide();
+    }
+  }
+
+  void _up(PointerEvent e) {
+    if (_touchAt == null) return;
+    _touchAt = null;
+    // a tip on screen stays its two seconds; one still to come doesn't come
+    if (_entry == null) _hide();
+  }
+
+  void _hover(PointerHoverEvent e) {
+    final a = _aim(e.localPosition);
+    if (a == null) return _hide();
+    final (:text, :anchor, :overlay) = a;
     final e0 = _entry;
     if (e0 != null) {
       if (text != _text) {
@@ -153,7 +193,7 @@ class _HoverTipState extends State<HoverTip> {
     final child = MouseRegion(
       onHover: _hover,
       onExit: (_) => _hide(),
-      child: Listener(onPointerDown: (_) => _hide(), child: widget.child),
+      child: Listener(onPointerDown: _down, onPointerMove: _move, onPointerUp: _up, onPointerCancel: _up, child: widget.child),
     );
     return m == null ? child : Semantics(tooltip: m, child: child);
   }

@@ -8,6 +8,7 @@
 import 'package:sx_api/sx_api.dart';
 
 import 'effects.dart';
+import 'player_commands.dart';
 
 /// The running SX Player, for the Auto Show. Replaces the old named pipe
 /// (`-Pipe`, which took ton / toff / seton / setoff / bpm / sync / tap) and the
@@ -42,6 +43,17 @@ abstract interface class PlayerControl {
   /// Sets the effects layer: the 8 slots, and the show's heads when they
   /// changed. False when the player isn't running. New in SX Studio.
   bool effects(List<FxSlot> slots, [FxRig? rig]);
+
+  /// Sends the player any command, for the cue lists. False when it isn't
+  /// running. New in SX Studio.
+  bool send(PlayerCommand c);
+}
+
+/// The Cues area, as the player sees it. Provided with
+/// `e.provide<PlayerCuesLink>(...)`. New in SX Studio.
+abstract interface class PlayerCuesLink {
+  /// The player has just started: send it the cue lists.
+  void playerStarted();
 }
 
 /// The Effects area, as the player sees it. Provided with

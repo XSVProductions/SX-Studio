@@ -44,6 +44,7 @@ export 'src/tools/auto_show.dart';
 export 'src/tools/move_edit.dart';
 export 'src/tools/color.dart';
 export 'src/tools/looks.dart';
+export 'src/tools/cues.dart';
 export 'src/tools/effects.dart';
 export 'src/tools/gdrive.dart';
 export 'src/system/laptop.dart';

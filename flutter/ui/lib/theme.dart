@@ -140,9 +140,12 @@ abstract final class Sx {
   );
 }
 
-/// The Material theme built from the current [Sx] colors.
-ThemeData sxTheme() {
+/// The Material theme built from the current [Sx] colors. [touch] gives
+/// the phone's roomier buttons, for a finger on a laptop's touch screen.
+ThemeData sxTheme({bool touch = false}) {
   final base = ThemeData(
+    visualDensity: touch ? VisualDensity.standard : null,
+    materialTapTargetSize: touch ? MaterialTapTargetSize.padded : null,
     brightness: Sx.isLight ? Brightness.light : Brightness.dark,
     fontFamily: Sx.body,
     scaffoldBackgroundColor: Sx.bg,

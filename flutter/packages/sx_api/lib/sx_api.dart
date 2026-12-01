@@ -32,3 +32,4 @@ export 'src/compare.dart';
 export 'src/show_file.dart';
 export 'src/fixture_list.dart';
 export 'src/effects.dart';
+export 'src/cues.dart';

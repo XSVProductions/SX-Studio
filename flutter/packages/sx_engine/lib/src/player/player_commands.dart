@@ -173,3 +173,38 @@ class EffectsCommand extends PlayerCommand {
   final List<FxSlot> slots;
   final FxRig? rig;
 }
+
+/// The cue lists, sent when the player starts and after each save. A list
+/// playing carries on with its new cues. New in SX Studio.
+class CuesCommand extends PlayerCommand {
+  const CuesCommand(this.lists);
+  final List<CueList> lists;
+}
+
+/// GO: the next cue of [list], or cue [n] (0-based).
+class CueGoCommand extends PlayerCommand {
+  const CueGoCommand(this.list, [this.n]);
+  final String list;
+  final int? n;
+}
+
+/// Back one cue in [list].
+class CueBackCommand extends PlayerCommand {
+  const CueBackCommand(this.list);
+  final String list;
+}
+
+/// Stops the cue list playing: its buttons fade out over its cue's fade.
+class CueReleaseCommand extends PlayerCommand {
+  const CueReleaseCommand();
+}
+
+/// A hotkey: turns the buttons called [titles] on together, or off when
+/// they all are already, fading over [fade] seconds. With [only] every other
+/// button goes off. New in SX Studio.
+class StackCommand extends PlayerCommand {
+  const StackCommand(this.titles, this.fade, this.only);
+  final List<String> titles;
+  final double fade;
+  final bool only;
+}

@@ -61,6 +61,9 @@ class _FakePlayer implements PlayerControl {
 
   @override
   bool tap() => playing;
+
+  @override
+  bool send(PlayerCommand c) => running;
 }
 
 String _looks(List<Map<String, Object>> looks, {int bpm = 120, String order = 'order', String stop = 'keep', bool clean = false}) =>

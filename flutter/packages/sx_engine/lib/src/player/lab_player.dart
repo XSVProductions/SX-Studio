@@ -165,6 +165,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   bool effects(List<FxSlot> slots, [FxRig? rig]) => send(EffectsCommand(slots, rig));
 
   /// `Send-Player`.
+  @override
   bool send(PlayerCommand c) => _player?.send(c) ?? false;
 
   void _setEvent(String kind, String text) => event = PlayEvent(++_evN, kind, text, roundTripDate(DateTime.now()));
@@ -216,6 +217,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         _labXSent = {};
         syncExtras();
         e.find<PlayerEffectsLink>()?.playerStarted();
+        e.find<PlayerCuesLink>()?.playerStarted();
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {
         why = err.message;

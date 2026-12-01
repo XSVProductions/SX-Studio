@@ -63,6 +63,9 @@ class _Player implements PlayerControl {
 
   @override
   bool tap() => playing;
+
+  @override
+  bool send(PlayerCommand c) => running;
 }
 
 void main() {

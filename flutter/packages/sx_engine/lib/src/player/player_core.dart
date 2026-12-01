@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:sx_api/sx_api.dart' show FxSlot;
+import 'package:sx_api/sx_api.dart' show CueList, FxSlot;
 
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
@@ -25,6 +25,28 @@ class _Btn {
 
   /// Beats per step (live.ini `beats`).
   double bps = 1;
+}
+
+/// A cue list playing: which cue, since when, and the buttons it turned on.
+class _CueRun {
+  _CueRun(this.list, this.n, this.at, this.owned);
+
+  final String list;
+  final int n;
+  final double at;
+  final Set<String> owned;
+
+  /// Its wait is over (the next cue went, or it was the last).
+  bool waited = false;
+}
+
+/// A cue fading in: the look before it, when, how long, and the channels that jump.
+class _Xfade {
+  _Xfade(this.from, this.at, this.ms) : snap = List<bool>.filled(from.length, false);
+
+  final Uint8List from;
+  final double at, ms;
+  final List<bool> snap;
 }
 
 /// One button playing.
@@ -422,6 +444,7 @@ class PlayerCore {
   final _plays = <_Play>[];
   var _outF = Uint8List(dmxFrameSize);
   bool _blackout = false;
+  double _lastNow = 0;
   String lastError = '';
 
   static bool _isMove(String path) => path.toLowerCase().endsWith('.gpj');
@@ -464,13 +487,18 @@ class PlayerCore {
 
   void off(String slot) => _plays.removeWhere((p) => p.slot == slot);
 
-  void allOff() => _plays.clear();
+  void allOff() {
+    _plays.clear();
+    _cue = null;
+  }
 
   void blackout(bool on) => _blackout = on;
 
   /// The frame at [now]: every playing button, the last pressed winning.
   /// Port of `Frame`.
   Uint8List frame(double now) {
+    _lastNow = now;
+    _cueFollow(now);
     final f = Uint8List(dmxFrameSize);
     final b = _beatAt(now);
     _lastB = b;
@@ -508,6 +536,7 @@ class PlayerCore {
       final fr = math.min(1.0, (pos - at) / s.len[i]);
       _blend(s, i, prev, fr, f);
     }
+    _crossfade(f, now);
     _outF = f;
     if (_blackout) return Uint8List(dmxFrameSize);
     final fx = _fx.any((s) => s.on);
@@ -530,6 +559,188 @@ class PlayerCore {
 
   /// The effect slots now. New in SX Studio.
   List<FxSlot> get effects => _fx;
+
+  // ---------------------------------------------------------------- cue lists
+  var _cueLists = <String, CueList>{};
+  _CueRun? _cue;
+  _Xfade? _xf;
+
+  /// The cue list playing and its cue, or null. New in SX Studio.
+  ({String list, int n})? get cue {
+    final c = _cue;
+    return c == null ? null : (list: c.list, n: c.n);
+  }
+
+  /// GO: the next cue of [list], or cue [n]. After the last cue it stays
+  /// there, or goes back to the first when the list loops. New in SX Studio.
+  void cueGo(String list, int? n, double now) {
+    final l = _cueLists[list];
+    if (l == null) throw PlayerError('that cue list is gone');
+    if (l.cues.isEmpty) throw PlayerError('${l.name}: it has no cues');
+    final c = _cue;
+    int to;
+    if (n != null) {
+      if (n < 0 || n >= l.cues.length) throw PlayerError('${l.name}: there is no cue ${n + 1}');
+      to = n;
+    } else if (c != null && c.list == list) {
+      to = c.n + 1;
+      if (to >= l.cues.length) {
+        if (!l.loop) return;
+        to = 0;
+      }
+    } else {
+      to = 0;
+    }
+    _cueTo(l, to, now);
+  }
+
+  /// Back one cue, with that cue's fade. Nothing at the first cue.
+  void cueBack(String list, double now) {
+    final c = _cue, l = _cueLists[list];
+    if (c == null || l == null || c.list != list || c.n == 0) return;
+    _cueTo(l, c.n - 1, now);
+    // as on a lighting desk, Back holds there: its wait doesn't send the list on again
+    _cue?.waited = true;
+  }
+
+  /// Stops the list: the buttons it turned on fade out over its cue's fade.
+  void cueRelease(double now) {
+    final c = _cue;
+    if (c == null) return;
+    final cue = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
+    _startFade(cue?.fade ?? 0, now);
+    _plays.removeWhere((p) => c.owned.contains(p.slot));
+    _cue = null;
+  }
+
+  void _cueTo(CueList l, int i, double now) {
+    final cue = l.cues[i];
+    final was = _cue;
+    final secs = <String>{};
+    final errs = <String>[];
+    for (final t in cue.looks) {
+      final b = _byTitle[t.trim()];
+      if (b == null) {
+        errs.add('there is no button called ${t.trim()}');
+      } else {
+        secs.add(b.sec);
+      }
+    }
+    _startFade(cue.fade, now);
+    if (cue.only) {
+      _plays.removeWhere((p) => !secs.contains(p.slot));
+    } else if (was != null) {
+      _plays.removeWhere((p) => was.owned.contains(p.slot) && !secs.contains(p.slot));
+    }
+    for (final s in secs) {
+      try {
+        setOn(s, now);
+      } on PlayerError catch (e) {
+        errs.add(e.message);
+      }
+    }
+    _cue = _CueRun(l.id, i, now, secs);
+    _snapJumps(secs);
+    final name = cue.name.isEmpty ? 'Cue ${i + 1}' : cue.name;
+    if (errs.isNotEmpty) lastError = '$name: ${errs.join(', ')}';
+  }
+
+  /// A channel the new scenes in [secs] jump on (no fade ticked) jumps in
+  /// the crossfade too: a colour or gobo wheel never rolls through its slots.
+  void _snapJumps(Set<String> secs) {
+    final xf = _xf;
+    if (xf == null) return;
+    for (final p in _plays) {
+      final sc = p.sc;
+      if (sc == null || !secs.contains(p.slot)) continue;
+      for (var k = 0; k < sc.chans.length; k++) {
+        if (!sc.fade[0][k]) xf.snap[sc.chans[k]] = true;
+      }
+    }
+  }
+
+  /// A hotkey: the buttons called [titles] on together, or all off when they
+  /// all are on already. New in SX Studio.
+  void stack(List<String> titles, double fade, bool only, double now) {
+    final secs = <String>{};
+    final errs = <String>[];
+    for (final t in titles) {
+      final b = _byTitle[t.trim()];
+      if (b == null) {
+        errs.add('there is no button called ${t.trim()}');
+      } else {
+        secs.add(b.sec);
+      }
+    }
+    if (secs.isNotEmpty) {
+      _startFade(fade, now);
+      if (secs.every(isOn)) {
+        _plays.removeWhere((p) => secs.contains(p.slot));
+      } else {
+        if (only) _plays.removeWhere((p) => !secs.contains(p.slot));
+        for (final s in secs) {
+          try {
+            setOn(s, now);
+          } on PlayerError catch (e) {
+            errs.add(e.message);
+          }
+        }
+        _snapJumps(secs);
+      }
+    }
+    if (errs.isNotEmpty) lastError = errs.join(', ');
+  }
+
+  /// The next cue by itself once this one's wait is over.
+  void _cueFollow(double now) {
+    final c = _cue;
+    if (c == null || c.waited) return;
+    final l = _cueLists[c.list];
+    final cue = l?.cues.elementAtOrNull(c.n);
+    if (l == null || cue == null || cue.wait <= 0 || now - c.at < cue.wait * 1000) return;
+    c.waited = true;
+    if (c.n + 1 >= l.cues.length && !l.loop) return;
+    try {
+      _cueTo(l, (c.n + 1) % l.cues.length, now);
+    } on PlayerError catch (e) {
+      lastError = e.message;
+    }
+  }
+
+  void _startFade(double secs, double now) {
+    _xf = secs > 0 ? _Xfade(Uint8List.fromList(_outF), now, secs * 1000) : null;
+  }
+
+  /// Mixes the look before a cue into [f] while the cue fades in.
+  void _crossfade(Uint8List f, double now) {
+    final xf = _xf;
+    if (xf == null) return;
+    final t = (now - xf.at) / xf.ms;
+    if (!(t < 1)) {
+      _xf = null;
+      return;
+    }
+    final m = math.max(0.0, t);
+    for (var k = 0; k < f.length; k++) {
+      if (!xf.snap[k]) f[k] = (xf.from[k] + (f[k] - xf.from[k]) * m).round();
+    }
+  }
+
+  /// The status's `cue` key: list, cue, how far its fade is and the seconds
+  /// to the next cue by itself (-1: waits for GO). Left out when no list plays.
+  Map<String, Object?>? _cueStatus() {
+    final c = _cue;
+    if (c == null) return null;
+    final cue = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
+    final xf = _xf;
+    final t = _lastNow;
+    return {
+      'list': c.list,
+      'n': c.n,
+      'fade': xf == null ? 1 : csFixed(((t - xf.at) / xf.ms).clamp(0.0, 1.0), 3),
+      'next': cue == null || cue.wait <= 0 || c.waited ? -1 : csFixed(math.max(0.0, cue.wait - (t - c.at) / 1000), 1),
+    };
+  }
 
   // ---------------------------------------------------------------- gig safety
   final _warns = <String>[];
@@ -605,6 +816,7 @@ class PlayerCore {
     'iface': lost ? 'lost' : 'ok',
     'reconn': reconnects,
     'warn': [..._warns],
+    'cue': ?_cueStatus(),
   };
 
   // ---------------------------------------------------------------- commands
@@ -671,6 +883,21 @@ class PlayerCore {
               if (k >= 0 && k < fv.length && !_moved.contains(k)) fv[k] = 1;
             }
           }
+        case CuesCommand(:final lists):
+          _cueLists = {for (final l in lists) l.id: l};
+          final c = _cue;
+          if (c != null && (_cueLists[c.list]?.cues.length ?? 0) <= c.n) _cue = null; // its cue is gone
+        case CueGoCommand(:final list, :final n):
+          lastError = '';
+          cueGo(list, n, now);
+        case CueBackCommand(:final list):
+          lastError = '';
+          cueBack(list, now);
+        case CueReleaseCommand():
+          cueRelease(now);
+        case StackCommand(:final titles, :final fade, :final only):
+          lastError = '';
+          stack(titles, fade, only, now);
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }

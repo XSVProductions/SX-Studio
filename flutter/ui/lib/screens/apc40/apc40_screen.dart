@@ -342,7 +342,10 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                       " buttons under the pads switch pages. A pad turns its button on (press again for off) and shows its ShowXpress colour (or a colour you pick for that pad), bright while it's on. The top ",
                 ),
                 TextSpan(text: 'Scene Launch', style: b),
-                TextSpan(text: " button is green while ShowXpress is connected. The APC mini, ShowXpress's pages and the show aren't changed."),
+                TextSpan(
+                  text:
+                      " button is green while ShowXpress is connected, blue while the pads play the SX Player. Then PLAY is GO on the Cues tab (lit while there are cues), the left Bank Select arrow is Back and STOP ALL CLIPS is Release. The APC mini, ShowXpress's pages and the show aren't changed.",
+                ),
               ],
             ),
           ),

@@ -1,0 +1,94 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_studio/app_state.dart';
+import 'package:sx_studio/screens/fx/fx_screen.dart';
+import 'package:sx_studio/theme.dart';
+
+Json _info({required bool playing, List<FxSlot>? slots}) => FxInfo(
+  slots: slots ?? List.filled(8, const FxSlot()),
+  groups: const [
+    FxGroup(key: 'all', name: 'Every head', heads: 24, moves: true, color: true),
+    FxGroup(key: 'movers', name: 'Moving heads', heads: 22, moves: true),
+    FxGroup(key: 'model:UPLIGHT', name: 'UPLIGHT', heads: 1, color: true),
+  ],
+  playing: playing,
+).toJson();
+
+Future<void> _open(WidgetTester tester, AppState app, Size size) async {
+  await tester.binding.setSurfaceSize(size);
+  await tester.pumpWidget(
+    AppScope(
+      state: app,
+      child: MaterialApp(
+        theme: sxTheme(),
+        home: Scaffold(body: Builder(builder: FxScreen.new)),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('turning an effect on sends the slot, and the player line says it runs', (tester) async {
+    final sent = <Json>[];
+    var slots = List.filled(8, const FxSlot());
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.url.path == '/api/effects/set') {
+          final b = jsonDecode(req.body) as Json;
+          sent.add(b);
+          slots = [for (var i = 0; i < 8; i++) i == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
+        }
+        return http.Response(jsonEncode(_info(playing: true, slots: slots)), 200);
+      }),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(1300, 2400));
+    expect(find.text('The SX Player is running. No effect is on.'), findsOneWidget);
+    expect(find.text('1  Dimmer pulse'), findsOneWidget);
+
+    await tester.tap(find.text('On').first);
+    await tester.pumpAndSettle();
+    expect(sent.single['slot'], 0);
+    expect(sent.single['on'], true);
+    expect(find.text('The SX Player is running one effect.'), findsOneWidget);
+    expect(find.text('All off'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
+  testWidgets('says effects need the SX Player, and warns of heads that do not move', (tester) async {
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient(
+        (req) async => http.Response(
+          jsonEncode(
+            _info(
+              playing: false,
+              slots: [
+                const FxSlot(kind: 'circle', group: 'model:UPLIGHT'),
+                ...List.filled(7, const FxSlot()),
+              ],
+            ),
+          ),
+          200,
+        ),
+      ),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(390, 3000));
+    expect(find.textContaining('Effects play on the SX Player only.'), findsOneWidget);
+    expect(find.text('None of these heads move: pick moving heads.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+}

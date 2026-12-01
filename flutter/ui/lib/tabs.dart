@@ -2,6 +2,8 @@ import 'package:flutter/widgets.dart';
 
 import 'screens/auto/auto_screen.dart';
 import 'screens/color/color_screen.dart';
+import 'screens/cues/cues_screen.dart';
+import 'screens/fx/fx_screen.dart';
 import 'screens/aim/aim_screen.dart';
 import 'screens/home/home_screen.dart';
 import 'screens/lab/lab_screen.dart';
@@ -49,6 +51,8 @@ const tabs = [
   TabDef('pre', 'Pre-show Check', TabGroup.gig, PreScreen.new),
   TabDef('lab', 'SX Player', TabGroup.live, LabScreen.new),
   TabDef('auto', 'Auto Show', TabGroup.live, AutoScreen.new),
+  TabDef('fx', 'Effects', TabGroup.live, FxScreen.new),
+  TabDef('cues', 'Cues', TabGroup.live, CuesScreen.new),
   TabDef('rig', "Tonight's Rig", TabGroup.rig, RigScreen.new),
   TabDef('skip', 'Strobe', TabGroup.rig, SkipScreen.new),
   TabDef('apc', 'APC mini', TabGroup.rig, ApcScreen.new),

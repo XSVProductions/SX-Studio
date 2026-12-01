@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -209,7 +209,31 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
       // a new page each time the window opens again, as the old one was
       key: ObjectKey(page),
       state: page,
-      child: MaterialApp(navigatorKey: _nav, title: 'SX Studio', debugShowCheckedModeBanner: false, theme: sxTheme(), home: const Shell()),
+      // a finger on the screen makes every button roomier, a mouse makes them small again
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (e) => _input(e.kind),
+        onPointerHover: (e) => _input(e.kind),
+        child: MaterialApp(
+          navigatorKey: _nav,
+          title: 'SX Studio',
+          debugShowCheckedModeBanner: false,
+          theme: sxTheme(touch: _touch),
+          home: const Shell(),
+        ),
+      ),
     );
+  }
+
+  /// The laptop's touch screen is in use: the last pointer was a finger or a pen.
+  var _touch = false;
+
+  void _input(PointerDeviceKind kind) {
+    final touch = switch (kind) {
+      PointerDeviceKind.touch || PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus => true,
+      PointerDeviceKind.mouse || PointerDeviceKind.trackpad => false,
+      _ => _touch,
+    };
+    if (touch != _touch) setState(() => _touch = touch);
   }
 }

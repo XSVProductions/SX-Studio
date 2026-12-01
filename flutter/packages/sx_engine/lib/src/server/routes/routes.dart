@@ -25,6 +25,8 @@ import 'dmx_output.dart';
 import 'compare.dart';
 import 'show_file.dart';
 import 'fixture_list.dart';
+import 'cues.dart';
+import 'effects.dart';
 import 'fixture_library.dart';
 
 /// Every area's routes. One line per area, each in its own file.
@@ -55,5 +57,7 @@ void registerRoutes(Engine e) {
   registerCompareRoutes(e);
   registerShowFileRoutes(e);
   registerFixtureListRoutes(e);
+  registerEffectsRoutes(e);
+  registerCuesRoutes(e);
   registerFixtureLibraryRoutes(e);
 }

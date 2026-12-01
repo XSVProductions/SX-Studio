@@ -1,0 +1,156 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_studio/app_state.dart';
+import 'package:sx_studio/screens/cues/cues_screen.dart';
+import 'package:sx_studio/theme.dart';
+
+const _list = CueList(
+  id: 'c1',
+  name: 'Entrance',
+  cues: [
+    Cue(name: 'Doors', looks: ['RED'], fade: 2),
+    Cue(name: 'Couple in', looks: ['BLUE', 'WASH'], fade: 3, wait: 10),
+  ],
+);
+
+const _pages = [
+  CuePage(name: 'COLOURS', titles: ['RED', 'BLUE']),
+  CuePage(name: 'WASH', titles: ['WASH']),
+];
+
+/// A fake engine for the Cues tab: keeps what was saved and pressed.
+class _Engine {
+  _Engine({this.playing = true, this.keys = const []});
+
+  bool playing;
+  List<CueList> lists = const [_list];
+  List<Hotkey> keys;
+  CueNow? now;
+  final calls = <(String, Json)>[];
+
+  Json info() => CuesInfo(lists: lists, keys: keys, now: now, playing: playing, pages: _pages, on: const ['RED']).toJson();
+
+  late final client = SxClient(
+    Uri.parse('http://engine'),
+    token: 't',
+    client: MockClient((req) async {
+      final path = req.url.path;
+      if (req.method == 'POST') {
+        final b = jsonDecode(req.body) as Json;
+        calls.add((path, b));
+        if (path == '/api/cues/save') {
+          lists = b.list('lists', CueList.fromJson);
+          keys = b.list('keys', Hotkey.fromJson);
+        }
+        if (path == '/api/cues/go') now = CueNow(list: '${b['list']}', n: (b['n'] as int?) ?? ((now?.n ?? -1) + 1), fade: 0.5);
+      }
+      return http.Response(jsonEncode(info()), 200);
+    }),
+  );
+}
+
+Future<AppState> _open(WidgetTester tester, _Engine e, Size size) async {
+  final app = AppState(e.client, tab: 'cues');
+  await tester.binding.setSurfaceSize(size);
+  await tester.pumpWidget(
+    AppScope(
+      state: app,
+      child: MaterialApp(
+        theme: sxTheme(),
+        home: Scaffold(body: Builder(builder: CuesScreen.new)),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return app;
+}
+
+Future<void> _close(WidgetTester tester, AppState app) async {
+  await tester.pumpWidget(const SizedBox());
+  app.dispose();
+}
+
+void main() {
+  testWidgets('GO plays the first cue, then the screen shows where the list is', (tester) async {
+    final e = _Engine();
+    final app = await _open(tester, e, const Size(1300, 2000));
+    expect(find.text('Entrance'), findsOneWidget);
+    expect(find.text('Ready'), findsOneWidget);
+    expect(find.textContaining('GO plays: Doors'), findsOneWidget);
+    await tester.tap(find.text('GO'));
+    await tester.pumpAndSettle();
+    expect(e.calls.single.$1, '/api/cues/go');
+    expect(find.text('1 of 2   Doors'), findsOneWidget);
+    expect(find.textContaining('Fading in, 50%'), findsOneWidget);
+    expect(find.textContaining('GO plays: Couple in'), findsOneWidget);
+
+    // jump straight to a cue
+    await tester.tap(find.text('Go to'));
+    await tester.pumpAndSettle();
+    expect(e.calls.last.$2, {'list': 'c1', 'n': 1});
+    await _close(tester, app);
+  });
+
+  testWidgets('without the player GO is off and the line says why', (tester) async {
+    final e = _Engine(playing: false);
+    final app = await _open(tester, e, const Size(390, 2400));
+    expect(find.textContaining('Cues play on the SX Player only.'), findsOneWidget);
+    final go = tester.widget<FilledButton>(find.ancestor(of: find.text('GO'), matching: find.byType(FilledButton)));
+    expect(go.onPressed, isNull);
+    expect(tester.takeException(), isNull);
+    await _close(tester, app);
+  });
+
+  testWidgets('editing: add a cue from what is playing, a hotkey, and save', (tester) async {
+    final e = _Engine();
+    final app = await _open(tester, e, const Size(1300, 3000));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(app.dirtyTabs, isEmpty);
+    await tester.tap(find.text('Add cue from what is playing'));
+    await tester.pumpAndSettle();
+    expect(app.dirtyTabs, {'cues'});
+    await tester.tap(find.text('Add hotkey'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final saved = e.calls.single;
+    expect(saved.$1, '/api/cues/save');
+    expect(e.lists.single.cues.last.looks, ['RED']);
+    expect(e.lists.single.cues.last.name, 'Cue 3');
+    expect(e.keys.single.key, 'a');
+    expect(e.keys.single.looks, ['RED']);
+    expect(app.dirtyTabs, isEmpty);
+    // the pad is there after saving
+    expect(find.text('A'), findsOneWidget);
+    await _close(tester, app);
+  });
+
+  testWidgets('a hotkey pad and its key press the hotkey', (tester) async {
+    final e = _Engine(
+      keys: const [
+        Hotkey(key: 'r', looks: ['RED', 'BLUE'], name: 'Red and blue'),
+        Hotkey(key: 'space', does: 'go', list: 'c1'),
+      ],
+    );
+    final app = await _open(tester, e, const Size(1300, 2000));
+    expect(find.text('Red and blue'), findsOneWidget);
+    expect(find.text('GO Entrance'), findsOneWidget);
+    await tester.tap(find.text('Red and blue'));
+    await tester.pumpAndSettle();
+    expect((e.calls.last.$1, e.calls.last.$2['key']), ('/api/cues/key', 'r'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect((e.calls.last.$1, e.calls.last.$2['key']), ('/api/cues/key', 'space'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+    await tester.pumpAndSettle();
+    expect(e.calls.length, 2, reason: 'Q is no hotkey');
+    await _close(tester, app);
+  });
+}

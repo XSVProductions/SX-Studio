@@ -10,6 +10,7 @@ import '../dmx/nova.dart';
 import '../ps_compat.dart';
 import '../server/engine.dart';
 import '../show/show_env.dart';
+import 'effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart' show PlayerError;
 import 'player_links.dart';
@@ -160,7 +161,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   @override
   bool tap() => send(const TapCommand());
 
+  @override
+  bool effects(List<FxSlot> slots, [FxRig? rig]) => send(EffectsCommand(slots, rig));
+
   /// `Send-Player`.
+  @override
   bool send(PlayerCommand c) => _player?.send(c) ?? false;
 
   void _setEvent(String kind, String text) => event = PlayEvent(++_evN, kind, text, roundTripDate(DateTime.now()));
@@ -211,6 +216,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         _watch ??= Timer.periodic(const Duration(seconds: 1), (_) => unawaited(watch()));
         _labXSent = {};
         syncExtras();
+        e.find<PlayerEffectsLink>()?.playerStarted();
+        e.find<PlayerCuesLink>()?.playerStarted();
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {
         why = err.message;

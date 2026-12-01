@@ -186,7 +186,10 @@ void main() {
       ..running = true
       ..status = playerStatus();
     final h = await pumpLab(t, s);
-    expect(find.text('×1.00 (normal)'), findsNWidgets(3), reason: 'type 1 faders only');
+    expect(find.text('×1.00 (normal)'), findsNWidgets(3), reason: 'the speed faders');
+    expect(find.text('Faders'), findsOneWidget);
+    expect(find.text('Fader 3'), findsOneWidget, reason: 'the dimmer master, in percent');
+    expect(find.byType(Slider), findsNWidgets(4));
     final slider = find.byType(Slider).at(1);
     await t.drag(slider, const Offset(400, 0));
     await t.pump(const Duration(milliseconds: 70));
@@ -622,8 +625,39 @@ void main() {
     final red = t.getCenter(find.text('RED'));
     final gone = t.getRect(find.ancestor(of: find.text('GONE'), matching: find.byType(TileView)));
     expect(gone.top, greaterThan(red.dy), reason: 'GONE is a row down');
-    final g = await t.startGesture(red);
+    final g = await t.startGesture(red, kind: PointerDeviceKind.mouse);
     await t.pump();
+    // Onto GONE's right half: RED goes after it, into the second row.
+    await g.moveTo(Offset(red.dx, gone.center.dy));
+    await t.pump();
+    await g.moveTo(Offset(gone.center.dx + gone.width / 4, gone.center.dy));
+    await t.pump();
+    await g.up();
+    await t.pump();
+    await t.pump();
+    expect((s.layout['order']! as Map)['1'], ['page1_button2', 'page1_button3', 'page1_button1']);
+    expect(t.getTopLeft(find.text('RED')).dy, greaterThan(t.getTopLeft(find.text('GONE')).dy));
+    await h.end();
+  });
+
+  testWidgets('Arrange: a finger moves a tile after a long press, and scrolls the board without one', (t) async {
+    final s = Script();
+    // Two tiles to a row, so COLORS is RED, RAINBOW CHASE, then GONE under RED.
+    final h = await pumpLab(t, s, width: 500);
+    await t.tap(find.text('Arrange'));
+    await t.pump();
+    final red = t.getCenter(find.text('RED'));
+    final gone = t.getRect(find.ancestor(of: find.text('GONE'), matching: find.byType(TileView)));
+    expect(gone.top, greaterThan(red.dy), reason: 'GONE is a row down');
+    // a finger that moves straight away is a scroll, not a drag
+    final swipe = await t.startGesture(red);
+    await swipe.moveBy(const Offset(0, 30));
+    await t.pump();
+    await swipe.up();
+    await t.pump();
+    expect((s.layout['order'] as Map?)?['1'], isNull, reason: 'nothing moved');
+    final g = await t.startGesture(red);
+    await t.pump(kLongPressTimeout + const Duration(milliseconds: 50));
     // Onto GONE's right half: RED goes after it, into the second row.
     await g.moveTo(Offset(red.dx, gone.center.dy));
     await t.pump();

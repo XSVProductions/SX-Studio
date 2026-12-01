@@ -1,0 +1,65 @@
+import 'package:sx_api/sx_api.dart';
+
+import '../../player/player_links.dart';
+import '../../show/show_env.dart';
+import '../../tools/cues.dart';
+import '../engine.dart';
+
+/// The Cues tab: lists of looks stepped through with GO. Phones reach them
+/// too, so someone at the side of the room can run the formalities. New in
+/// SX Studio.
+void registerCuesRoutes(Engine e) {
+  final cues = CueControl(
+    show: e.show,
+    settingsFolder: e.settingsFolder,
+    player: () => e.find<PlayerControl>(),
+    ownPages: () => e.find<PlayerLayoutSource>()?.customPages ?? const [],
+  );
+  e.provide<CueControl>(cues);
+  e.provide<PlayerCuesLink>(cues);
+
+  // the player's status comes five times a second: wait for one after a GO,
+  // so the answer shows the new cue
+  Future<CuesInfo> settled() async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return cues.info();
+  }
+
+  String listOf(Map<String, Object?> body) {
+    final l = body['list'];
+    if (l is! String || l.isEmpty) throw ToolError('Which cue list?');
+    return l;
+  }
+
+  e.api.get('/api/cues', (req) => cues.info());
+
+  e.api.post('/api/cues/save', (req) {
+    final raw = req.body['lists'];
+    if (raw is! List) throw ToolError('No cue lists were sent.');
+    return cues.save(req.body.list('lists', CueList.fromJson), req.body.list('keys', Hotkey.fromJson));
+  });
+
+  e.api.post('/api/cues/key', (req) {
+    final k = req.body['key'];
+    if (k is! String || !hotkeyRx.hasMatch(k.toLowerCase())) throw ToolError('Bad key.');
+    cues.press(k);
+    return settled();
+  });
+
+  e.api.post('/api/cues/go', (req) {
+    final n = req.body['n'];
+    if (n != null && (n is! num || n != n.roundToDouble())) throw ToolError('Which cue?');
+    cues.go(listOf(req.body), (n as num?)?.toInt());
+    return settled();
+  });
+
+  e.api.post('/api/cues/back', (req) {
+    cues.back(listOf(req.body));
+    return settled();
+  });
+
+  e.api.post('/api/cues/release', (req) {
+    cues.release();
+    return settled();
+  });
+}

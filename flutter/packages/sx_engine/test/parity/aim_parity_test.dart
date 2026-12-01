@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
+import 'aim_helpers.dart';
 import 'parity.dart';
 
 // Old `df_aim.ps1` against `tools/aim` on copies of the real show.
@@ -88,7 +89,12 @@ void main() {
     b140.id: const LiveAim(c: (21800, 50300)),
     a251.id: const LiveAim(c: (33000, 11000), k: (28800, 16500)),
   };
-  void aimed(ShowEnv env) => aimLiveSave(env, AimMode.floor, aims);
+  // a moved center keeps its corner, which may then be too far for Apply
+  void aimed(ShowEnv env) {
+    aimLiveSave(env, AimMode.floor, aims);
+    goodFloorAims(env);
+  }
+
   final aimsJson = {
     'aims': {for (final e in aims.entries) e.key: e.value.toJson()},
   };
@@ -158,7 +164,7 @@ void main() {
       'floor with aims at 120 x 90',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '120 90'}),
-      setup: aimed,
+      setup: withGoodAims(aimed),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '120 90'),
     );
@@ -166,10 +172,10 @@ void main() {
       'floor again with the same aims changes nothing',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '120 90'}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         aimed(env);
         aimApply(env, AimMode.floor, size: '120 90');
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '120 90'),
     );
@@ -180,12 +186,12 @@ void main() {
       'floor 120 over a stale state file compounds',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '120'}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         final state = File(env.path('df_aim_state.json'));
         final old = state.readAsBytesSync();
         aimApply(env, AimMode.floor, size: '120');
         state.writeAsBytesSync(old);
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '120'),
     );
@@ -193,7 +199,7 @@ void main() {
       'floor resize from 120 to 80 starts from the original shapes',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '80'}),
-      setup: (env) => aimApply(env, AimMode.floor, size: '120'),
+      setup: withGoodAims((env) => aimApply(env, AimMode.floor, size: '120')),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '80'),
     );
@@ -201,7 +207,7 @@ void main() {
       'floor with a reversed head',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         aimed(env);
         env
             .file('flip_state.json')
@@ -213,7 +219,7 @@ void main() {
                 },
               }),
             );
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor),
     );
@@ -223,7 +229,7 @@ void main() {
         'floor copies an aim to the untouched T-bar partner',
         script: 'df_aim.ps1',
         args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-        setup: (env) => aimLiveSave(env, AimMode.floor, {one: const LiveAim(c: (23400, 48800), k: (19200, 52600))}),
+        setup: withGoodAims((env) => aimLiveSave(env, AimMode.floor, {one: const LiveAim(c: (23400, 48800), k: (19200, 52600))})),
         options: _opts,
         dart: (env) => aimApply(env, AimMode.floor),
       );
@@ -231,11 +237,12 @@ void main() {
         'floor partner copy follows a new aim next time',
         script: 'df_aim.ps1',
         args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-        setup: (env) {
+        setup: withGoodAims((env) {
           aimLiveSave(env, AimMode.floor, {one: const LiveAim(c: (23400, 48800))});
+          goodFloorAims(env);
           aimApply(env, AimMode.floor);
           aimLiveSave(env, AimMode.floor, {one: const LiveAim(c: (21000, 51000))});
-        },
+        }),
         options: _opts,
         dart: (env) => aimApply(env, AimMode.floor),
       );
@@ -244,11 +251,11 @@ void main() {
       'floor makes a shape changed in Generator symmetrical',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '110'}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         _edit(env, shapes[0], (t) => _dragShape(t, 700, -300, firstOnly: true));
         _edit(env, shapes[1], (t) => _dragShape(t, 1500, 900));
         _edit(env, 'Editor/Generator/projects/GALAXY SPIRAL.gpj', (t) => _dragShape(t, -800, 400, firstOnly: true));
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '110'),
     );
@@ -256,10 +263,10 @@ void main() {
       'floor makes a missing check movement and an aim scene',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         env.file('Editor/Generator/projects/DF CHECK 251.gpj').deleteSync();
         env.file('scenes/DF AIM (ADJUST).scex').deleteSync();
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor),
     );
@@ -267,14 +274,14 @@ void main() {
       'floor upgrades a one-step aim scene',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-      setup: (env) {
+      setup: withGoodAims((env) {
         aimed(env);
         _edit(
           env,
           'scenes/DF AIM (ADJUST).scex',
           (t) => t.replaceFirstMapped(RegExp(r'(</Step>\n)\s*<Step length="300">.*?</Step>\n', dotAll: true), (m) => m[1]!),
         );
-      },
+      }),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor),
     );
@@ -282,6 +289,7 @@ void main() {
       'floor clips a shape that grows past the pan/tilt range',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': '300'}),
+      setup: withGoodAims(),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, size: '300'),
     );
@@ -289,7 +297,7 @@ void main() {
       'floor applies wrong-looking aims when forced',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Force': true}),
-      setup: (env) => aimLiveSave(env, AimMode.floor, {a140.id: const LiveAim(c: (65000, 49700), k: (64950, 49650))}),
+      setup: withGoodAims((env) => aimLiveSave(env, AimMode.floor, {a140.id: const LiveAim(c: (65000, 49700), k: (64950, 49650))})),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor, force: true),
     );
@@ -297,7 +305,7 @@ void main() {
       'floor refuses wrong-looking aims',
       script: 'df_aim.ps1',
       args: _args('Apply', AimMode.floor, {'NoPrompt': true}),
-      setup: (env) => aimLiveSave(env, AimMode.floor, {a140.id: const LiveAim(c: (65000, 49700))}),
+      setup: withGoodAims((env) => aimLiveSave(env, AimMode.floor, {a140.id: const LiveAim(c: (65000, 49700))})),
       options: _opts,
       dart: (env) => aimApply(env, AimMode.floor),
     );
@@ -306,6 +314,7 @@ void main() {
         'refuses size "$size"',
         script: 'df_aim.ps1',
         args: _args('Apply', AimMode.floor, {'NoPrompt': true, 'Size': size}),
+        setup: withGoodAims(),
         options: _opts,
         dart: (env) => aimApply(env, AimMode.floor, size: size),
       );

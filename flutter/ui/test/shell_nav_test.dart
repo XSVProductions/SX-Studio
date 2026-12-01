@@ -85,7 +85,7 @@ void main() {
   });
 
   testWidgets('a group with one tab left is a plain button that opens it', (tester) async {
-    final app = await pump(tester, _Engine()..hidden = ['auto']);
+    final app = await pump(tester, _Engine()..hidden = ['auto', 'fx', 'cues']);
     await tester.tap(find.widgetWithText(SegButton, 'SX Player'));
     await tester.pump();
     expect(app.tab, 'lab');

@@ -520,7 +520,8 @@ class IconMini extends StatelessWidget {
 }
 
 /// The show's speed faders (type 1), each a slider from a quarter to four
-/// times speed (`#lbfd`).
+/// times speed (`#lbfd`). New in SX Studio: the dimmer masters (type 0) too,
+/// 0 to 100 percent, which the SX Player now plays.
 class FadersCard extends StatelessWidget {
   const FadersCard({super.key, required this.live, required this.faders, required this.onMove});
 
@@ -532,11 +533,11 @@ class FadersCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fs = faders.where((f) => f.isSpeed).toList();
+    final fs = faders.where((f) => f.isSpeed || f.type == '0').toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Speed faders', style: Sx.title),
+        Text(fs.any((f) => !f.isSpeed) ? 'Faders' : 'Speed faders', style: Sx.title),
         const SizedBox(height: 4),
         DotLine(live.midi),
         const SizedBox(height: 10),
@@ -577,7 +578,7 @@ class FadersCard extends StatelessWidget {
                               child: Slider(value: v.$1.toDouble(), min: 0, max: 127, divisions: 127, onChanged: (x) => onMove(f.k, x.round())),
                             ),
                           ),
-                          Text(v.$2, style: TextStyle(fontSize: 12, color: Sx.dim)),
+                          Text(f.isSpeed ? v.$2 : '${(v.$1 * 100 / 127).round()}%', style: TextStyle(fontSize: 12, color: Sx.dim)),
                         ],
                       ),
                     ),

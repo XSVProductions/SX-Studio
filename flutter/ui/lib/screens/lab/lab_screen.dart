@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
@@ -9,6 +10,7 @@ import '../../app_state.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../cues/hotkeys.dart';
 import 'compare_card.dart';
 import 'hand_later.dart';
 import 'lab_board.dart';
@@ -527,6 +529,7 @@ class _LabScreenState extends State<LabScreen> {
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     final k = (e.character ?? '').toLowerCase();
     if (!RegExp(r'^[a-z0-9]$').hasMatch(k)) return false;
+    if (hotkeysInUse.contains(k)) return false; // an SX Studio hotkey wins (HotkeysCard takes it)
     if (!(_board?.pages.any((p) => p.buttons.any((b) => b.key.toLowerCase() == k)) ?? false)) return false;
     _cmd(LabCmd.key(k));
     return true;
@@ -957,6 +960,7 @@ class _LabScreenState extends State<LabScreen> {
                 child: FadersCard(live: _live, faders: _board!.faders, onMove: _moveFader),
               ),
             ],
+            if (_board != null && !_arranging) const HotkeysCard(tab: 'lab'),
             if (_arranging) _arrangeBar(),
             _boardCard(_boardWidth(context, box.maxWidth)),
             const CompareCard(),
@@ -1430,26 +1434,32 @@ class _LabScreenState extends State<LabScreen> {
         onMove: (d) {
           if (target.findRenderObject() case final RenderBox box) _dragOver(page, t.sec, d.offset, box);
         },
-        builder: (context, _, _) => Draggable<String>(
-          data: t.sec,
-          dragAnchorStrategy: pointerDragAnchorStrategy,
-          // `.lbghost`: tilted, under the pointer.
-          feedback: Transform.translate(
-            offset: Offset(-w / 2, -24),
-            child: Transform.rotate(
-              angle: -.035,
-              child: Material(type: MaterialType.transparency, child: view(delete: false)),
+        builder: (context, _, _) {
+          // a mouse drags a tile straight away, a finger after a long press,
+          // so a finger can still scroll the board over the tiles
+          Widget drag(bool touch, Widget child) => _TileDrag<String>(
+            touch: touch,
+            data: t.sec,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            // `.lbghost`: tilted, under the pointer.
+            feedback: Transform.translate(
+              offset: Offset(-w / 2, -24),
+              child: Transform.rotate(
+                angle: -.035,
+                child: Material(type: MaterialType.transparency, child: view(delete: false)),
+              ),
             ),
-          ),
-          childWhenDragging: ghost,
-          onDragStarted: () {
-            _dragSec = t.sec;
-            setState(() => _drag = (page: page, tiles: [...tiles], start: [for (final x in tiles) x.sec]));
-          },
-          onDragCompleted: _dragDone,
-          onDraggableCanceled: (_, _) => _dragDone(),
-          child: _dragSec == t.sec ? ghost : MouseRegion(cursor: SystemMouseCursors.grab, child: view()),
-        ),
+            childWhenDragging: ghost,
+            onDragStarted: () {
+              _dragSec = t.sec;
+              setState(() => _drag = (page: page, tiles: [...tiles], start: [for (final x in tiles) x.sec]));
+            },
+            onDragCompleted: _dragDone,
+            onDraggableCanceled: (_, _) => _dragDone(),
+            child: child,
+          );
+          return drag(false, drag(true, _dragSec == t.sec ? ghost : MouseRegion(cursor: SystemMouseCursors.grab, child: view())));
+        },
       ),
     );
   }
@@ -1510,4 +1520,29 @@ class _WarnListState extends State<_WarnList> {
       ),
     );
   }
+}
+
+/// A tile's drag in arrange mode: for a mouse, or ([touch]) for a finger
+/// after a long press.
+class _TileDrag<T extends Object> extends Draggable<T> {
+  const _TileDrag({
+    required this.touch,
+    super.data,
+    required super.feedback,
+    super.dragAnchorStrategy,
+    super.childWhenDragging,
+    super.onDragStarted,
+    super.onDragCompleted,
+    super.onDraggableCanceled,
+    required super.child,
+  });
+
+  final bool touch;
+
+  @override
+  MultiDragGestureRecognizer createRecognizer(GestureMultiDragStartCallback onStart) => touch
+      ? (DelayedMultiDragGestureRecognizer(
+          supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus, PointerDeviceKind.unknown},
+        )..onStart = onStart)
+      : (ImmediateMultiDragGestureRecognizer(supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.trackpad})..onStart = onStart);
 }

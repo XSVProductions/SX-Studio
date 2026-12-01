@@ -257,7 +257,8 @@ void main() {
       r.sx.deaf = true;
       await r.run(10);
       final n = r.midi.sent.length;
-      expect(n, 40 + 8 + 1);
+      // 40 pads, 8 Track Select, the connection light, and the 16 knob ring types
+      expect(n, 40 + 8 + 1 + 16);
       await r.run(100);
       expect(r.midi.sent.length, n);
     });

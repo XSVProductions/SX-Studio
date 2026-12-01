@@ -106,6 +106,9 @@ Future<OldRun> _runOld(String action, _Layout l, {bool sxOpen = false}) async {
       '-NonInteractive',
       '-Command',
       "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \$ErrorActionPreference='Stop'; "
+          // Windows hands a child process the real ProgramFiles whatever the
+          // environment says, so the Drive app is hidden inside the script
+          "\$env:ProgramFiles='/nonexistent'; "
           "${sxOpen ? r"function global:Get-Process { [pscustomobject]@{ ProcessName = 'ShowXpress'; Id = $PID } }; " : ''}"
           "try { & ${q(p.join(oldSrcPath!, 'gdrive.ps1'))} -Action $action $where } "
           "catch { [Console]::Error.WriteLine('SXERR:' + \$_.Exception.Message); exit 3 }",

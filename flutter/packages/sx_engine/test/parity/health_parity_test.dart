@@ -132,14 +132,12 @@ void _applyFix(ShowEnv env, String key, String id) {
   f.writeAsStringSync(f.readAsStringSync().replaceFirst('"id": "$last"', '"id": "$id"'));
 }
 
-/// When the last fix leaves the log, the old tool deleted the file and the
-/// port writes `[]` (a deleted file let a Google Drive import bring a stale
-/// copy back). Checks that, then removes the file so the rest compares.
+/// When the last fix leaves the log, the file stays as `[]` (a deleted file
+/// let a Google Drive import bring a stale copy back). The old tool keeps it
+/// the same way since src f0e7f6c, so the file is compared as it is.
 void _emptiedLog(ShowEnv env, int had) {
   if (had != 1) return;
-  final f = File(env.path(healthLogFile));
-  expect(f.readAsStringSync(), '[]');
-  f.deleteSync();
+  expect(File(env.path(healthLogFile)).readAsStringSync(), '[]');
 }
 
 void main() {

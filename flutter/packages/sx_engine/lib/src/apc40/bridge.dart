@@ -5,6 +5,7 @@ import 'package:xml/xml.dart';
 
 import '../ps_compat.dart';
 import '../tools/apc40.dart';
+import 'player_link.dart';
 
 // APC40 BRIDGE: plays the user's pages of pads on ShowXpress. The APC40 is not
 // in ShowXpress's MIDI settings at all. The bridge owns it and presses
@@ -26,6 +27,15 @@ import '../tools/apc40.dart';
 //   - faders (CC 7 on channels 1 to 8, master CC 14) move ShowXpress's
 //     master faders: a speed fader's middle is normal speed (-100 to 100), a
 //     dimmer fader goes 0 to 100
+//
+// New in SX Studio: while ShowXpress is closed and the SX Player plays, the
+// same pads and faders play the player instead (see `player_link.dart`), and
+// Scene Launch 1 is blue. The Track Select button after the last page is
+// EFFECTS: the top row of pads turns the 8 effects on and off, the row under
+// it picks the one the 8 knobs on the right edit (effect, heads, speed, size,
+// spread), and the 8 knobs along the top set each effect's size. PLAY is the
+// Cues tab's GO (lit while there are cues to play), Bank Select left is Back
+// and STOP ALL CLIPS is Release.
 //
 // This file is the old loop's logic with no I/O of its own: MIDI goes through
 // [Apc40Midi], ShowXpress through [Apc40Sx], and time through a clock and a
@@ -99,6 +109,10 @@ const apc40LiveMode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41, 0x08, 0x0
 
 final _early = DateTime.utc(1), _never = DateTime.utc(9999);
 
+/// Each effect's pad colour on the effects page (the APC40's palette; two
+/// on is the dim shade of the same colour).
+const _fxColors = {'pulse': 13, 'chase': 9, 'circle': 45, 'pan': 37, 'tilt': 49, 'eight': 53, 'rainbow': 21};
+
 /// A ShowXpress button as the last list showed it.
 class _Btn {
   _Btn(this.on, this.flash, this.color);
@@ -120,9 +134,16 @@ class _SxConn {
 
 /// The bridge's state and its loop, one [step] at a time.
 class Apc40Bridge {
-  Apc40Bridge({required this.midi, required this.sx, required this.layoutFile, DateTime Function()? now, void Function(Duration)? pause, this.onStatus})
-    : now = now ?? DateTime.now,
-      pause = pause ?? ((_) {});
+  Apc40Bridge({
+    required this.midi,
+    required this.sx,
+    required this.layoutFile,
+    DateTime Function()? now,
+    void Function(Duration)? pause,
+    this.onStatus,
+    this.onPlayer,
+  }) : now = now ?? DateTime.now,
+       pause = pause ?? ((_) {});
 
   /// The APC40, or null to run without one (the old `-NoMidi`, for tests:
   /// drive it with [command]).
@@ -138,6 +159,20 @@ class Apc40Bridge {
   /// Gets the status every half second and when the bridge stops. The old
   /// `-StatusFile`.
   final void Function(Apc40Status status)? onStatus;
+
+  /// Gets what was pressed or turned for the SX Player. New in SX Studio.
+  final void Function(Apc40PlayerAction action)? onPlayer;
+
+  /// What the SX Player is doing, as the engine last said. Null while it
+  /// isn't playing. New in SX Studio.
+  Apc40PlayerState? playerState;
+
+  /// The effect the knobs on the right edit, 0 to 7.
+  var _fxPick = 0;
+
+  /// When each knob was last turned: its ring isn't set back from the
+  /// engine's answer until a moment after.
+  final _knobAt = <int, DateTime>{};
 
   // ---- the state the old script kept
   var _running = true;
@@ -158,6 +193,15 @@ class Apc40Bridge {
 
   bool get _connected => _sx?.hello ?? false;
 
+  /// The pads play the SX Player: ShowXpress is closed and the player plays.
+  bool get _onPlayer => !sx.running && !_connected && playerState != null;
+
+  /// The page is the effects page, after the user's own.
+  bool get _onFx => _page == _lay.pages.length;
+
+  /// The effects page's Track Select button (0-based), or -1 when all 8 are pages.
+  int get _fxPage => _lay.pages.length < 8 ? _lay.pages.length : -1;
+
   /// The page the APC40 is on, 0-based.
   int get page => _page;
 
@@ -171,7 +215,7 @@ class Apc40Bridge {
     apc: _apc,
     sx: _sxState,
     page: _page + 1,
-    pageName: _page < _lay.pages.length ? _lay.pages[_page].name : '',
+    pageName: _page < _lay.pages.length ? _lay.pages[_page].name : (_onFx ? 'EFFECTS' : ''),
     pages: _lay.pages.length,
     last: _last,
     error: _error,
@@ -190,8 +234,10 @@ class Apc40Bridge {
   /// Port of `Read-Layout` (from the layout file).
   void _readLayout() {
     _layoutT = layoutFile.existsSync() ? layoutFile.lastModifiedSync() : null;
+    final fx = _onFx;
     _lay = readApc40Layout(layoutFile, onError: (e) => _error = e);
-    if (_page >= _lay.pages.length) _page = 0;
+    // the effects page stays; a page of the user's that is gone goes back to page 1
+    if (fx ? _page != _fxPage : _page >= _lay.pages.length) _page = 0;
   }
 
   // ---------------------------------------------------------------- ShowXpress
@@ -383,10 +429,18 @@ class Apc40Bridge {
     }
     m.sysex(apc40LiveMode);
     pause(const Duration(milliseconds: 200));
+    // the knob rings show their value as a bar (track knobs CC 56-63, device knobs CC 24-31)
+    for (var i = 0; i < 8; i++) {
+      m.send(0xB0, 56 + i, 2);
+      m.send(0xB0, 24 + i, 2);
+    }
     _led.clear();
+    _knobAt.clear();
     _apc = 'ok';
     if (psLike(_error, '*APC40*')) _error = '';
   }
+
+  static const _goKey = '${0x90}/$apc40GoNote';
 
   /// Port of `Set-Led`: sends only what changed.
   void _setLed(int status, int note, int v) {
@@ -399,6 +453,81 @@ class Apc40Bridge {
   /// Port of `Update-Leds`.
   void _updateLeds() {
     if (_apc != 'ok' && _apc != 'sim') return;
+    _updateRings();
+    if (_onFx) {
+      _updateFxLeds();
+    } else if (_onPlayer) {
+      _updatePlayerLeds();
+    } else {
+      _updateSxLeds();
+    }
+    for (var p = 0; p < 8; p++) {
+      _setLed(0x90 + p, 51, p == _page ? 1 : 0);
+    }
+    _setLed(0x90, 82, _connected ? 21 : (_onPlayer ? 45 : 5));
+    // PLAY is only touched once the player plays, so with ShowXpress the
+    // APC40 is sent exactly what the old bridge sent
+    if (_onPlayer || _led.containsKey(_goKey)) _setLed(0x90, apc40GoNote, _onPlayer && playerState!.cues ? 1 : 0);
+  }
+
+  /// The pads for the SX Player: the button's colour, bright while it plays.
+  void _updatePlayerLeds() {
+    final pg = _lay.pages[_page], st = playerState!;
+    for (var n = 0; n < 40; n++) {
+      var v = 0;
+      final t = pg.pads[n];
+      if (t != null) {
+        final hex = st.colors[t.toLowerCase()];
+        if (hex != null) {
+          final c = pg.colors[n] ?? apc40PadColor(hex);
+          v = st.on.contains(t.toLowerCase()) ? c.on : c.off;
+        }
+      }
+      _setLed(0x90, n, v);
+    }
+  }
+
+  /// The effects page: top row lit in the effect's colour, bright while on;
+  /// the row under it white on the effect the knobs edit.
+  void _updateFxLeds() {
+    final st = playerState;
+    final fx = st?.fx ?? const <FxSlot>[];
+    for (var n = 0; n < 40; n++) {
+      var v = 0;
+      if (n >= 32 && n - 32 < fx.length) {
+        final c = _fxColors[fx[n - 32].kind] ?? 3;
+        v = fx[n - 32].on ? c : c + 2;
+      } else if (n >= 24 && n < 32) {
+        v = n - 24 == _fxPick ? 3 : 1;
+      }
+      _setLed(0x90, n, st == null && v != 0 ? 1 : v);
+    }
+  }
+
+  /// The knob rings: along the top each effect's size, on the right the
+  /// picked effect's settings. A knob just turned is left alone a moment.
+  void _updateRings() {
+    final st = playerState;
+    if (st == null) return;
+    final t = now();
+    void ring(int cc, int v) {
+      final at = _knobAt[cc];
+      if (at != null && t.difference(at) < const Duration(milliseconds: 1200)) return;
+      _setLed(0xB0, cc, v);
+    }
+
+    for (var i = 0; i < 8 && i < st.fx.length; i++) {
+      ring(48 + i, apc40FxKnobValue(st.fx[i], 'size', st.groups));
+    }
+    if (_fxPick < st.fx.length) {
+      for (var i = 0; i < apc40FxKnobs.length; i++) {
+        ring(16 + i, apc40FxKnobValue(st.fx[_fxPick], apc40FxKnobs[i], st.groups));
+      }
+    }
+  }
+
+  /// Port of `Update-Leds` (the pads for ShowXpress).
+  void _updateSxLeds() {
     final pg = _lay.pages[_page], conn = _connected;
     for (var n = 0; n < 40; n++) {
       var v = 0;
@@ -414,10 +543,6 @@ class Apc40Bridge {
       }
       _setLed(0x90, n, v);
     }
-    for (var p = 0; p < 8; p++) {
-      _setLed(0x90 + p, 51, p == _page ? 1 : 0);
-    }
-    _setLed(0x90, 82, conn ? 21 : 5);
   }
 
   /// Port of `Clear-Leds`: every light off.
@@ -431,10 +556,15 @@ class Apc40Bridge {
       m.send(0x90 + p, 51, 0);
     }
     m.send(0x90, 82, 0);
+    if (_led.containsKey(_goKey)) m.send(0x90, apc40GoNote, 0);
   }
 
   /// A pad pressed ([down]) or let go. Port of `Invoke-Pad`.
   void _pad(int n, bool down) {
+    if (_onFx) {
+      if (down) _fxPad(n);
+      return;
+    }
     final pg = _lay.pages[_page];
     if (!down) {
       final t = _held.remove(n);
@@ -446,6 +576,10 @@ class Apc40Bridge {
     }
     final t = pg.pads[n];
     if (t == null) return;
+    if (_onPlayer) {
+      _playerPad(t);
+      return;
+    }
     if (!_connected) {
       _last = "$t - ShowXpress isn't connected";
       return;
@@ -472,9 +606,101 @@ class Apc40Bridge {
     _listAt = now().add(const Duration(milliseconds: 350));
   }
 
+  /// A pad on the SX Player: the button on if it is off, else off. The
+  /// player has no flash buttons. New in SX Studio.
+  void _playerPad(String t) {
+    final st = playerState!;
+    final k = t.toLowerCase();
+    if (!st.colors.containsKey(k)) {
+      _last = '$t - not in the show (renamed or removed?)';
+      return;
+    }
+    final on = !st.on.contains(k);
+    onPlayer?.call(Apc40PlayerPad(t, on));
+    // shown at once: the engine's answer follows
+    playerState = st.copyWith(on: on ? {...st.on, k} : ({...st.on}..remove(k)));
+    _last = '$t ${on ? 'on' : 'off'} (SX Player)';
+  }
+
+  /// A pad on the effects page: the top row turns an effect on or off, the
+  /// row under it picks the one the knobs on the right edit. New in SX Studio.
+  void _fxPad(int n) {
+    final st = playerState;
+    if (n >= 32) {
+      final slot = n - 32;
+      _pickFx(slot);
+      if (st == null) {
+        _last = 'Effects play on the SX Player only';
+        return;
+      }
+      onPlayer?.call(Apc40FxToggle(slot));
+      if (slot < st.fx.length) {
+        final fx = [...st.fx];
+        fx[slot] = fx[slot].copyWith(on: !fx[slot].on);
+        playerState = st.copyWith(fx: fx);
+        _last = 'Effect ${slot + 1} ${fx[slot].on ? 'on' : 'off'}';
+      }
+    } else if (n >= 24) {
+      _pickFx(n - 24);
+      _last = 'Knobs edit effect ${n - 23}';
+    }
+  }
+
+  void _pickFx(int slot) {
+    if (slot == _fxPick) return;
+    _fxPick = slot;
+    _knobAt.clear(); // the knobs show the new effect at once
+  }
+
+  /// A knob turned: [cc] 48 to 55 along the top, 16 to 23 on the right.
+  /// New in SX Studio.
+  void _knob(int cc, int v) {
+    final String what;
+    final int slot;
+    if (cc >= 48 && cc <= 55) {
+      slot = cc - 48;
+      what = 'size';
+      _pickFx(slot);
+    } else {
+      final i = cc - 16;
+      if (i < 0 || i >= apc40FxKnobs.length) return;
+      slot = _fxPick;
+      what = apc40FxKnobs[i];
+    }
+    _knobAt[cc] = now();
+    _led['${0xB0}/$cc'] = v; // the knob is there already
+    if (playerState == null) {
+      _last = 'Effects play on the SX Player only';
+      return;
+    }
+    onPlayer?.call(Apc40FxKnob(slot, what, v));
+    _last = 'Effect ${slot + 1} $what';
+  }
+
+  /// GO, Back or Release on the Cues tab's list. New in SX Studio.
+  void _cue(String does) {
+    final st = playerState;
+    if (!_onPlayer || st == null) {
+      _last = 'Cues play on the SX Player only';
+      return;
+    }
+    if (!st.cues) {
+      _last = 'No cue list has cues yet (Cues tab)';
+      return;
+    }
+    onPlayer?.call(Apc40Cue(does));
+    _last =
+        '${switch (does) {
+          'go' => 'GO',
+          'back' => 'Back',
+          _ => 'Release',
+        }} (SX Player)';
+  }
+
   /// Port of `Set-Page`. A pad held on the old page is forgotten, not let go.
+  /// New in SX Studio: the button after the last page is the effects page.
   void _setPage(int p) {
-    if (p >= 0 && p < _lay.pages.length) {
+    if (p >= 0 && (p < _lay.pages.length || p == _fxPage)) {
       _page = p;
       _held = {};
     }
@@ -487,7 +713,8 @@ class Apc40Bridge {
 
   /// Port of `Step-Faders`: at most one move per fader every 40 ms.
   void _stepFaders() {
-    if (!_connected) return;
+    // not connected yet: the moves wait, and the newest goes once it is
+    if (!_connected && !_onPlayer) return;
     for (final f in [..._fadPend.keys]) {
       final sent = _fadSent[f];
       if (sent != null && now().difference(sent) < const Duration(milliseconds: 40)) continue;
@@ -496,6 +723,11 @@ class Apc40Bridge {
       // the layout was reloaded without this fader (the old loop failed here)
       final k = _lay.faders[f];
       if (k == null) continue;
+      if (!_connected) {
+        // the SX Player's speed fader: the middle is normal speed, as on ShowXpress
+        onPlayer?.call(Apc40PlayerFader(k, v / 127));
+        continue;
+      }
       final x = (_faderTypes[k] == 'dimmer' ? psRound(v * 100 / 127) : psRound((v - 64) * 100 / 63.5)).clamp(-100, 100);
       _send('FADER_CHANGE|$k|$x');
     }
@@ -511,12 +743,16 @@ class Apc40Bridge {
           _pad(d1, on);
         } else if (d1 == 51 && on) {
           _setPage(ch);
+        } else if (ch == 0 && on && apc40CueNotes[d1] != null) {
+          _cue(apc40CueNotes[d1]!);
         }
       } else if (s == 0xB0) {
         if (d1 == 7) {
           _fader(ch + 1, d2);
         } else if (d1 == 14 && ch == 0) {
           _fader(9, d2);
+        } else if ((d1 >= 48 && d1 <= 55) || (d1 >= 16 && d1 <= 23)) {
+          _knob(d1, d2);
         }
       }
     }

@@ -1,0 +1,222 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart';
+
+import '../player/effects.dart';
+import '../player/player_links.dart';
+import '../show/show_env.dart';
+import '../show/text_files.dart';
+import 'looks.dart';
+
+// THE EFFECTS TAB: 8 effect slots the SX Player runs on top of the scenes
+// (see `player/effects.dart`). The slots are kept in the settings folder,
+// all off at each start. The player is sent them whenever one changes and
+// when it starts. ShowXpress can't play them, so they stop when the show
+// goes back to ShowXpress. New in SX Studio.
+
+/// How many effect slots: one per APC40 column.
+const fxSlotCount = 8;
+
+/// The effects file in the settings folder.
+File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.json'));
+
+/// The show's heads as the effects see them, and the groups offered: all of
+/// them, the moving heads, the colour mixing ones, and each model. A group
+/// of several fixtures with no ids of their own is left out, as Looks does.
+(FxRig, List<FxGroup>) effectsRig(ShowEnv env) {
+  final rig = looksRig(env);
+  final heads = <FxHead>[];
+  final models = <String, List<int>>{};
+  for (final h in rig.heads) {
+    final caps = rig.models[h.model] ?? rig.models.entries.where((e) => e.key.toLowerCase() == h.model.toLowerCase()).firstOrNull?.value;
+    if (caps == null) continue;
+    final byName = <String, List<int>>{};
+    for (final c in caps.chans) {
+      final base = c.name.replaceFirst(RegExp(r'#\d+$'), '').trim().toLowerCase();
+      byName.putIfAbsent(base, () => []).add(h.addr - 1 + c.ix);
+    }
+    int one(List<String> names) {
+      for (final n in names) {
+        final v = byName[n];
+        if (v != null && v.isNotEmpty) return v.first;
+      }
+      return -1;
+    }
+
+    List<int> all(String n) => [...?byName[n]];
+    final head = FxHead(
+      id: h.id,
+      pan: one(['pan']),
+      upan: one(['upan', 'pan_fine', 'pan fine']),
+      tilt: one(['tilt']),
+      utilt: one(['utilt', 'tilt_fine', 'tilt fine']),
+      dim: one(['dimmer', 'master_dimmer', 'intensity']),
+      udim: one(['udimmer', 'dimmer_fine', 'dimmer fine']),
+      red: all('red'),
+      green: all('green'),
+      blue: all('blue'),
+      white: all('white'),
+    );
+    if (!head.dims && !head.moves) continue;
+    models.putIfAbsent(h.model, () => []).add(heads.length);
+    heads.add(head);
+  }
+  final groups = <String, List<int>>{};
+  final out = <FxGroup>[];
+  void add(String key, String name, List<int> ix) {
+    if (ix.isEmpty) return;
+    groups[key] = ix;
+    out.add(FxGroup(key: key, name: name, heads: ix.length, moves: ix.any((i) => heads[i].moves), color: ix.any((i) => heads[i].color)));
+  }
+
+  final every = [for (var i = 0; i < heads.length; i++) i];
+  add('all', 'Every head', every);
+  add('movers', 'Moving heads', [
+    for (final i in every)
+      if (heads[i].moves) i,
+  ]);
+  add('color', 'Colour mixing heads', [
+    for (final i in every)
+      if (heads[i].color) i,
+  ]);
+  for (final MapEntry(:key, :value) in models.entries) {
+    add('model:$key', key, value);
+  }
+  return (FxRig(heads: heads, groups: groups), out);
+}
+
+/// The Effects tab's state and the link to the player.
+class EffectsControl implements PlayerEffectsLink {
+  EffectsControl({required this.show, required this.settingsFolder, required this.player}) {
+    _slots = _read();
+  }
+
+  /// The show. Throws `ToolError` when there is none.
+  final ShowEnv Function() show;
+  final String settingsFolder;
+
+  /// The SX Player, or null when the area isn't there.
+  final PlayerControl? Function() player;
+
+  late List<FxSlot> _slots;
+  FxRig? _rig;
+  var _groups = const <FxGroup>[];
+  var _rigError = '';
+  String _rigKey = '';
+
+  List<FxSlot> get slots => List.unmodifiable(_slots);
+
+  List<FxSlot> _read() {
+    final out = List<FxSlot>.filled(fxSlotCount, const FxSlot());
+    try {
+      final j = jsonDecode(readText(effectsFile(settingsFolder).path));
+      if (j is Map<String, Object?>) {
+        final saved = j.list('slots', FxSlot.fromJson);
+        for (var i = 0; i < fxSlotCount && i < saved.length; i++) {
+          out[i] = saved[i].copyWith(on: false); // all off at each start
+        }
+      }
+    } on Object {
+      // none yet, or unreadable: the defaults
+    }
+    return out;
+  }
+
+  void _save() {
+    Directory(settingsFolder).createSync(recursive: true);
+    final j = {
+      'slots': [for (final s in _slots) s.copyWith(on: false).toJson()],
+    };
+    writeTextSafely(effectsFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
+  }
+
+  /// The rig, read again when fixtures.ini or a fixture definition changed.
+  /// Returns true when it is new.
+  bool _loadRig() {
+    String key;
+    ShowEnv env;
+    try {
+      env = show();
+      final ini = env.file('fixtures.ini');
+      final dir = Directory(env.path('fixtures'));
+      final stamps = [
+        if (ini.existsSync()) ini.lastModifiedSync().microsecondsSinceEpoch,
+        if (dir.existsSync())
+          for (final f in dir.listSync().whereType<File>()) f.lastModifiedSync().microsecondsSinceEpoch,
+      ];
+      key = '${env.root}|${stamps.join(',')}';
+    } on ToolError catch (e) {
+      _rig = null;
+      _groups = const [];
+      _rigError = e.message;
+      _rigKey = '';
+      return false;
+    }
+    if (key == _rigKey && _rig != null) return false;
+    try {
+      final (rig, groups) = effectsRig(env);
+      _rig = rig;
+      _groups = groups;
+      _rigError = groups.isEmpty ? 'The show has no heads the effects can use.' : '';
+    } on ToolError catch (e) {
+      _rig = null;
+      _groups = const [];
+      _rigError = e.message;
+    }
+    _rigKey = key;
+    return true;
+  }
+
+  /// What the Effects tab shows.
+  FxInfo info() {
+    if (_loadRig()) _push(withRig: true);
+    return FxInfo(slots: slots, groups: _groups, playing: player()?.running ?? false, error: _rigError);
+  }
+
+  /// Sets slot [n]. Throws `ToolError` for a slot that isn't there.
+  FxInfo set(int n, FxSlot slot) {
+    if (n < 0 || n >= fxSlotCount) throw ToolError('There is no effect ${n + 1}.');
+    final was = _slots[n];
+    _slots[n] = slot;
+    if (was.copyWith(on: false) != slot.copyWith(on: false)) _save();
+    final fresh = _loadRig();
+    _push(withRig: fresh);
+    return info();
+  }
+
+  /// Changes slot [n] with [change], for the APC40's knobs and pads.
+  void change(int n, FxSlot Function(FxSlot) change) {
+    if (n < 0 || n >= fxSlotCount) return;
+    set(n, change(_slots[n]));
+  }
+
+  /// Turns every effect off.
+  FxInfo off() {
+    for (var i = 0; i < _slots.length; i++) {
+      _slots[i] = _slots[i].copyWith(on: false);
+    }
+    _push(withRig: false);
+    return info();
+  }
+
+  void _push({required bool withRig}) {
+    final pl = player();
+    if (pl == null || !pl.running) {
+      _rigSent = false;
+      return;
+    }
+    if (pl.effects(slots, withRig || !_rigSent ? (_rig ?? const FxRig()) : null)) _rigSent = true;
+  }
+
+  /// The player has the rig as it is now.
+  var _rigSent = false;
+
+  @override
+  void playerStarted() {
+    _rigSent = false;
+    _loadRig();
+    _push(withRig: true);
+  }
+}

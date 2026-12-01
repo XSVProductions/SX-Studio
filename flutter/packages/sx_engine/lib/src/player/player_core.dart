@@ -3,9 +3,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart' show FxSlot;
 
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
+import 'effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
 import 'sx_show.dart';
@@ -495,8 +497,20 @@ class PlayerCore {
       _blend(s, i, prev, fr, f);
     }
     _outF = f;
-    return _blackout ? Uint8List(dmxFrameSize) : f;
+    if (_blackout) return Uint8List(dmxFrameSize);
+    if (!_fx.any((s) => s.on)) return f;
+    // the effects go on a copy: the scenes' own frame is what a BPM scene fades from
+    final o = Uint8List.fromList(f);
+    applyEffects(o, b, _fxRig, _fx);
+    return o;
   }
+
+  // ---------------------------------------------------------------- effects
+  var _fxRig = const FxRig();
+  var _fx = const <FxSlot>[];
+
+  /// The effect slots now. New in SX Studio.
+  List<FxSlot> get effects => _fx;
 
   // ---------------------------------------------------------------- gig safety
   final _warns = <String>[];
@@ -629,6 +643,9 @@ class PlayerCore {
           if (was && b.path.isNotEmpty) on(b.sec, b.path, now); // edited while playing: carries on with the new settings
         case RemoveButtonCommand(:final sec):
           if (sec.startsWith('x')) removeButton(sec);
+        case EffectsCommand(:final slots, :final rig):
+          _fx = List.unmodifiable(slots);
+          if (rig != null) _fxRig = rig;
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }

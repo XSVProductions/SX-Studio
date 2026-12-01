@@ -1,0 +1,229 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/player/player_core.dart';
+import 'package:sx_engine/src/player/player_files.dart';
+import 'package:test/test.dart';
+
+/// A mover at 1 (pan 1, upan 2, tilt 3, utilt 4, dimmer 5) and a colour
+/// head at 11 (red 11, green 12, blue 13), on the DMX line 0-based.
+const _mover = FxHead(id: 'm1', pan: 0, upan: 1, tilt: 2, utilt: 3, dim: 4);
+const _par = FxHead(id: 'p1', red: [10], green: [11], blue: [12]);
+const _rig = FxRig(
+  heads: [_mover, _par],
+  groups: {
+    'all': [0, 1],
+    'movers': [0],
+    'color': [1],
+  },
+);
+
+Uint8List _frame() {
+  final f = Uint8List(512);
+  f[0] = 128; // pan
+  f[2] = 100; // tilt
+  f[4] = 200; // dimmer
+  f[10] = 255; // red
+  return f;
+}
+
+/// A player stand-in that keeps what it was sent.
+class _Player implements PlayerControl {
+  var playing = true;
+  final sent = <(List<FxSlot>, FxRig?)>[];
+
+  @override
+  bool get running => playing;
+
+  @override
+  PlayerStatus? get status => null;
+
+  @override
+  bool effects(List<FxSlot> slots, [FxRig? rig]) {
+    if (!playing) return false;
+    sent.add((slots, rig));
+    return true;
+  }
+
+  @override
+  bool titleOn(String title) => playing;
+
+  @override
+  bool titleOff(String title) => playing;
+
+  @override
+  bool setBpm(double bpm) => playing;
+
+  @override
+  bool sync() => playing;
+
+  @override
+  bool tap() => playing;
+}
+
+void main() {
+  group('the effects layer', () {
+    test('a dimmer pulse dips a lit head and leaves a dark one dark', () {
+      final f = _frame();
+      // half way through its cycle a pulse is at its deepest
+      applyEffects(f, 2, _rig, const [FxSlot(kind: 'pulse', group: 'all', rate: 4, size: 0.5, on: true)]);
+      expect(f[4], 100);
+      expect(f[10], 128, reason: 'a head with no dimmer dips its colours');
+      expect(f[11], 0);
+
+      final top = _frame();
+      applyEffects(top, 0, _rig, const [FxSlot(kind: 'pulse', group: 'all', rate: 4, size: 1, on: true)]);
+      expect(top[4], 200, reason: 'at the top of the cycle it is as the scene had it');
+    });
+
+    test('an effect that is off, or has no size, changes nothing', () {
+      final f = _frame();
+      applyEffects(f, 2, _rig, const [FxSlot(kind: 'pulse', group: 'all', size: 1), FxSlot(kind: 'circle', group: 'all', size: 0, on: true)]);
+      expect(f, _frame());
+    });
+
+    test('a circle swings pan and tilt around where the scene aimed, in 16 bit', () {
+      final f = _frame();
+      // a quarter of the way round: pan all the way one side, tilt in the middle
+      applyEffects(f, 1, _rig, const [FxSlot(kind: 'circle', group: 'movers', rate: 4, size: 1, on: true)]);
+      expect(f[0] * 256 + f[1], 128 * 256 + (fxSwing * 256).round());
+      expect((f[2] * 256 + f[3] - 100 * 256).abs(), lessThan(2));
+      expect(f[4], 200, reason: 'a movement leaves the dimmer alone');
+      expect(f[10], 255, reason: 'and heads that do not move');
+    });
+
+    test('a movement stops at the end of the range', () {
+      final f = Uint8List(512)..[0] = 250;
+      applyEffects(f, 1, _rig, const [FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1, on: true)]);
+      expect(f[0], 255);
+      expect(f[1], 255);
+    });
+
+    test('spread puts the heads behind one another', () {
+      const two = FxRig(
+        heads: [
+          FxHead(id: 'a', dim: 0),
+          FxHead(id: 'b', dim: 1),
+        ],
+        groups: {
+          'all': [0, 1],
+        },
+      );
+      final f = Uint8List(512)
+        ..[0] = 200
+        ..[1] = 200;
+      applyEffects(f, 0, two, const [FxSlot(kind: 'pulse', group: 'all', rate: 4, size: 1, spread: 1, on: true)]);
+      expect(f[0], 200, reason: 'the first head is at the top');
+      expect(f[1], 0, reason: 'the second is half a cycle behind');
+    });
+
+    test('a rainbow colours a lit head as bright as it was, and not a dark one', () {
+      final f = _frame();
+      // a third of the way round the colour wheel is green
+      applyEffects(f, 4 / 3, _rig, const [FxSlot(kind: 'rainbow', group: 'all', rate: 4, size: 1, on: true)]);
+      expect([f[10], f[11], f[12]], [0, 255, 0]);
+
+      final dark = Uint8List(512);
+      applyEffects(dark, 1, _rig, const [FxSlot(kind: 'rainbow', group: 'all', rate: 4, size: 1, on: true)]);
+      expect(dark.every((v) => v == 0), isTrue);
+    });
+
+    test('a group the rig has no heads for does nothing', () {
+      final f = _frame();
+      applyEffects(f, 2, _rig, const [FxSlot(kind: 'pulse', group: 'model:gone', size: 1, on: true)]);
+      expect(f, _frame());
+    });
+  });
+
+  group('the player', () {
+    test('runs the effects on what it plays, and blackout still wins', () {
+      final core = PlayerCore(PlayerFiles({}));
+      core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1, on: true)], _rig), 0);
+      core.setBpm(120, 0, 'manual');
+      // 120 BPM: one beat is 500 ms, a quarter of a 4 beat pan sweep
+      final f = core.frame(500);
+      expect(f[0], greaterThan(30));
+      core.apply(const BlackoutCommand(true), 500);
+      expect(core.frame(520).every((v) => v == 0), isTrue);
+      core.apply(const BlackoutCommand(false), 520);
+      core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1)]), 520);
+      expect(core.frame(540).every((v) => v == 0), isTrue, reason: 'off: nothing but the scenes, which are dark');
+    });
+  });
+
+  group('the Effects tab', () {
+    late Directory tmp;
+    late String root, settings;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('sx_fx_');
+      root = p.join(tmp.path, 'show');
+      settings = p.join(tmp.path, 'settings');
+      Directory(p.join(root, 'fixtures')).createSync(recursive: true);
+      Directory(p.join(root, 'scenes')).createSync(recursive: true);
+      File(p.join(root, 'fixtures', 'MOVER.txt')).writeAsStringSync(
+        'ViewType = VIEW_TYPE_HEAD\r\n\r\nChannel = pan\r\n\r\nChannel = upan\r\n\r\nChannel = tilt\r\n\r\nChannel = utilt\r\n\r\n'
+        'Channel = color\r\n white,0,9 red,10,19 \r\n\r\nChannel = dimmer\r\n dimmer,0,255 \r\n\r\n',
+      );
+      File(
+        p.join(root, 'fixtures', 'PAR.txt'),
+      ).writeAsStringSync('ViewType = VIEW_TYPE_PAR_CAN\r\n\r\nChannel = dimmer\r\n\r\nChannel = red\r\n\r\nChannel = green\r\n\r\nChannel = blue\r\n\r\n');
+      File(p.join(root, 'fixtures.ini')).writeAsStringSync(
+        '[Fixture1]\r\naddress = 1\r\nname = Mover A\r\nmodel = MOVER\r\nquantity = 1\r\nid = 11\r\n'
+        '[Fixture2]\r\naddress = 7\r\nname = Mover B\r\nmodel = MOVER\r\nquantity = 1\r\nid = 12\r\n'
+        '[Fixture3]\r\naddress = 20\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 13\r\n'
+        '[Fixture4]\r\naddress = 30\r\nname = Bar of four\r\nmodel = PAR\r\nquantity = 4\r\nid = 14\r\n',
+      );
+    });
+
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    test('reads the heads and offers every head, the movers, the colour heads and each model', () {
+      final (rig, groups) = effectsRig(ShowEnv(root));
+      expect(rig.heads.map((h) => h.id), ['11', '12', '13'], reason: 'a group of four with no ids is left out, as Looks does');
+      final b = rig.heads[1];
+      expect([b.pan, b.upan, b.tilt, b.utilt, b.dim], [6, 7, 8, 9, 11]);
+      expect(rig.heads[2].red, [20]);
+      expect([for (final g in groups) '${g.key} ${g.heads}'], ['all 3', 'movers 2', 'color 1', 'model:MOVER 2', 'model:PAR 1']);
+    });
+
+    test('sends the player the slots and the rig, keeps the settings, and starts all off', () {
+      final player = _Player();
+      final fx = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      final info = fx.set(2, const FxSlot(kind: 'circle', group: 'movers', rate: 8, size: 0.7, spread: 0.5, on: true));
+      expect(info.playing, isTrue);
+      expect(info.slots[2].on, isTrue);
+      expect(player.sent.last.$1[2].kind, 'circle');
+      expect(player.sent.last.$2?.heads.length, 3, reason: 'the first send carries the rig');
+
+      fx.set(2, info.slots[2].copyWith(size: 0.2));
+      expect(player.sent.last.$2, isNull, reason: 'the player has it already');
+
+      final saved = jsonDecode(File(p.join(settings, 'effects.json')).readAsStringSync()) as Map<String, Object?>;
+      expect(((saved['slots'] as List)[2] as Map)['on'], isFalse, reason: 'on is never saved');
+
+      final again = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      expect(again.slots[2], const FxSlot(kind: 'circle', group: 'movers', rate: 8, size: 0.2, spread: 0.5));
+
+      fx.off();
+      expect(player.sent.last.$1.any((s) => s.on), isFalse);
+      expect(() => fx.set(8, const FxSlot()), throwsA(isA<ToolError>()));
+    });
+
+    test('a player that starts again is sent the rig again', () {
+      final player = _Player()..playing = false;
+      final fx = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      final info = fx.set(0, const FxSlot(on: true));
+      expect(info.playing, isFalse);
+      expect(player.sent, isEmpty);
+      player.playing = true;
+      fx.playerStarted();
+      expect(player.sent.single.$1[0].on, isTrue);
+      expect(player.sent.single.$2, isNotNull);
+    });
+  });
+}

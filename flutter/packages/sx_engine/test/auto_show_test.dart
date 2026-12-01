@@ -20,6 +20,9 @@ class _FakePlayer implements PlayerControl {
   bool get running => playing;
 
   @override
+  bool effects(List<FxSlot> slots, [FxRig? rig]) => playing;
+
+  @override
   PlayerStatus? get status => playing
       ? PlayerStatus({
           'bpm': bpm,

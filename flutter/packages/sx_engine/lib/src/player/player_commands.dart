@@ -1,3 +1,6 @@
+import 'package:sx_api/sx_api.dart';
+
+import 'effects.dart';
 import 'sx_show.dart';
 
 /// What can be asked of the running player. These were lines on the old
@@ -161,4 +164,12 @@ class RemoveButtonCommand extends PlayerCommand {
 class ShowFileCommand extends PlayerCommand {
   const ShowFileCommand(this.show);
   final SxShow show;
+}
+
+/// The effects layer: the 8 slots, and the show's heads when they changed
+/// (null keeps the ones the player has). New in SX Studio.
+class EffectsCommand extends PlayerCommand {
+  const EffectsCommand(this.slots, [this.rig]);
+  final List<FxSlot> slots;
+  final FxRig? rig;
 }

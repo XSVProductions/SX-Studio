@@ -153,6 +153,39 @@ void main() {
       core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1)]), 520);
       expect(core.frame(540).every((v) => v == 0), isTrue, reason: 'off: nothing but the scenes, which are dark');
     });
+
+    test('a dimmer master starts at the top, dims its channels, and keeps its level when the board is read again', () {
+      final core = PlayerCore(PlayerFiles({}));
+      const rig = FxRig(
+        heads: [_mover],
+        groups: {
+          'movers': [0],
+        },
+        masters: {
+          4: [0],
+        },
+      );
+      core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1, on: true)], rig), 0);
+      core.setBpm(120, 0, 'manual');
+      expect(core.fv[4], 1);
+      final full = core.frame(500)[0];
+      expect(full, greaterThan(30));
+      core.setFader(4, 0.5);
+      expect(core.frame(500)[0], (full * 0.5).round());
+      core.setFader(4, 0);
+      expect(core.frame(500)[0], 0);
+      core.setFader(4, 0.25);
+      core.clearBoard();
+      expect(core.fv[4], 0.25);
+      core.addFader(4, true, 1, -1);
+      expect(core.frame(500)[0], full, reason: 'the board says fader 5 is a speed fader: no dimming');
+
+      final fresh = PlayerCore(PlayerFiles({}));
+      fresh.apply(const EffectsCommand([], rig), 0);
+      fresh.clearBoard();
+      expect(fresh.fv[4], 1);
+      expect(fresh.fv[3], 0.5, reason: 'speed faders still start in the middle');
+    });
   });
 
   group('the Effects tab', () {
@@ -189,6 +222,18 @@ void main() {
       expect([b.pan, b.upan, b.tilt, b.utilt, b.dim], [6, 7, 8, 9, 11]);
       expect(rig.heads[2].red, [20]);
       expect([for (final g in groups) '${g.key} ${g.heads}'], ['all 3', 'movers 2', 'color 1', 'model:MOVER 2', 'model:PAR 1']);
+    });
+
+    test('reads the dimmer master faders from live.ini, skipping what the rig lacks', () {
+      Directory(p.join(root, 'Live')).createSync();
+      File(p.join(root, 'Live', 'live.ini')).writeAsStringSync(
+        '[live]\r\nmaster_faders = 3\r\n[master_faders]\r\ntype_fader0 = 1\r\nv8_master_fader0 = 11,dimmer|\r\n'
+        'type_fader1 = 0\r\nv8_master_fader1 = 11,dimmer|13,DIMMER|99,dimmer|12,nochannel|\r\ntype_fader2 = 0\r\n',
+      );
+      final (rig, _) = effectsRig(ShowEnv(root));
+      expect(rig.masters, {
+        1: [5, 19],
+      });
     });
 
     test('sends the player the slots and the rig, keeps the settings, and starts all off', () {

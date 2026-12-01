@@ -7,6 +7,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../player/effects.dart';
 import '../player/player_links.dart';
+import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'looks.dart';
@@ -28,10 +29,11 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
 /// of several fixtures with no ids of their own is left out, as Looks does.
 (FxRig, List<FxGroup>) effectsRig(ShowEnv env) {
   final rig = looksRig(env);
+  ModelCaps? capsOf(String model) => rig.models[model] ?? rig.models.entries.where((e) => e.key.toLowerCase() == model.toLowerCase()).firstOrNull?.value;
   final heads = <FxHead>[];
   final models = <String, List<int>>{};
   for (final h in rig.heads) {
-    final caps = rig.models[h.model] ?? rig.models.entries.where((e) => e.key.toLowerCase() == h.model.toLowerCase()).firstOrNull?.value;
+    final caps = capsOf(h.model);
     if (caps == null) continue;
     final byName = <String, List<int>>{};
     for (final c in caps.chans) {
@@ -85,7 +87,38 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
   for (final MapEntry(:key, :value) in models.entries) {
     add('model:$key', key, value);
   }
-  return (FxRig(heads: heads, groups: groups), out);
+  return (FxRig(heads: heads, groups: groups, masters: _masters(env, rig, capsOf)), out);
+}
+
+/// The show's dimmer master faders (type 0 in live.ini): fader to the
+/// channels it dims. live.ini lists each as `<fixture id>,<channel name>|...`
+/// (`v8_master_fader<k>`). A fixture or channel the rig lacks is skipped.
+Map<int, List<int>> _masters(ShowEnv env, LookRig rig, ModelCaps? Function(String) capsOf) {
+  final LiveInfo info;
+  try {
+    info = LiveInfo.read(env);
+  } on Exception {
+    return const {};
+  }
+  final mf = info.ini.keys('master_faders');
+  final byId = {for (final h in rig.heads) h.id: h};
+  final out = <int, List<int>>{};
+  for (final f in info.faders) {
+    if (f.type != '0') continue;
+    final chans = <int>{};
+    for (final e in (mf['v8_master_fader${f.k}'] ?? '').split('|')) {
+      final i = e.indexOf(',');
+      if (i <= 0) continue;
+      final h = byId[e.substring(0, i).trim()];
+      final caps = h == null ? null : capsOf(h.model);
+      if (h == null || caps == null) continue;
+      final name = e.substring(i + 1).trim().toLowerCase();
+      final c = caps.chans.where((c) => c.name.toLowerCase() == name).firstOrNull;
+      if (c != null) chans.add(h.addr - 1 + c.ix);
+    }
+    if (chans.isNotEmpty) out[f.k] = chans.toList()..sort();
+  }
+  return out;
 }
 
 /// The Effects tab's state and the link to the player.
@@ -147,10 +180,11 @@ class EffectsControl implements PlayerEffectsLink {
     ShowEnv env;
     try {
       env = show();
-      final ini = env.file('fixtures.ini');
+      final ini = env.file('fixtures.ini'), live = env.file('Live/live.ini');
       final dir = Directory(env.path('fixtures'));
       final stamps = [
         if (ini.existsSync()) ini.lastModifiedSync().microsecondsSinceEpoch,
+        if (live.existsSync()) live.lastModifiedSync().microsecondsSinceEpoch,
         if (dir.existsSync())
           for (final f in dir.listSync().whereType<File>()) f.lastModifiedSync().microsecondsSinceEpoch,
       ];

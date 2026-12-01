@@ -72,17 +72,26 @@ class PlayerCore {
   final fv = List<double>.filled(16, 0);
   final _isSpeed = List<bool>.filled(16, false);
 
-  /// Port of `ClearBoard`.
+  /// Port of `ClearBoard`. New in SX Studio: a dimmer master keeps its level.
   void clearBoard() {
     _btns.clear();
     _byTitle.clear();
     _byNote.clear();
     _faderCc.clear();
+    final keep = {
+      for (final k in _fxRig.masters.keys)
+        if (k >= 0 && k < fv.length) k: _moved.contains(k) ? fv[k] : 1.0,
+    };
     for (var i = 0; i < fv.length; i++) {
       fv[i] = 0.5;
       _isSpeed[i] = false;
     }
+    keep.forEach((k, v) => fv[k] = v);
   }
+
+  /// Faders given a value since the player started. A dimmer master nobody
+  /// moved yet stays at the top. New in SX Studio.
+  final _moved = <int>{};
 
   /// Port of `AddButton`.
   void addButton(
@@ -135,7 +144,10 @@ class PlayerCore {
   /// Port of `SetFader`. NaN is ignored: the old player took it and that
   /// button's clock went wrong. Here it would stop the player.
   void setFader(int k, double v) {
-    if (k >= 0 && k < fv.length && !v.isNaN) fv[k] = v.clamp(0.0, 1.0);
+    if (k >= 0 && k < fv.length && !v.isNaN) {
+      fv[k] = v.clamp(0.0, 1.0);
+      _moved.add(k);
+    }
   }
 
   /// A speed fader's clock factor. GUESS: middle 1x, top 4x, bottom 1/4x.
@@ -498,12 +510,19 @@ class PlayerCore {
     }
     _outF = f;
     if (_blackout) return Uint8List(dmxFrameSize);
-    if (!_fx.any((s) => s.on)) return f;
-    // the effects go on a copy: the scenes' own frame is what a BPM scene fades from
+    final fx = _fx.any((s) => s.on);
+    final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
+    if (!fx && !dim) return f;
+    // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
-    applyEffects(o, b, _fxRig, _fx);
+    if (fx) applyEffects(o, b, _fxRig, _fx);
+    if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     return o;
   }
+
+  /// A dimmer master's level, 0 to 1. Full when the board says it's a speed
+  /// fader after all.
+  double _dimLevel(int k) => k >= 0 && k < fv.length && !_isSpeed[k] ? fv[k] : 1;
 
   // ---------------------------------------------------------------- effects
   var _fxRig = const FxRig();
@@ -645,7 +664,13 @@ class PlayerCore {
           if (sec.startsWith('x')) removeButton(sec);
         case EffectsCommand(:final slots, :final rig):
           _fx = List.unmodifiable(slots);
-          if (rig != null) _fxRig = rig;
+          if (rig != null) {
+            _fxRig = rig;
+            // a dimmer master starts at the top, not in the middle like a speed fader
+            for (final k in rig.masters.keys) {
+              if (k >= 0 && k < fv.length && !_moved.contains(k)) fv[k] = 1;
+            }
+          }
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }

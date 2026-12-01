@@ -186,7 +186,10 @@ void main() {
       ..running = true
       ..status = playerStatus();
     final h = await pumpLab(t, s);
-    expect(find.text('×1.00 (normal)'), findsNWidgets(3), reason: 'type 1 faders only');
+    expect(find.text('×1.00 (normal)'), findsNWidgets(3), reason: 'the speed faders');
+    expect(find.text('Faders'), findsOneWidget);
+    expect(find.text('Fader 3'), findsOneWidget, reason: 'the dimmer master, in percent');
+    expect(find.byType(Slider), findsNWidgets(4));
     final slider = find.byType(Slider).at(1);
     await t.drag(slider, const Offset(400, 0));
     await t.pump(const Duration(milliseconds: 70));

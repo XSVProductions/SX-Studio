@@ -40,12 +40,28 @@ class FxHead {
 
 /// The show's heads and the groups the Effects tab offers, by key.
 class FxRig {
-  const FxRig({this.heads = const [], this.groups = const {}});
+  const FxRig({this.heads = const [], this.groups = const {}, this.masters = const {}});
 
   final List<FxHead> heads;
 
   /// Group key to the heads in it, as places in [heads], in rig order.
   final Map<String, List<int>> groups;
+
+  /// The show's dimmer master faders (ShowXpress type 0): fader (0-based)
+  /// to the channels it dims, 0-based, as live.ini lists them.
+  final Map<int, List<int>> masters;
+}
+
+/// Dims [f] by the dimmer master faders: each of a fader's channels times
+/// its level (0 to 1). A fader at the top changes nothing, like ShowXpress.
+void applyMasters(Uint8List f, Map<int, List<int>> masters, double Function(int k) level) {
+  for (final MapEntry(key: k, value: chans) in masters.entries) {
+    final l = level(k);
+    if (l >= 1) continue;
+    for (final c in chans) {
+      if (c >= 0 && c < f.length) f[c] = (f[c] * l).round();
+    }
+  }
 }
 
 /// How far a movement swings at size 1, in coarse DMX steps either way

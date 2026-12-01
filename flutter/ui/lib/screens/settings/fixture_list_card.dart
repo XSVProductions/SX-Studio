@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import 'fixture_library_picker.dart';
 import 'settings_bits.dart';
 
 /// Settings > Fixture list: the show's fixtures.ini, kept in SX Studio. Move
@@ -14,6 +15,9 @@ class FixtureListModel extends ChangeNotifier {
   FixtureListModel(this._client);
 
   final SxClient _client;
+
+  /// For the library picker, which reads the library itself.
+  SxClient get client => _client;
   FixtureListInfo? info;
   var error = '';
   var busy = false;
@@ -82,7 +86,8 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
                 const SetTitle('Fixture list'),
                 const SizedBox(height: 4),
                 Text(
-                  "The show's fixtures, as ShowXpress has them. Move one to another address, add one more of a model, or take one out. "
+                  "The show's fixtures, as ShowXpress has them. Move one to another address, add one more of a model, add a new one from "
+                  'the fixture library, or take one out. '
                   'Close ShowXpress first. Each change asks before it saves.',
                   style: Sx.sub,
                 ),
@@ -118,6 +123,7 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
               ),
             ),
             MiniButton('Add one', icon: Icons.add, onPressed: off || m.model == null ? null : () => _add(context, m, m.model!)),
+            MiniButton('Add from library', icon: Icons.library_add_outlined, onPressed: off ? null : () => _fromLibrary(context, m)),
           ],
         ),
         const SizedBox(height: 12),
@@ -182,6 +188,11 @@ Future<void> _add(BuildContext context, FixtureListModel m, String model) async 
     'Add it',
   );
   if (ok) await m.run((c) => c.fixtureAdd(model));
+}
+
+Future<void> _fromLibrary(BuildContext context, FixtureListModel m) async {
+  final pick = await pickFromLibrary(context, m.client);
+  if (pick != null) await m.run((c) => c.fixtureAddFromLibrary(pick.key, pick.mode, address: pick.address));
 }
 
 Future<void> _remove(BuildContext context, FixtureListModel m, FixtureRow f) async {

@@ -114,6 +114,11 @@ void main() {
         '/api/fixtures/address',
         '/api/fixtures/add',
         '/api/fixtures/remove',
+        // and the fixture library it adds from
+        '/api/library',
+        '/api/library/fixture',
+        '/api/library/update',
+        '/api/fixtures/add-library',
       });
     });
 

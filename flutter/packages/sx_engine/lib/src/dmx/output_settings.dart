@@ -32,11 +32,15 @@ void writeDmxOutput(File f, DmxOutputSettings s) {
 /// (`defaultDmxSpec`), used as it always was.
 DmxSpec dmxSpecFor(DmxOutputSettings s, DmxSpec chauvet) {
   final art = ArtNetSpec(host: s.artnetHost, first: s.artnetFirst, count: s.artnetCount);
+  final sacn = SacnSpec(host: s.sacnHost, first: s.sacnFirst, count: s.sacnCount);
   return switch (s.kind) {
     DmxOutputKind.chauvet => chauvet,
     DmxOutputKind.enttec => EnttecProSpec(s.enttecPort),
     DmxOutputKind.artnet => art,
     DmxOutputKind.chauvetArtnet => MultiDmxSpec([chauvet, art]),
     DmxOutputKind.enttecArtnet => MultiDmxSpec([EnttecProSpec(s.enttecPort), art]),
+    DmxOutputKind.sacn => sacn,
+    DmxOutputKind.chauvetSacn => MultiDmxSpec([chauvet, sacn]),
+    DmxOutputKind.enttecSacn => MultiDmxSpec([EnttecProSpec(s.enttecPort), sacn]),
   };
 }

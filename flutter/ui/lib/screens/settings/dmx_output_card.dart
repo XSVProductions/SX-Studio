@@ -21,6 +21,7 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
   var _error = '';
   var _busy = false;
   final _port = TextEditingController(), _host = TextEditingController(), _first = TextEditingController(), _count = TextEditingController();
+  final _sHost = TextEditingController(), _sFirst = TextEditingController(), _sCount = TextEditingController();
 
   @override
   void initState() {
@@ -30,7 +31,7 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
 
   @override
   void dispose() {
-    for (final c in [_port, _host, _first, _count]) {
+    for (final c in [_port, _host, _first, _count, _sHost, _sFirst, _sCount]) {
       c.dispose();
     }
     super.dispose();
@@ -42,6 +43,9 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
     _host.text = s.artnetHost;
     _first.text = '${s.artnetFirst}';
     _count.text = '${s.artnetCount}';
+    _sHost.text = s.sacnHost;
+    _sFirst.text = '${s.sacnFirst}';
+    _sCount.text = '${s.sacnCount}';
   }
 
   DmxOutputSettings get _fromFields => _edit.copyWith(
@@ -49,6 +53,9 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
     artnetHost: _host.text.trim(),
     artnetFirst: (int.tryParse(_first.text.trim()) ?? _edit.artnetFirst).clamp(0, 32767).toInt(),
     artnetCount: (int.tryParse(_count.text.trim()) ?? _edit.artnetCount).clamp(1, 16).toInt(),
+    sacnHost: _sHost.text.trim(),
+    sacnFirst: (int.tryParse(_sFirst.text.trim()) ?? _edit.sacnFirst).clamp(1, 63999).toInt(),
+    sacnCount: (int.tryParse(_sCount.text.trim()) ?? _edit.sacnCount).clamp(1, 16).toInt(),
   );
 
   bool get _changed => _info != null && _fromFields != _info!.settings;
@@ -144,6 +151,24 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
               _line(
                 'SX Studio universe 1 goes to the Art-Net universe you type (0 is the first, often shown as 0:0:0), the next ones after it. '
                 'You need an Art-Net node, or lights that take Art-Net, on the same network.',
+              ),
+            ],
+            if (k.usesSacn) ...[
+              GroupLabel('sACN'),
+              Wrap(
+                spacing: 14,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _labelled('Send to', _field(_sHost, 'IP address, or empty for multicast', 240)),
+                  _labelled('Universe', _field(_sFirst, '1', 64, number: true)),
+                  _labelled('How many', _field(_sCount, '1', 56, number: true)),
+                ],
+              ),
+              _line(
+                'SX Studio universe 1 goes to the sACN universe you type (1 is the first), the next ones after it. '
+                'Left empty, it goes out by multicast and every sACN node set to that universe picks it up. '
+                'If a node stays dark, type its IP address. You need an sACN node, or lights that take sACN, on the same network.',
               ),
             ],
             if (i.message.isNotEmpty)

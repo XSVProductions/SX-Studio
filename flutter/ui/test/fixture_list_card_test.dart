@@ -29,10 +29,64 @@ class _Engine {
 
   Future<http.Response> _answer(http.Request r) async {
     if (r.method == 'POST') posts.putIfAbsent(r.url.path, () => []).add(jsonDecode(r.body));
+    if (r.url.path == '/api/library' || r.url.path == '/api/library/update') {
+      final info = LibraryInfo(
+        ready: true,
+        source: r.url.path == '/api/library' ? 'built in' : 'downloaded',
+        updated: '2026-11-30',
+        newest: '2026-11-12',
+        count: 3,
+        message: r.url.path == '/api/library' ? '' : 'Updated the fixture library.',
+        makers: const [
+          LibraryMaker(
+            key: 'chauvet-dj',
+            name: 'Chauvet DJ',
+            fixtures: [
+              LibraryEntry(key: 'chauvet-dj/intimidator-spot-260', name: 'Intimidator Spot 260', categories: ['Moving Head']),
+              LibraryEntry(key: 'chauvet-dj/slimpar-pro-w', name: 'SlimPAR Pro W', categories: ['Color Changer']),
+            ],
+          ),
+          LibraryMaker(
+            key: 'eurolite',
+            name: 'Eurolite',
+            fixtures: [
+              LibraryEntry(key: 'eurolite/led-par', name: 'LED PAR-56', categories: ['Color Changer']),
+            ],
+          ),
+        ],
+      );
+      return http.Response(jsonEncode(info.toJson()), 200, headers: {'content-type': 'application/json'});
+    }
+    if (r.url.path == '/api/library/fixture') {
+      final f = LibraryFixture(
+        key: r.url.queryParameters['key']!,
+        maker: 'Chauvet DJ',
+        name: 'Intimidator Spot 260',
+        categories: const ['Moving Head'],
+        modes: const [
+          LibraryMode(
+            name: '14-channel',
+            model: 'Chauvet DJ Intimidator Spot 260 (14ch)',
+            channels: [
+              LibraryChannel(name: 'Pan', sx: 'pan'),
+              LibraryChannel(name: 'Pan fine', sx: 'upan'),
+            ],
+          ),
+          LibraryMode(
+            name: '6-channel',
+            model: 'Chauvet DJ Intimidator Spot 260 (6ch)',
+            exists: true,
+            channels: [LibraryChannel(name: 'Pan', sx: 'pan')],
+          ),
+        ],
+      );
+      return http.Response(jsonEncode(f.toJson()), 200, headers: {'content-type': 'application/json'});
+    }
     final message = switch (r.url.path) {
       '/api/fixtures/address' => 'Moved it.',
       '/api/fixtures/add' => 'Added it.',
       '/api/fixtures/remove' => 'Took it out.',
+      '/api/fixtures/add-library' => 'Wrote the profile.',
       _ => '',
     };
     final info = FixtureListInfo(
@@ -159,5 +213,67 @@ void main() {
       {'section': 'Fixture2', 'id': '1763643392', 'confirm': true},
     ]);
     expect(find.text('Took it out.'), findsOneWidget);
+  });
+
+  _test('the library: maker, fixture and mode menus, a search, and Add it sends the pick', (tester, engine) async {
+    await _pump(tester, engine, width: 380);
+    await tester.tap(find.text('Add from library'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('3 fixtures, the copy built into SX Studio, newest change 2026-11-12'), findsOneWidget);
+    expect(find.text('Add it'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add it')).onPressed, isNull, reason: 'nothing picked yet');
+
+    await tester.tap(find.text('Pick a maker'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chauvet DJ (2)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pick a fixture'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Intimidator Spot 260').last);
+    await tester.pumpAndSettle();
+    expect(find.text('14-channel (2 ch)'), findsOneWidget);
+    expect(find.text('New profile: Chauvet DJ Intimidator Spot 260 (14ch)'), findsOneWidget);
+    expect(find.text('2 upan'), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'fits a phone width');
+
+    // a type and a search narrow it down
+    await tester.tap(find.text('All types'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Color Changer').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'par');
+    await tester.pumpAndSettle();
+    expect(find.text('2 fixtures match'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'euro par');
+    await tester.pumpAndSettle();
+    expect(find.text('1 fixture matches'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('14-channel (2 ch)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('6-channel (1 ch)').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('already has the profile Chauvet DJ Intimidator Spot 260 (6ch)'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '120');
+    await tester.tap(find.text('Add it'));
+    await tester.pumpAndSettle();
+    expect(engine.posts['/api/fixtures/add-library'], [
+      {'key': 'chauvet-dj/intimidator-spot-260', 'mode': 1, 'address': 120, 'confirm': true},
+    ]);
+    expect(find.text('Wrote the profile.'), findsOneWidget);
+  });
+
+  _test('the library: Cancel adds nothing, Update now says what it did', (tester, engine) async {
+    await _pump(tester, engine);
+    await tester.tap(find.text('Add from library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update now'));
+    await tester.pumpAndSettle();
+    expect(find.text('Updated the fixture library.'), findsOneWidget);
+    expect(find.textContaining('updated 2026-11-30'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(engine.posts['/api/fixtures/add-library'], isNull);
   });
 }

@@ -209,6 +209,23 @@ void main() {
     expect(find.text('ART-NET'), findsOneWidget);
   });
 
+  _test('the DMX output card shows the sACN fields, and saves them', (tester) async {
+    final engine = _Engine(dmx: const DmxOutputSettings(kind: DmxOutputKind.enttecSacn));
+    await _pump(tester, engine, width: 380);
+    await tester.scrollUntilVisible(find.text('SACN'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('ART-NET'), findsNothing);
+    final host = find.widgetWithText(TextField, 'IP address, or empty for multicast');
+    await tester.enterText(host, '10.0.0.20');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final saved = (engine.posts['/api/dmx-output/save']!.single['settings']! as Map)['sacnHost'];
+    expect(saved, '10.0.0.20');
+  });
+
   group('pairing screen', () {
     Future<List<String>> pumpPair(WidgetTester tester, Future<http.Response> Function(http.Request) answer) async {
       final paired = <String>[];

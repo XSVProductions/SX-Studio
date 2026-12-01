@@ -86,6 +86,8 @@ void main() {
       'ok The SX Player uses the Chauvet interface',
       'info The SX Player sends Art-Net to 2.255.255.255',
     ]);
+    expect(out(const SacnSpec()), ['info The SX Player sends sACN to the network (multicast), universe 1']);
+    expect(out(const SacnSpec(host: '10.0.0.20')), ['info The SX Player sends sACN to 10.0.0.20']);
   });
 
   test("buttons that can't be read, many missing files, and a detector that is off", () {

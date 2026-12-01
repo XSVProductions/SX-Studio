@@ -10,6 +10,7 @@ import '../../player/player_links.dart';
 import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
 import '../../tools/apc40.dart';
+import '../../tools/cues.dart';
 import '../../tools/effects.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -84,7 +85,13 @@ Apc40PlayerState? _playerState(Engine e) {
     }
   }
   final fx = e.find<EffectsControl>();
-  return Apc40PlayerState(on: on, colors: _buttonColors(e.show()), fx: fx?.slots ?? const <FxSlot>[], groups: fx?.groupKeys ?? const []);
+  return Apc40PlayerState(
+    on: on,
+    colors: _buttonColors(e.show()),
+    fx: fx?.slots ?? const <FxSlot>[],
+    groups: fx?.groupKeys ?? const [],
+    cues: e.find<CueControl>()?.hasCues ?? false,
+  );
 }
 
 /// Does what was pressed or turned on the APC40 for the SX Player.
@@ -105,5 +112,7 @@ void _onPlayer(Engine e, Apc40PlayerAction a) {
     case Apc40FxKnob(:final slot, :final what, :final v):
       final groups = fx?.groupKeys ?? const <String>[];
       fx?.change(slot, (s) => apc40FxFromKnob(s, what, v, groups));
+    case Apc40Cue(:final does):
+      e.find<CueControl>()?.pressFromController(does);
   }
 }

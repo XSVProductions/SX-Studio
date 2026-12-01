@@ -211,6 +211,22 @@ class CueControl implements PlayerCuesLink {
     }
   }
 
+  /// A list has cues, so GO from a controller does something.
+  bool get hasCues => _lists.any((l) => l.cues.isNotEmpty);
+
+  /// GO, Back or Release from the APC40 ([does]): on the list playing, or
+  /// else the first list with cues.
+  void pressFromController(String does) {
+    final pl = player();
+    final c = pl != null && pl.running ? pl.status?.json['cue'] : null;
+    final playing = c is Map<String, Object?> ? CueNow.fromJson(c).list : null;
+    final id = _lists.any((l) => l.id == playing) ? playing! : _lists.where((l) => l.cues.isNotEmpty).firstOrNull?.id;
+    if (does == 'release') return release();
+    if (id == null) throw ToolError('No cue list has cues yet.');
+    if (does == 'back') return back(id);
+    go(id, null);
+  }
+
   void _push() {
     final pl = player();
     if (pl != null && pl.running) pl.send(CuesCommand(lists));

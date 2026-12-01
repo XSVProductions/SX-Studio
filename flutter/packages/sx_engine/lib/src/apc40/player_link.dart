@@ -3,7 +3,8 @@ import 'package:sx_api/sx_api.dart';
 // The APC40 on the SX Player. While ShowXpress is closed and the SX Player
 // plays, the bridge plays the player instead: the same pads press the same
 // buttons (by title), the faders move the player's speed faders, and the
-// effects page and the knobs work the Effects tab's 8 slots. The engine
+// effects page and the knobs work the Effects tab's 8 slots, and PLAY,
+// Bank Select left and STOP ALL CLIPS are the Cues tab's GO, Back and Release. The engine
 // tells the bridge's isolate what the player is doing ([Apc40PlayerState]),
 // and the bridge sends back what was pressed or turned ([Apc40PlayerAction]).
 // New in SX Studio.
@@ -11,7 +12,7 @@ import 'package:sx_api/sx_api.dart';
 /// What the bridge needs to know about the SX Player. Null while it isn't
 /// playing. A plain value, sent to the bridge's isolate.
 class Apc40PlayerState {
-  const Apc40PlayerState({this.on = const {}, this.colors = const {}, this.fx = const [], this.groups = const []});
+  const Apc40PlayerState({this.on = const {}, this.colors = const {}, this.fx = const [], this.groups = const [], this.cues = false});
 
   /// The titles of the buttons playing, in lower case.
   final Set<String> on;
@@ -25,12 +26,24 @@ class Apc40PlayerState {
   /// The effect groups' keys, in the Effects tab's order.
   final List<String> groups;
 
-  @override
-  bool operator ==(Object other) =>
-      other is Apc40PlayerState && _sameSet(other.on, on) && _sameMap(other.colors, colors) && _sameList(other.fx, fx) && _sameList(other.groups, groups);
+  /// A cue list has cues, so GO does something.
+  final bool cues;
+
+  /// This state with the buttons playing [on] and the slots [fx].
+  Apc40PlayerState copyWith({Set<String>? on, List<FxSlot>? fx}) =>
+      Apc40PlayerState(on: on ?? this.on, colors: colors, fx: fx ?? this.fx, groups: groups, cues: cues);
 
   @override
-  int get hashCode => Object.hash(on.length, colors.length, Object.hashAll(fx), Object.hashAll(groups));
+  bool operator ==(Object other) =>
+      other is Apc40PlayerState &&
+      other.cues == cues &&
+      _sameSet(other.on, on) &&
+      _sameMap(other.colors, colors) &&
+      _sameList(other.fx, fx) &&
+      _sameList(other.groups, groups);
+
+  @override
+  int get hashCode => Object.hash(on.length, colors.length, Object.hashAll(fx), Object.hashAll(groups), cues);
 }
 
 bool _sameSet<T>(Set<T> a, Set<T> b) => a.length == b.length && a.containsAll(b);
@@ -78,6 +91,21 @@ class Apc40FxKnob extends Apc40PlayerAction {
   final String what;
   final int v;
 }
+
+/// A cue button: [does] is go, back or release, on the cue list playing
+/// (or the first one with cues).
+class Apc40Cue extends Apc40PlayerAction {
+  const Apc40Cue(this.does);
+  final String does;
+}
+
+/// The cue buttons, by note on channel 1: PLAY is GO, Bank Select left is
+/// Back, STOP ALL CLIPS is Release. The same notes on the APC40 mk2 and the
+/// first APC40.
+const apc40CueNotes = {91: 'go', 97: 'back', 81: 'release'};
+
+/// The PLAY button's light.
+const apc40GoNote = 91;
 
 /// What the 8 knobs on the right do to the effect picked, in order. The
 /// last three do nothing yet.

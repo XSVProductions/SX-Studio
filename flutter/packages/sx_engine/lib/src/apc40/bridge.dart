@@ -33,7 +33,9 @@ import 'player_link.dart';
 // Scene Launch 1 is blue. The Track Select button after the last page is
 // EFFECTS: the top row of pads turns the 8 effects on and off, the row under
 // it picks the one the 8 knobs on the right edit (effect, heads, speed, size,
-// spread), and the 8 knobs along the top set each effect's size.
+// spread), and the 8 knobs along the top set each effect's size. PLAY is the
+// Cues tab's GO (lit while there are cues to play), Bank Select left is Back
+// and STOP ALL CLIPS is Release.
 //
 // This file is the old loop's logic with no I/O of its own: MIDI goes through
 // [Apc40Midi], ShowXpress through [Apc40Sx], and time through a clock and a
@@ -438,6 +440,8 @@ class Apc40Bridge {
     if (psLike(_error, '*APC40*')) _error = '';
   }
 
+  static const _goKey = '${0x90}/$apc40GoNote';
+
   /// Port of `Set-Led`: sends only what changed.
   void _setLed(int status, int note, int v) {
     final k = '$status/$note';
@@ -461,6 +465,9 @@ class Apc40Bridge {
       _setLed(0x90 + p, 51, p == _page ? 1 : 0);
     }
     _setLed(0x90, 82, _connected ? 21 : (_onPlayer ? 45 : 5));
+    // PLAY is only touched once the player plays, so with ShowXpress the
+    // APC40 is sent exactly what the old bridge sent
+    if (_onPlayer || _led.containsKey(_goKey)) _setLed(0x90, apc40GoNote, _onPlayer && playerState!.cues ? 1 : 0);
   }
 
   /// The pads for the SX Player: the button's colour, bright while it plays.
@@ -549,6 +556,7 @@ class Apc40Bridge {
       m.send(0x90 + p, 51, 0);
     }
     m.send(0x90, 82, 0);
+    if (_led.containsKey(_goKey)) m.send(0x90, apc40GoNote, 0);
   }
 
   /// A pad pressed ([down]) or let go. Port of `Invoke-Pad`.
@@ -610,7 +618,7 @@ class Apc40Bridge {
     final on = !st.on.contains(k);
     onPlayer?.call(Apc40PlayerPad(t, on));
     // shown at once: the engine's answer follows
-    playerState = Apc40PlayerState(on: on ? {...st.on, k} : ({...st.on}..remove(k)), colors: st.colors, fx: st.fx, groups: st.groups);
+    playerState = st.copyWith(on: on ? {...st.on, k} : ({...st.on}..remove(k)));
     _last = '$t ${on ? 'on' : 'off'} (SX Player)';
   }
 
@@ -629,7 +637,7 @@ class Apc40Bridge {
       if (slot < st.fx.length) {
         final fx = [...st.fx];
         fx[slot] = fx[slot].copyWith(on: !fx[slot].on);
-        playerState = Apc40PlayerState(on: st.on, colors: st.colors, fx: fx, groups: st.groups);
+        playerState = st.copyWith(fx: fx);
         _last = 'Effect ${slot + 1} ${fx[slot].on ? 'on' : 'off'}';
       }
     } else if (n >= 24) {
@@ -667,6 +675,26 @@ class Apc40Bridge {
     }
     onPlayer?.call(Apc40FxKnob(slot, what, v));
     _last = 'Effect ${slot + 1} $what';
+  }
+
+  /// GO, Back or Release on the Cues tab's list. New in SX Studio.
+  void _cue(String does) {
+    final st = playerState;
+    if (!_onPlayer || st == null) {
+      _last = 'Cues play on the SX Player only';
+      return;
+    }
+    if (!st.cues) {
+      _last = 'No cue list has cues yet (Cues tab)';
+      return;
+    }
+    onPlayer?.call(Apc40Cue(does));
+    _last =
+        '${switch (does) {
+          'go' => 'GO',
+          'back' => 'Back',
+          _ => 'Release',
+        }} (SX Player)';
   }
 
   /// Port of `Set-Page`. A pad held on the old page is forgotten, not let go.
@@ -715,6 +743,8 @@ class Apc40Bridge {
           _pad(d1, on);
         } else if (d1 == 51 && on) {
           _setPage(ch);
+        } else if (ch == 0 && on && apc40CueNotes[d1] != null) {
+          _cue(apc40CueNotes[d1]!);
         }
       } else if (s == 0xB0) {
         if (d1 == 7) {

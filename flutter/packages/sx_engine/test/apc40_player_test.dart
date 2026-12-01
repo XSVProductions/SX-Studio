@@ -56,8 +56,8 @@ class PlayerRig {
 final _slots = [for (var i = 0; i < 8; i++) FxSlot(kind: i == 0 ? 'circle' : 'pulse', group: 'all', on: i == 1)];
 const _groups = ['all', 'movers', 'color'];
 
-Apc40PlayerState _state({Set<String> on = const {}}) =>
-    Apc40PlayerState(on: on, colors: const {'red': '#FF0000', 'green': '#00FF00'}, fx: _slots, groups: _groups);
+Apc40PlayerState _state({Set<String> on = const {}, bool cues = false}) =>
+    Apc40PlayerState(on: on, colors: const {'red': '#FF0000', 'green': '#00FF00'}, fx: _slots, groups: _groups, cues: cues);
 
 void main() {
   late PlayerRig r;
@@ -197,5 +197,37 @@ void main() {
       expect(apc40FxFromKnob(s, 'group', 127, _groups).group, 'color');
       expect(apc40FxFromKnob(s, 'group', 0, const []).group, 'movers');
     });
+  });
+
+  test('PLAY is GO, Bank Select left is Back, STOP ALL CLIPS is Release, and PLAY is lit while there are cues', () async {
+    r.bridge.playerState = _state(cues: true);
+    await r.run(10);
+    expect(r.midi.leds[(0x90, 91)], 1);
+    r.midi.note(0, 91, 127);
+    await r.run(10);
+    expect(r.bridge.status.last, 'GO (SX Player)');
+    r.midi.note(0, 97, 127);
+    r.midi.note(0, 81, 127);
+    await r.run(10);
+    expect([for (final a in r.actions.whereType<Apc40Cue>()) a.does], ['go', 'back', 'release']);
+    // a press only, not the release of the button
+    r.midi.noteOff(0, 91);
+    await r.run(10);
+    expect(r.actions.whereType<Apc40Cue>().length, 3);
+  });
+
+  test('with no cues, or with ShowXpress playing, PLAY is dark and says why', () async {
+    r.bridge.playerState = _state();
+    await r.run(10);
+    expect(r.midi.leds[(0x90, 91)], 0);
+    r.midi.note(0, 91, 127);
+    await r.run(10);
+    expect(r.actions, isEmpty);
+    expect(r.bridge.status.last, 'No cue list has cues yet (Cues tab)');
+    r.bridge.playerState = null;
+    r.midi.note(0, 91, 127);
+    await r.run(10);
+    expect(r.actions, isEmpty);
+    expect(r.bridge.status.last, 'Cues play on the SX Player only');
   });
 }

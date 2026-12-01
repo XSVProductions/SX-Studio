@@ -283,7 +283,7 @@ class _PlayerLine extends StatelessWidget {
           Expanded(
             child: Text(
               playing
-                  ? 'The SX Player is running. GO plays the next cue.'
+                  ? 'The SX Player is running. GO plays the next cue. On the APC40, PLAY is GO, the left Bank Select arrow is Back and STOP ALL CLIPS is Release.'
                   : 'Cues play on the SX Player only. Start it on the SX Player tab. ShowXpress can not play them: '
                         'when the show goes back to ShowXpress, the buttons playing carry over and the cue list stops.',
               style: TextStyle(color: Sx.text, fontSize: 13),

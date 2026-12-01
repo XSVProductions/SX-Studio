@@ -344,6 +344,35 @@ void main() {
       expect(() => cc.go('c1', null), throwsA(predicate((e) => e is ToolError && e.message == cuesNeedPlayer)));
     });
 
+    test('the APC40 cue buttons work the list playing, else the first with cues', () {
+      expect(cc.hasCues, isFalse);
+      expect(() => cc.pressFromController('go'), throwsA(isA<ToolError>()));
+      cc.save([
+        const CueList(id: 'c9', name: 'Empty'),
+        _list,
+        const CueList(
+          id: 'c3',
+          name: 'Dances',
+          cues: [
+            Cue(name: 'One', looks: ['RED']),
+          ],
+        ),
+      ], const []);
+      expect(cc.hasCues, isTrue);
+      pl.sent.clear();
+      cc.pressFromController('go');
+      expect((pl.sent.last as CueGoCommand).list, _list.id, reason: 'nothing playing: the first list with cues');
+      pl.said = {
+        'cue': {'list': 'c3', 'n': 0, 'fade': 1, 'next': -1},
+      };
+      cc.pressFromController('go');
+      expect((pl.sent.last as CueGoCommand).list, 'c3');
+      cc.pressFromController('back');
+      expect((pl.sent.last as CueBackCommand).list, 'c3');
+      cc.pressFromController('release');
+      expect(pl.sent.last, isA<CueReleaseCommand>());
+    });
+
     test('the player gets the lists when it starts', () {
       cc.save([_list], const []);
       pl.sent.clear();
@@ -361,8 +390,11 @@ class _Player implements PlayerControl {
   @override
   bool get running => playing;
 
+  /// What the player says, as its status file would.
+  Map<String, Object?>? said;
+
   @override
-  PlayerStatus? get status => null;
+  PlayerStatus? get status => said == null ? null : PlayerStatus(said!);
 
   @override
   bool send(PlayerCommand c) {

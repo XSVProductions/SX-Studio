@@ -74,6 +74,12 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) 
         }
       case ArtNetSpec(:final host):
         add('info', 'The SX Player sends Art-Net to $host', "SX Studio can't see the node from here. Check its lights react once the player plays.");
+      case SacnSpec(:final host, :final first):
+        add(
+          'info',
+          'The SX Player sends sACN to ${host.isEmpty ? 'the network (multicast), universe $first' : host}',
+          "SX Studio can't see the node from here. Check its lights react once the player plays.",
+        );
       case MultiDmxSpec(:final parts):
         parts.forEach(output);
     }

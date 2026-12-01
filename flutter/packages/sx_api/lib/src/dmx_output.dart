@@ -15,11 +15,20 @@ enum DmxOutputKind {
   /// Art-Net on the network, to a node or Art-Net lights.
   artnet('artnet', 'Art-Net'),
 
+  /// sACN (E1.31) on the network, to a node or sACN lights. New in SX Studio.
+  sacn('sacn', 'sACN (E1.31)'),
+
   /// The Chauvet box and Art-Net together.
   chauvetArtnet('chauvet+artnet', 'Chauvet box and Art-Net'),
 
+  /// The Chauvet box and sACN together.
+  chauvetSacn('chauvet+sacn', 'Chauvet box and sACN'),
+
   /// An Enttec Pro and Art-Net together.
-  enttecArtnet('enttec+artnet', 'Enttec Pro and Art-Net');
+  enttecArtnet('enttec+artnet', 'Enttec Pro and Art-Net'),
+
+  /// An Enttec Pro and sACN together.
+  enttecSacn('enttec+sacn', 'Enttec Pro and sACN');
 
   const DmxOutputKind(this.id, this.label);
 
@@ -30,19 +39,31 @@ enum DmxOutputKind {
   final String label;
 
   /// True when this choice sends through the Chauvet box.
-  bool get usesChauvet => this == DmxOutputKind.chauvet || this == DmxOutputKind.chauvetArtnet;
+  bool get usesChauvet => this == DmxOutputKind.chauvet || this == DmxOutputKind.chauvetArtnet || this == DmxOutputKind.chauvetSacn;
 
   /// True when this choice sends through an Enttec Pro.
-  bool get usesEnttec => this == DmxOutputKind.enttec || this == DmxOutputKind.enttecArtnet;
+  bool get usesEnttec => this == DmxOutputKind.enttec || this == DmxOutputKind.enttecArtnet || this == DmxOutputKind.enttecSacn;
 
   /// True when this choice sends Art-Net.
   bool get usesArtnet => this == DmxOutputKind.artnet || this == DmxOutputKind.chauvetArtnet || this == DmxOutputKind.enttecArtnet;
+
+  /// True when this choice sends sACN.
+  bool get usesSacn => this == DmxOutputKind.sacn || this == DmxOutputKind.chauvetSacn || this == DmxOutputKind.enttecSacn;
 
   static DmxOutputKind byId(String id) => DmxOutputKind.values.firstWhere((k) => k.id == id, orElse: () => DmxOutputKind.chauvet);
 }
 
 class DmxOutputSettings {
-  const DmxOutputSettings({this.kind = DmxOutputKind.chauvet, this.enttecPort = '', this.artnetHost = '', this.artnetFirst = 0, this.artnetCount = 1});
+  const DmxOutputSettings({
+    this.kind = DmxOutputKind.chauvet,
+    this.enttecPort = '',
+    this.artnetHost = '',
+    this.artnetFirst = 0,
+    this.artnetCount = 1,
+    this.sacnHost = '',
+    this.sacnFirst = 1,
+    this.sacnCount = 1,
+  });
 
   factory DmxOutputSettings.fromJson(Json j) => DmxOutputSettings(
     kind: DmxOutputKind.byId(j.str('kind')),
@@ -50,6 +71,9 @@ class DmxOutputSettings {
     artnetHost: j.str('artnetHost').trim(),
     artnetFirst: j.integer('artnetFirst').clamp(0, 32767).toInt(),
     artnetCount: j.containsKey('artnetCount') ? j.integer('artnetCount').clamp(1, 16).toInt() : 1,
+    sacnHost: j.str('sacnHost').trim(),
+    sacnFirst: j.containsKey('sacnFirst') ? j.integer('sacnFirst').clamp(1, 63999).toInt() : 1,
+    sacnCount: j.containsKey('sacnCount') ? j.integer('sacnCount').clamp(1, 16).toInt() : 1,
   );
 
   final DmxOutputKind kind;
@@ -66,15 +90,46 @@ class DmxOutputSettings {
   /// How many universes go out on Art-Net, from SX Studio's universe 1.
   final int artnetCount;
 
-  DmxOutputSettings copyWith({DmxOutputKind? kind, String? enttecPort, String? artnetHost, int? artnetFirst, int? artnetCount}) => DmxOutputSettings(
+  /// Where sACN goes: a node's IP address, or '' for multicast (every node
+  /// listening to the universe, the usual way).
+  final String sacnHost;
+
+  /// The sACN universe (1 is the first) SX Studio's universe 1 goes to.
+  final int sacnFirst;
+
+  /// How many universes go out on sACN, from SX Studio's universe 1.
+  final int sacnCount;
+
+  DmxOutputSettings copyWith({
+    DmxOutputKind? kind,
+    String? enttecPort,
+    String? artnetHost,
+    int? artnetFirst,
+    int? artnetCount,
+    String? sacnHost,
+    int? sacnFirst,
+    int? sacnCount,
+  }) => DmxOutputSettings(
     kind: kind ?? this.kind,
     enttecPort: enttecPort ?? this.enttecPort,
     artnetHost: artnetHost ?? this.artnetHost,
     artnetFirst: artnetFirst ?? this.artnetFirst,
     artnetCount: artnetCount ?? this.artnetCount,
+    sacnHost: sacnHost ?? this.sacnHost,
+    sacnFirst: sacnFirst ?? this.sacnFirst,
+    sacnCount: sacnCount ?? this.sacnCount,
   );
 
-  Json toJson() => {'kind': kind.id, 'enttecPort': enttecPort, 'artnetHost': artnetHost, 'artnetFirst': artnetFirst, 'artnetCount': artnetCount};
+  Json toJson() => {
+    'kind': kind.id,
+    'enttecPort': enttecPort,
+    'artnetHost': artnetHost,
+    'artnetFirst': artnetFirst,
+    'artnetCount': artnetCount,
+    'sacnHost': sacnHost,
+    'sacnFirst': sacnFirst,
+    'sacnCount': sacnCount,
+  };
 
   @override
   bool operator ==(Object other) => other is DmxOutputSettings && '${other.toJson()}' == '${toJson()}';

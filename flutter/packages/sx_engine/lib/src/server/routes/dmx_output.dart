@@ -8,7 +8,7 @@ import '../../show/show_env.dart';
 import '../engine.dart';
 
 /// Settings > DMX output: which interface SX Studio itself sends DMX
-/// through (the Chauvet box, an Enttec DMX USB Pro, Art-Net, or two at once).
+/// through (the Chauvet box, an Enttec DMX USB Pro, Art-Net, sACN, or two at once).
 /// New in the Flutter app. Laptop only, like the other settings that change
 /// how this computer works.
 ///
@@ -69,7 +69,10 @@ void registerDmxOutputRoutes(Engine e) {
       final out = await openDmx(e.dmx.spec);
       final name = out.name;
       await out.close();
-      return info(message: 'Opened $name and closed it again.${s.kind.usesArtnet ? ' Art-Net sends without an answer, so check a light to be sure.' : ''}');
+      return info(
+        message:
+            'Opened $name and closed it again.${s.kind.usesArtnet || s.kind.usesSacn ? ' ${s.kind.usesSacn ? 'sACN' : 'Art-Net'} sends without an answer, so check a light to be sure.' : ''}',
+      );
     } on DmxError catch (err) {
       return info(message: err.message);
     }

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'artnet.dart';
 import 'enttec_pro.dart';
 import 'helper_dmx.dart';
+import 'sacn.dart';
 
 /// DMX channels in one frame: 16 universes of 512.
 const dmxFrameSize = 512 * 16;
@@ -79,6 +80,18 @@ class ArtNetSpec extends DmxSpec {
   final int port;
 }
 
+/// sACN to [host] ('' = multicast): universes 1 to [count] go to sACN
+/// universes [first] onward. See `sacn.dart`.
+class SacnSpec extends DmxSpec {
+  const SacnSpec({this.host = '', this.first = 1, this.count = 1, this.port = sacnPort});
+
+  final String host;
+  final int first, count;
+
+  /// The UDP port. Always 5568 except in tests.
+  final int port;
+}
+
 /// Several outputs at once, every frame to each (the Chauvet box and Art-Net, say).
 class MultiDmxSpec extends DmxSpec {
   const MultiDmxSpec(this.parts);
@@ -108,6 +121,7 @@ Future<DmxOutput> openDmx(DmxSpec spec) async => switch (spec) {
   EfkDmxSpec() => throw DmxError("The DMX output didn't start: there is no interface driver for this computer."),
   EnttecProSpec(:final port) => EnttecProDmx.open(port),
   ArtNetSpec(:final host, :final first, :final count, :final port) => await ArtNetDmx.open(host: host, first: first, count: count, port: port),
+  SacnSpec(:final host, :final first, :final count, :final port) => await SacnDmx.open(host: host, first: first, count: count, port: port),
   MultiDmxSpec(:final parts) => await MultiDmx.open(parts),
 };
 

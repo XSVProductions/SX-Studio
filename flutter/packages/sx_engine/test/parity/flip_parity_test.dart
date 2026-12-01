@@ -8,7 +8,7 @@ import 'parity.dart';
 import 'rig_helpers.dart';
 
 /// flip_state.json carries the save time.
-final _maskSaved = ParityOptions(rewriteFile: (path, b) => path == 'flip_state.json' ? canonicalJson(b, mask: {'saved'}) : b);
+final _maskSaved = emptyStateSame('flip_state.json', (b) => canonicalJson(b, mask: {'saved'}));
 
 Map<String, Object?> _changes(Map<String, Flip> flip) => {
   'flip': {
@@ -39,26 +39,30 @@ void main() {
 
     // The kept full scenes in the real show have no pan or tilt channels, so
     // give one a pan channel on a head this case reverses.
-    late final String keptHead = () {
-      final st = RigState.read(ShowEnv(realShowPath!)).scenes.values.first.original;
+    late final String keptHead = onScratchShow((env) {
+      trimmedRig(env);
+      final st = RigState.read(env).scenes.values.first.original;
       return RegExp(r'<Fixture id="(\d+)">').firstMatch(st)![1]!;
-    }();
+    });
     parityTest(
       "reverses Tonight's Rig's kept full scenes",
       script: 'flip.ps1',
       args: {'Action': 'Apply'},
       changes: _changes({keptHead: (pan: true, tilt: false)}),
-      setup: (env) => editFile(env, 'rig_state.json', (t) {
-        final j = (jsonDecode(t) as Map).cast<String, Object?>();
-        final scenes = (j['scenes'] as Map).cast<String, Object?>();
-        final first = (scenes.values.first as Map).cast<String, Object?>();
-        first['original'] = '${first['original']}'.replaceFirst(
-          '<Fixture id="$keptHead">',
-          '<Fixture id="$keptHead">\n        <Channel index="0" name="pan" value="10"/>',
-        );
-        scenes[scenes.keys.first] = first;
-        return psJson({'hung': j['hung'], 'scenes': scenes});
-      }),
+      setup: (env) {
+        trimmedRig(env);
+        editFile(env, 'rig_state.json', (t) {
+          final j = (jsonDecode(t) as Map).cast<String, Object?>();
+          final scenes = (j['scenes'] as Map).cast<String, Object?>();
+          final first = (scenes.values.first as Map).cast<String, Object?>();
+          first['original'] = '${first['original']}'.replaceFirst(
+            '<Fixture id="$keptHead">',
+            '<Fixture id="$keptHead">\n        <Channel index="0" name="pan" value="10"/>',
+          );
+          scenes[scenes.keys.first] = first;
+          return psJson({'hung': j['hung'], 'scenes': scenes});
+        });
+      },
       options: _maskSaved,
       dart: (env) {
         final r = flipApply(env, {keptHead: (pan: true, tilt: false)});
@@ -91,9 +95,10 @@ void main() {
       args: {'Action': 'Apply'},
       changes: _changes({}),
       setup: flipped,
+      options: _maskSaved,
       dart: (env) {
         final r = flipApply(env, {});
-        takeEmptyState(env, 'flip_state.json');
+        keptEmptyState(env, 'flip_state.json');
         return r;
       },
     );
@@ -105,12 +110,20 @@ void main() {
       setup: flipped,
       dart: (env) => flipApply(env, flip),
     );
-    parityTest('nothing reversed and nothing asked', script: 'flip.ps1', args: {'Action': 'Apply'}, changes: _changes({}), dart: (env) => flipApply(env, {}));
+    parityTest(
+      'nothing reversed and nothing asked',
+      script: 'flip.ps1',
+      args: {'Action': 'Apply'},
+      changes: _changes({}),
+      options: _maskSaved,
+      dart: (env) => flipApply(env, {}),
+    );
     parityTest(
       'a head turned off still counts as named',
       script: 'flip.ps1',
       args: {'Action': 'Apply'},
       changes: _changes({a140.id: (pan: false, tilt: false)}),
+      options: _maskSaved,
       dart: (env) => flipApply(env, {a140.id: (pan: false, tilt: false)}),
     );
     parityTest(

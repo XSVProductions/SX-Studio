@@ -6,6 +6,7 @@ import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
+import 'parity/aim_helpers.dart';
 import 'parity/parity.dart' show realShowPath;
 
 // The aim and live routes over HTTP, on a copy of the real show, with DMX
@@ -54,6 +55,7 @@ void main() {
       if (e is Directory) Directory(to).createSync(recursive: true);
       if (e is File) (File(to)..parent.createSync(recursive: true)).writeAsBytesSync(e.readAsBytesSync());
     }
+    goodFloorAims(ShowEnv(show));
     frameLog = p.join(tmp.path, 'frame.txt');
     sx = _FakeSx();
     engine = Engine(

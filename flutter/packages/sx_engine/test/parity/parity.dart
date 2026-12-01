@@ -476,7 +476,9 @@ void parityTest(
   ParityOptions options = const ParityOptions(),
   bool sxOpen = false,
 }) {
-  test(name, skip: paritySkip, () async {
+  // Windows PowerShell 5.1 takes about 20 s per run on the real show, and more
+  // while the whole suite runs files side by side, so 30 s isn't enough.
+  test(name, skip: paritySkip, timeout: const Timeout(Duration(minutes: 3)), () async {
     final tmp = Directory.systemTemp.createTempSync('sx_parity_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     // Both sides run in the same folder, one after the other, so answers that

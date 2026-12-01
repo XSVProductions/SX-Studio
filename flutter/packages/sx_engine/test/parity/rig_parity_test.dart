@@ -5,8 +5,8 @@ import 'parity.dart';
 import 'rig_helpers.dart';
 
 /// rig_state.json is written from `@{}` hashtables, so its key order changes
-/// from run to run of the old tool.
-final _stateOrder = ParityOptions(rewriteFile: (path, b) => path == 'rig_state.json' ? canonicalJson(b) : b);
+/// from run to run of the old tool. Both kinds of empty state compare the same.
+final _stateOrder = emptyStateSame('rig_state.json', canonicalJson);
 
 void main() {
   parityTest('preview', script: 'rig.ps1', args: {'Action': 'Preview'}, dart: rigPreview);
@@ -21,8 +21,8 @@ void main() {
 
   group('apply', () {
     if (paritySkip != null) return;
-    // Every 140 but the first, and the first 251: some chase steps go, others stay.
-    final some = [...ids(realMovers.where((m) => m.is140).skip(1)), realMovers.firstWhere((m) => !m.is140).id];
+    // a rig that trims some chase steps and keeps others
+    final some = trimHeads;
     final all = ids(realMovers);
     final two = ids(realMovers.where((m) => m.is140).take(2));
 
@@ -57,9 +57,11 @@ void main() {
       'every head puts every scene back (state kept empty, not deleted)',
       script: 'rig.ps1',
       args: {'Action': 'Apply', 'Heads': all.join(',')},
+      setup: trimmedRig,
+      options: _stateOrder,
       dart: (env) {
         final r = rigApply(env, all);
-        takeEmptyState(env, 'rig_state.json');
+        keptEmptyState(env, 'rig_state.json');
         return r;
       },
     );
@@ -75,6 +77,7 @@ void main() {
       script: 'rig.ps1',
       args: {'Action': 'Apply', 'Heads': some.join(',')},
       setup: (env) {
+        trimmedRig(env);
         final trimmed = RigState.read(env).scenes.keys.first;
         editFile(env, 'scenes/$trimmed', (t) => t.replaceFirst('<Steps>', '<Steps>\n    <Step length="7"/>'));
       },
@@ -86,6 +89,7 @@ void main() {
       script: 'rig.ps1',
       args: {'Action': 'Preview'},
       setup: (env) {
+        trimmedRig(env);
         final trimmed = RigState.read(env).scenes.keys.first;
         editFile(env, 'scenes/$trimmed', (t) => t.replaceFirst('<Steps>', '<Steps>\n    <Step length="7"/>'));
       },

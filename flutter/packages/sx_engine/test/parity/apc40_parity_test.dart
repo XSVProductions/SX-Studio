@@ -78,7 +78,7 @@ void _case(String name, {String? file, Object? save, String Function(String text
     }
     final newBytes = lay.existsSync() ? lay.readAsBytesSync() : null;
 
-    expect(mine, old.json, reason: 'answer');
+    expect(mine, _known51(old.json), reason: 'answer');
     if (oldBytes == null || newBytes == null) {
       expect(newBytes == null, oldBytes == null, reason: 'layout file written by one side only');
     } else {
@@ -91,6 +91,80 @@ void _case(String name, {String? file, Object? save, String Function(String text
       expect(after[k], before[k], reason: 'show file $k');
     }
   });
+}
+
+/// The old answer with one known Windows PowerShell 5.1 bug put right.
+///
+/// `Get-PadColor` divides each channel by 255. On 5.1 a channel of 0 or 255
+/// stays a whole number, and `[math]::Max` and `[math]::Min` then take their
+/// whole-number overload whenever the first argument is whole, rounding the
+/// other to a whole number. So AMBER (#FFC242) lights orange (9) where its
+/// hue (41 degrees) is nearest yellow (13). PowerShell 7, and the port, get
+/// it right. On 5.1 a button may differ only where the old answer is exactly
+/// what that bug gives.
+Object? _known51(Object? old) {
+  if (psFlavor != PsFlavor.winPs51 || old is! Map || old['buttons'] is! List) return old;
+  for (final b in old['buttons'] as List) {
+    if (b is! Map || b['color'] is! String) continue;
+    final hex = b['color'] as String, right = apc40PadColor(hex), bug = _padColor51(hex);
+    if (bug == null || (bug.on, bug.off) == (right.on, right.off)) continue;
+    if (b['on'] == bug.on && b['off'] == bug.off) {
+      b['on'] = right.on;
+      b['off'] = right.off;
+    }
+  }
+  return old;
+}
+
+/// `Get-PadColor` as Windows PowerShell 5.1 runs it (see [_known51]).
+/// Checked against the old function on 5.1 over 343 colours. Null for text
+/// that isn't a colour.
+({int on, int off})? _padColor51(String hex) {
+  final m = RegExp(r'^#?([0-9a-fA-F]{6})$').firstMatch(hex);
+  if (m == null) return null;
+  final v = int.parse(m[1]!, radix: 16);
+  num ch(int c) => c % 255 == 0 ? c ~/ 255 : c / 255;
+  num pick(num a, num b, bool hi) {
+    if (a is int && b is! int) b = psRound(b.toDouble());
+    return hi ? max(a, b) : min(a, b);
+  }
+
+  final r = ch((v >> 16) & 255), g = ch((v >> 8) & 255), b = ch(v & 255);
+  final mx = pick(r, pick(g, b, true), true), mn = pick(r, pick(g, b, false), false), d = mx - mn;
+  if (mx < 0.08 || d / mx < 0.3) return (on: 3, off: 1);
+  var h = mx == r
+      ? 60 * ((g - b) / d).remainder(6)
+      : mx == g
+      ? 60 * (((b - r) / d) + 2)
+      : 60 * (((r - g) / d) + 4);
+  if (h < 0) h += 360;
+  const groups = [
+    (0, 4),
+    (20, 8),
+    (60, 12),
+    (95, 16),
+    (120, 20),
+    (135, 24),
+    (150, 28),
+    (165, 32),
+    (195, 36),
+    (215, 40),
+    (240, 44),
+    (265, 48),
+    (300, 52),
+    (335, 56),
+  ];
+  var best = 4;
+  num bd = 999;
+  for (final (hue, start) in groups) {
+    var dd = (h - hue).abs();
+    if (dd > 180) dd = 360 - dd;
+    if (dd < bd) {
+      bd = dd;
+      best = start;
+    }
+  }
+  return (on: best + 1, off: best + 2);
 }
 
 /// A messy layout with every kind of value the cleaning rules look at.

@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
+import 'aim_helpers.dart';
 import 'parity.dart';
 
 // The old tool's size compounding, reproduced, and the port's fix.
@@ -22,7 +23,9 @@ ShowEnv _copy(String to) {
     if (e is Directory) Directory(target).createSync(recursive: true);
     if (e is File) e.copySync(target);
   }
-  return ShowEnv(dir.path);
+  final env = ShowEnv(dir.path);
+  goodFloorAims(env);
+  return env;
 }
 
 /// Width of a movement's shape: the pan span of its `[Pan/Tilt/uPan/uTilt]` points.

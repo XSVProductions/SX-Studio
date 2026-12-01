@@ -41,14 +41,39 @@ List<int> canonicalJson(List<int> bytes, {Set<String> sortLists = const {}, Set<
   return utf8.encode(psJson(_sortKeys(walk(jsonDecode(utf8.decode(bytes))))));
 }
 
-/// The one allowed difference where an old tool deleted its state file: the
-/// port writes an empty state instead. Checks that, then removes the file so
-/// the rest of the folder can be compared with the old tool's.
-void takeEmptyState(ShowEnv env, String name) {
+/// The one allowed difference in state files. The port keeps an emptied state
+/// as `{}`. The old tools used to delete it and, since they stopped deleting
+/// (src f0e7f6c), keep it in their own empty form: `{ saved, heads: {} }` for
+/// Reverse Heads, `{ hung: null, scenes: {} }` for Tonight's Rig. Both read as
+/// no state. So [name] compares as one marker when it is either form, and
+/// [inner] rewrites it otherwise.
+ParityOptions emptyStateSame(String name, [List<int> Function(List<int> bytes)? inner]) => ParityOptions(
+  rewriteFile: (path, b) {
+    if (path != name) return b;
+    if (isEmptyState(b)) return utf8.encode('<empty state>');
+    return inner == null ? b : inner(b);
+  },
+);
+
+/// True for a state file that holds nothing: only a `saved` time, nulls and empty maps or lists.
+bool isEmptyState(List<int> bytes) {
+  final Object? j;
+  try {
+    j = jsonDecode(utf8.decode(bytes));
+  } on FormatException {
+    return false;
+  }
+  return j is Map &&
+      j.entries.every(
+        (e) => e.key == 'saved' || e.value == null || (e.value is Map && (e.value as Map).isEmpty) || (e.value is List && (e.value as List).isEmpty),
+      );
+}
+
+/// Checks the port kept [name] as its empty state `{}` rather than deleting it.
+void keptEmptyState(ShowEnv env, String name) {
   final f = env.file(name);
   expect(f.existsSync(), isTrue, reason: '$name should be kept as an empty state');
   expect(f.readAsStringSync(), rigEmptyState);
-  f.deleteSync();
 }
 
 /// Replaces text in a show file, for building a situation in `setup:`.
@@ -84,3 +109,46 @@ ShowEnv copyOfShow() {
   }
   return ShowEnv(to);
 }
+
+/// Runs [use] on a throwaway copy of the real show, outside any test.
+T onScratchShow<T>(T Function(ShowEnv env) use) {
+  final tmp = Directory.systemTemp.createTempSync('sx_rig_scratch_');
+  try {
+    final from = Directory(realShowPath!), to = p.join(tmp.path, 'show');
+    for (final e in from.listSync(recursive: true).whereType<File>()) {
+      final target = File(p.join(to, p.relative(e.path, from: from.path)));
+      target.parent.createSync(recursive: true);
+      e.copySync(target.path);
+    }
+    return use(ShowEnv(to));
+  } finally {
+    tmp.deleteSync(recursive: true);
+  }
+}
+
+/// Heads to hang so Tonight's Rig trims steps out of some chase scenes of
+/// the real show, found by trying on a scratch copy. Empty without a show.
+///
+/// Since the 2026-11-28 refit every chase step of the owner's show lights
+/// many heads, so leaving out a few heads trims nothing; a small rig does.
+/// Picked here, not written down, so the tests follow the show.
+final List<String> trimHeads = realShowPath == null ? const [] : _trimHeads();
+
+List<String> _trimHeads() {
+  final c140 = realMovers.where((m) => m.is140).toList(), c251 = realMovers.where((m) => !m.is140).toList();
+  final tries = [
+    [...c140.skip(1), ...c251.take(1)],
+    [...c140.take(c140.length ~/ 2), ...c251.take(1)],
+    [...c140.take(1), ...c251.take(1)],
+    [...c140.take(1)],
+  ];
+  for (final t in tries) {
+    if (t.isEmpty) continue;
+    final heads = ids(t);
+    if (onScratchShow((env) => rigApply(env, heads).contains('CHANGED'))) return heads;
+  }
+  return ids(tries.first);
+}
+
+/// Hangs [trimHeads] on the copy, so Tonight's Rig has trimmed scenes kept.
+void trimmedRig(ShowEnv env) => rigApply(env, trimHeads);

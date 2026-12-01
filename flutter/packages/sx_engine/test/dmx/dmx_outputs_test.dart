@@ -180,25 +180,34 @@ void main() {
           }
         }
       });
+      // waits until [n] packets came in, or 2 s (a slow computer is slow)
+      Future<void> arrived(int n) async {
+        for (var i = 0; i < 40 && got.length < n; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+
       final out = await SacnDmx.open(host: '127.0.0.1', first: 3, count: 2, port: rx.port, cid: cid);
       expect(out.name, 'sACN to 127.0.0.1, universe 3 to 4');
       final f = frameWith({1: 200, 513: 50});
       out.send(f);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await arrived(2);
       expect([for (final p in got) (p.universe, p.data[0])], [(3, 200), (4, 50)]);
       expect(seq, [0, 0], reason: 'each universe has its own count');
       out.send(f);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(got, hasLength(2));
       out.send(frameWith({1: 200, 513: 51}));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await arrived(3);
       expect((got.last.universe, got.last.data[0], seq.last), (4, 51, 1));
       await out.close();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await arrived(9);
+      // three each, as E1.31 asks; UDP can lose one, so each universe needs one to arrive
       final stop = got.skip(3).toList();
-      expect(stop, hasLength(6));
+      expect(stop.length, inInclusiveRange(2, 6));
       expect(stop.every((p) => p.terminated), isTrue);
-      expect(stop.last.data[0], 51, reason: 'the last look, marked stopped');
+      expect({for (final p in stop) p.universe}, {3, 4});
+      expect(stop.where((p) => p.universe == 4).every((p) => p.data[0] == 51), isTrue, reason: 'the last look, marked stopped');
       rx.close();
     });
 

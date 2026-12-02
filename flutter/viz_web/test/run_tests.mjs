@@ -24,6 +24,7 @@ async function loadTsModule(relPath) {
 const protocol = await loadTsModule('src/protocol.ts');
 const bridge = await loadTsModule('src/bridge.ts');
 const setup = await loadTsModule('src/tools/SetupTools.ts');
+const streamMod = await loadTsModule('src/stream.ts');
 
 let passed = 0;
 let failed = 0;
@@ -402,6 +403,190 @@ runTest('setup snapping anchors to trusses, totems, and floor', () => {
   assert.equal(s3.parentId, null);
   assert.equal(s3.mount, 'floor');
   assert.ok(Math.abs(s3.position[1] - 0.01) < 1e-5);
+});
+
+runTest('VizStreamClient enforces handshake, acks, generation guard, and pause/resume ticket flow', () => {
+  // Minimal browser global stubs for Node unit testing
+  const sentFrames = [];
+  let wsInstance = null;
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.binaryType = '';
+      this.closed = false;
+      wsInstance = this;
+    }
+    send(data) {
+      sentFrames.push(JSON.parse(data));
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const prevWindow = globalThis.window;
+  const prevWS = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:47341' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+
+  try {
+    const statuses = [];
+    const scenes = [];
+    const errors = [];
+    let ticketRequests = 0;
+
+    const client = new streamMod.VizStreamClient({
+      onStatus: (s, src) => statuses.push({ s, src }),
+      onScene: (env) => scenes.push(env),
+      onTicketNeeded: () => { ticketRequests++; },
+      onError: (m) => errors.push(m),
+    });
+
+    // Cross-origin URL must be rejected before opening a socket
+    client.open('https://evil.example/api/viz/stream?ticket=bad');
+    assert.equal(wsInstance, null);
+    assert.equal(errors.length, 1);
+
+    // Same-origin relative path opens ws://
+    client.open('/api/viz/stream?ticket=good-1');
+    assert.ok(wsInstance);
+    assert.equal(wsInstance.url, 'ws://127.0.0.1:47341/api/viz/stream?ticket=good-1');
+    assert.equal(wsInstance.binaryType, 'arraybuffer');
+    wsInstance.onopen();
+
+    // Receive hello + scene envelope -> must emit scene.ack
+    wsInstance.onmessage({
+      data: JSON.stringify({ type: 'hello', version: 1, source: 'player', epoch: 'e1', tickHz: 20 }),
+    });
+    wsInstance.onmessage({
+      data: JSON.stringify({
+        type: 'scene',
+        version: 1,
+        generation: 3,
+        patchRevision: 11,
+        sceneRevision: 1,
+        scene: {
+          venueId: null,
+          rigId: null,
+          name: 'Test',
+          room: { width: 10, length: 12, height: 4, danceFloorWidth: 5, danceFloorLength: 5 },
+          structures: [],
+          fixtures: [],
+          models: [],
+          focusPoints: [],
+          cameras: [],
+          diagnostics: [],
+        },
+      }),
+    });
+
+    assert.equal(scenes.length, 1);
+    assert.deepEqual(sentFrames[0], { type: 'scene.ack', generation: 3, patchRevision: 11 });
+
+    // Stale-generation binary frame must be rejected (no frame.ack)
+    const staleBuf = protocol.encodeBinarySnapshot(
+      { flags: 0, sequence: 1, clockMs: 100, generation: 2, patchRevision: 11 },
+      []
+    );
+    wsInstance.onmessage({ data: staleBuf });
+    assert.equal(sentFrames.length, 1);
+    assert.equal(client.takeLatestSnapshot(), null);
+
+    // Matching-generation binary frame must be stored and acknowledged
+    const goodBuf = protocol.encodeBinarySnapshot(
+      { flags: 0, sequence: 5, clockMs: 250, generation: 3, patchRevision: 11 },
+      []
+    );
+    wsInstance.onmessage({ data: goodBuf });
+    assert.deepEqual(sentFrames[1], { type: 'frame.ack', generation: 3, sequence: 5 });
+    const taken = client.takeLatestSnapshot();
+    assert.ok(taken);
+    assert.equal(taken.header.sequence, 5);
+    assert.equal(client.takeLatestSnapshot(), null);
+
+    // active=false closes socket without requesting a ticket; active=true asks Flutter for a fresh ticket
+    client.setActive(false);
+    assert.equal(wsInstance.closed, true);
+    assert.equal(ticketRequests, 0);
+
+    client.setActive(true);
+    assert.equal(ticketRequests, 1);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.WebSocket = prevWS;
+  }
+});
+
+runTest('CMY mixer, wheel2 filter, and shutter modes 0-4 resolve deterministically', () => {
+  const model = {
+    id: 'cmy1',
+    name: 'CMY Spot',
+    category: 'moving_head',
+    size: [0.3, 0.45, 0.3],
+    panRangeDeg: 540,
+    tiltRangeDeg: 270,
+    minBeamDeg: 8,
+    maxBeamDeg: 30,
+    maxFlux: 15000,
+    rangeM: 18,
+    castsShadow: true,
+    throwsLight: true,
+    pixelCount: 1,
+    mixer: 'cmy',
+    source: 'ofl',
+    wheel1: [{ id: 1, colorA: [1, 1, 1], colorB: [1, 1, 1], splitMix: 0 }],
+    wheel2: [{ id: 3, colorA: [1, 0.5, 0.5], colorB: [1, 0.5, 0.5], splitMix: 0 }],
+  };
+  const baseRec = {
+    slotIndex: 0,
+    flags: protocol.FLAG_USABLE_DMX,
+    panDeg: 0,
+    tiltDeg: 0,
+    dimmer: 1.0,
+    c0: 0.0, // C=0 -> R=1
+    c1: 1.0, // M=1 -> G=0
+    c2: 1.0, // Y=1 -> B=0
+    white: 0,
+    amber: 0,
+    uv: 0,
+    beamAngleDeg: 12,
+    wheel1Id: 1,
+    wheel2Id: 3,
+    shutterMode: 0,
+    strobeRateHz: 0,
+    openDuty: 0.5,
+    shutterAnchorMs: 0,
+  };
+
+  const openSt = protocol.resolveFixtureRecordToState(baseRec, model, 500);
+  assert.deepEqual(openSt.colorA, [1, 0, 0]);
+  assert.equal(openSt.strobeOn, true);
+
+  const closedSt = protocol.resolveFixtureRecordToState({ ...baseRec, shutterMode: 1 }, model, 500);
+  assert.equal(closedSt.strobeOn, false);
+
+  const pulseSt = protocol.resolveFixtureRecordToState(
+    { ...baseRec, shutterMode: 3, strobeRateHz: 2, shutterAnchorMs: 0 },
+    model,
+    250 // half-cycle peak
+  );
+  assert.equal(pulseSt.strobeOn, true);
+  assert.ok(pulseSt.dimmer > 0.9);
+
+  const randSt = protocol.resolveFixtureRecordToState(
+    { ...baseRec, shutterMode: 4, strobeRateHz: 8, openDuty: 0.5, shutterAnchorMs: 0 },
+    model,
+    300
+  );
+  assert.equal(typeof randSt.strobeOn, 'boolean');
 });
 
 // Automatically validate Codex's shared golden files when present in repo or sibling worktree

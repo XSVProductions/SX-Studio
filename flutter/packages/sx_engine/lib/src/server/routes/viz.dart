@@ -10,6 +10,7 @@ import '../../show/show_env.dart';
 import '../../show/text_files.dart';
 import '../../viz/aim.dart';
 import '../../viz/frame.dart';
+import '../../viz/model_store.dart';
 import '../../viz/network_input.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
@@ -18,6 +19,8 @@ import '../engine.dart';
 /// Registers the venue library and the SX Player's read-only visual feed.
 void registerVizRoutes(Engine e) {
   final venues = VizVenueStore(e.settingsFolder);
+  final models = VizModelStore(e.settingsFolder);
+  e.provide(models);
   final settingsFile = File(p.join(e.settingsFolder, 'viz', 'input.json'));
   final network = VizNetworkInput(ownsArtNetPort: e.dmx.artNetOrigins.contains);
   final stream = VizStream(
@@ -40,6 +43,8 @@ void registerVizRoutes(Engine e) {
     return {'ok': true, 'settings': stream.input.toJson()};
   });
   e.api.get('/api/viz/venues', (_) => venues.list());
+  e.api.get('/api/viz/models', (_) => {'ok': true, 'models': models.list()});
+  e.api.post(VizModelStore.importPath, (req) => _validate(() => {'ok': true, 'model': models.import(req.body).toJson()}));
   e.api.get(
     '/api/viz/venue',
     (req) => _validate(() {

@@ -33,6 +33,7 @@ const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1445,6 +1446,97 @@ runTest('host=window ticket parsing, mock isolation, URL scrubbing, and host=doc
     }),
     'lite'
   );
+});
+
+runTest('G6 LED walls and screens: media URL validation, pixel-map bounce color, pattern generator, and screen.set bridge', () => {
+  // 1. Media URL security validation
+  assert.equal(ledMod.validateScreenMediaUrl('/viz/media/backdrop.png'), '/viz/media/backdrop.png');
+  assert.equal(ledMod.validateScreenMediaUrl('./assets/backdrop.webp'), './assets/backdrop.webp');
+  assert.equal(ledMod.validateScreenMediaUrl('demo://video'), 'demo://video');
+  assert.equal(
+    ledMod.validateScreenMediaUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+  assert.equal(ledMod.validateScreenMediaUrl('https://evil.example/video.mp4'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('//evil.example/a.png'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('/viz/../secret.png'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('javascript:alert(1)'), null);
+
+  // 2. Average RGB & luminance for room bounce illumination
+  const bounce = ledMod.computeAverageRgb([
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 1, 1],
+  ]);
+  assert.ok(Math.abs(bounce.color[0] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.color[1] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.color[2] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.luminance - 0.5) < 1e-4);
+
+  // 3. Procedural pixel-mapped pattern generator outputs non-zero RGBA bytes + bounce sample
+  const bytes = new Uint8Array(16 * 8 * 4);
+  const patSample = ledMod.generatePatternPixels('spectrum', 16, 8, 1.25, bytes);
+  assert.ok(patSample.luminance > 0.05);
+  assert.equal(bytes[3], 255);
+
+  // 4. SceneEnvelope adapts scene.screens cleanly
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      models: [],
+      structures: [],
+      fixtures: [],
+      screens: [
+        {
+          id: 'main_led',
+          name: 'Main LED Wall',
+          position: [0, 0.5, 9.2],
+          rotation: [0, 0, 0, 1],
+          width: 6.0,
+          height: 3.0,
+          cols: 48,
+          rows: 24,
+          mode: 'pattern',
+          pattern: 'wave',
+          lightRoom: true,
+        },
+      ],
+    },
+  });
+  assert.equal(adapted.screens?.length, 1);
+  assert.equal(adapted.screens?.[0].width, 6.0);
+  assert.equal(adapted.screens?.[0].mode, 'pattern');
+  assert.equal(adapted.screens?.[0].lightRoom, true);
+
+  // 5. Bridge validates screen.set inbound message and drops unsafe external URLs
+  const validMsg = bridge.validateInboundMessage({
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'video',
+    mediaUrl: 'demo://video',
+    brightness: 1.6,
+    lightRoom: true,
+  });
+  assert.deepEqual(validMsg, {
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'video',
+    mediaUrl: 'demo://video',
+    brightness: 1.6,
+    lightRoom: true,
+  });
+  const blockedUrlMsg = bridge.validateInboundMessage({
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'image',
+    mediaUrl: 'https://evil.example/hack.png',
+  });
+  assert.equal(blockedUrlMsg.mediaUrl, undefined);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

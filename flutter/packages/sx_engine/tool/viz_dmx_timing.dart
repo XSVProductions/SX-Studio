@@ -183,6 +183,7 @@ class _TimingViewer {
   final VizStream _stream;
   final WebSocket _socket;
   int slots = 0, frames = 0;
+  bool _stopping = false;
 
   static Future<_TimingViewer> connect(SxPlayer player, String show, String temp) async {
     final stream = VizStream(VizVenueStore(temp), show: () => ShowEnv(show), player: () => player, touch: () {});
@@ -207,6 +208,7 @@ class _TimingViewer {
   }
 
   void _accept(Object? value) {
+    if (_stopping) return;
     if (value case final String text) {
       final Object? decoded = jsonDecode(text);
       if (decoded is! Json || decoded['type'] != 'scene') return;
@@ -222,6 +224,7 @@ class _TimingViewer {
   }
 
   Future<void> stop() async {
+    _stopping = true;
     _stream.stop();
     await _socket.close();
     await _server.close(force: true);

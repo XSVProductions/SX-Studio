@@ -117,9 +117,7 @@ class VizPatch {
     try {
       final fixture = library.fixture(matches.single.key);
       if (fixture == null) return null;
-      return fixture.sizeMm != null || fixture.beamAngle != null || fixture.panAngle != null || fixture.tiltAngle != null || fixture.lumens != null
-          ? fixture
-          : null;
+      return fixture;
     } on FormatException {
       return null;
     }
@@ -134,16 +132,21 @@ class VizPatch {
 class VizScene {
   VizScene(this.patch, this.venue, this.rig, this.generation) : _clocks = List.generate(patch.slots.length, (_) => VizShutterClock());
 
-  static const _sampleRoom = VizRoom(18, 24, 4.5, 8, 8);
-  static const _sampleFront = VizStructure(
-    'front-truss',
-    'Front truss',
-    VizStructureKind.truss,
-    null,
-    VizPose((x: 0, y: 3.5, z: 4), (x: 0, y: 0, z: 0, w: 1)),
-    (x: 10, y: .3, z: .3),
-    [],
-  );
+  static const _sampleRoom = VizRoom(18.288, 24.384, 4.57, 12.2, 16);
+  static final _sampleStructures = [
+    VizStructure('left-truss', 'Left truss', VizStructureKind.truss, null, VizPose((x: -8.544, y: 3.75, z: 0), vizIdentity.rotation), (
+      x: .3,
+      y: .3,
+      z: 14,
+    ), []),
+    VizStructure('right-truss', 'Right truss', VizStructureKind.truss, null, VizPose((x: 8.544, y: 3.75, z: 0), vizIdentity.rotation), (
+      x: .3,
+      y: .3,
+      z: 14,
+    ), []),
+    VizStructure('stage', 'Stage', VizStructureKind.stage, null, VizPose((x: 0, y: 0, z: 9.9), vizIdentity.rotation), (x: 5.4, y: .36, z: 2.6), []),
+    VizStructure('booth', 'DJ booth', VizStructureKind.booth, null, VizPose((x: 0, y: .36, z: 10.15), vizIdentity.rotation), (x: 2.4, y: 1.05, z: .78), []),
+  ];
   static const _sampleCameras = [
     VizCamera('foh', 'Front of house', (x: 0, y: 3, z: -10), (x: 0, y: 1.8, z: 2), false, 48, 19),
     VizCamera('booth', 'DJ booth', (x: 0, y: 1.7, z: 8), (x: 0, y: 1.3, z: 0), false, 52, 19),
@@ -157,16 +160,64 @@ class VizScene {
   final int generation;
   final List<VizShutterClock> _clocks;
 
-  VizPose _approximate(VizRoom room, VizSlot slot, int index) {
-    final halfSpan = math.min(5.0, room.width * .42);
-    final count = math.min(12, patch.slots.length);
-    final x = count <= 1 ? 0.0 : -halfSpan + 2 * halfSpan * (index % count) / (count - 1);
-    final depth = math.min(4.0, room.length * .27);
-    final rows = (patch.slots.length / count).ceil();
-    final z = rows == 1 ? depth : depth * (1 - 2 * (index ~/ count) / (rows - 1));
-    final floor = slot.profile.category == 'uplight';
-    final y = floor ? .13 : math.min(3.38, room.height * .77);
-    return VizPose((x: x, y: y, z: z), floor ? (x: 1, y: 0, z: 0, w: 0) : vizIdentity.rotation);
+  /// A static sample-room look for viewers when the SX Player is stopped.
+  /// These synthesized states never become player or DMX input.
+  late final List<FixtureState>? sampleLighting = _sampleLighting();
+
+  List<FixtureState>? _sampleLighting() {
+    if (venue != null) return null;
+    var movers = 0, uplights = 0;
+    final states = <FixtureState>[];
+    for (final slot in patch.slots) {
+      final profile = slot.profile;
+      const flags = VizFlags.valid | VizFlags.approximate;
+      if (slot.visible && profile.category == 'moving_head' && movers < 10) {
+        final pair = movers++ ~/ 2;
+        states.add(
+          FixtureState(
+            flags: flags,
+            panDeg: (pair - 2) * (movers.isOdd ? 7.0 : -7.0),
+            tiltDeg: math.min(profile.tiltRange * .5, 63),
+            dimmer: .65,
+            beamDeg: 8.0.clamp(math.min(profile.minBeam, profile.maxBeam), profile.maxBeam),
+            mix: profile.mixer == 'cmy' ? const [0, 0, 0, 0, 0, 0] : const [.45, .62, 1, 0, 0, 0],
+          ),
+        );
+      } else if (slot.visible && profile.category == 'uplight' && profile.channels.isNotEmpty && uplights < 4) {
+        uplights++;
+        states.add(FixtureState(flags: flags, dimmer: .35, beamDeg: profile.maxBeam, mix: const [.36, .12, 1, 0, 0, 0]));
+      } else {
+        states.add(FixtureState(flags: flags | (slot.visible ? 0 : VizFlags.hidden)));
+      }
+    }
+    return movers == 0 && uplights == 0 ? null : states;
+  }
+
+  Map<VizMemberId, VizPose> _approximate(VizRoom room) {
+    final floor = <VizSlot>[], overhead = <VizSlot>[];
+    for (final slot in patch.slots) {
+      (slot.profile.category == 'uplight' ? floor : overhead).add(slot);
+    }
+    final poses = <VizMemberId, VizPose>{};
+    void placeRows(List<VizSlot> fixtures, double x, double y, double halfLength, {required bool onFloor}) {
+      const halfTurn = (x: 1.0, y: 0.0, z: 0.0, w: 0.0);
+      const yaw = .7071067811865476;
+      for (final (index, slot) in fixtures.indexed) {
+        final left = index.isEven;
+        final count = (fixtures.length + (left ? 1 : 0)) ~/ 2;
+        final fraction = count == 1 ? .5 : (index ~/ 2) / (count - 1);
+        poses[slot.id] = VizPose((x: left ? -x : x, y: y, z: halfLength * (2 * fraction - 1)), onFloor ? halfTurn : (x: 0, y: left ? yaw : -yaw, z: 0, w: yaw));
+      }
+    }
+
+    final truss = _sampleStructures.first;
+    final sample = venue == null;
+    final x = sample ? truss.pose.position.x.abs() : room.width * .43;
+    final trim = sample ? truss.pose.position.y - truss.size.y * .5 : math.min(3.6, room.height * .77);
+    final halfRow = sample ? truss.size.z * .5 - .4 : room.length * .27;
+    placeRows(overhead, x, trim, halfRow, onFloor: false);
+    placeRows(floor, room.width * .46, 0, room.length * .38, onFloor: true);
+    return poses;
   }
 
   static List<String> _groups(String text) {
@@ -183,14 +234,15 @@ class VizScene {
   Json toJson() {
     final venue = this.venue, rig = this.rig;
     final room = venue?.room ?? _sampleRoom;
+    final approximate = _approximate(room);
     final geometry = venue == null ? null : VizVenueGeometry(venue);
     final models = <String, Json>{}, fixtures = <Json>[];
     final bound = rig == null || rig.patchBinding == patch.binding;
-    for (final (i, slot) in patch.slots.indexed) {
+    for (final slot in patch.slots) {
       final id = slot.modelId;
       models.putIfAbsent(id, () => slot.profile.modelJson(id));
       final placement = rig?.placements[slot.id];
-      final pose = placement != null && geometry != null ? geometry.placementPose(placement) : _approximate(room, slot, i);
+      final pose = placement != null && geometry != null ? geometry.placementPose(placement) : approximate[slot.id]!;
       fixtures.add({
         'fixtureId': slot.id.fixtureId,
         'member': slot.id.member,
@@ -215,7 +267,7 @@ class VizScene {
         'name': venue?.name ?? 'Sample room',
         'room': room.toJson(),
         'structures': geometry == null
-            ? [_sampleFront.worldJson(_sampleFront.pose)]
+            ? [for (final structure in _sampleStructures) structure.worldJson(structure.pose)]
             : [for (final structure in venue!.structures) structure.worldJson(geometry.structurePose(structure.id))],
         'fixtures': fixtures,
         'models': models.values.toList(),

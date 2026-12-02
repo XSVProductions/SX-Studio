@@ -161,7 +161,11 @@ class _VizHostSession {
       }),
       controller.onLoadError.listen((_) => _fail('Could not load the 3D view. Try opening it in a separate window.')),
       controller.webMessage.listen((Object? message) {
-        if (_ownsWindowsPage) _receive(message);
+        if (_ownsWindowsPage) {
+          _receive(message);
+        } else if (message is String) {
+          unawaited(_receiveBeforeWindowsUrl(controller, message));
+        }
       }, onError: (Object _) {}),
     ]);
     await controller.setPopupWindowPolicy(win.WebviewPopupWindowPolicy.deny);
@@ -170,6 +174,17 @@ class _VizHostSession {
     if (_closed) return;
     _show(win.Webview(controller, key: ObjectKey(controller)));
     await controller.loadUrl(url.toString());
+  }
+
+  Future<void> _receiveBeforeWindowsUrl(win.WebviewController controller, String message) async {
+    // Navigation and bridge events can reach Dart in either order.
+    if (_closed) return;
+    try {
+      final Object? current = await controller.executeScript('window.location.href');
+      if (current is String && _isPage(current)) _receive(message);
+    } on Exception {
+      // A navigation or disposal can invalidate the document in flight.
+    }
   }
 
   Future<void> _openMac() async {

@@ -392,9 +392,9 @@ export class MockShowAnimator {
           st.colorA =
             idx % 2 === 0 ? [0.08, 0.88, 1.0] : [0.16, 0.32, 1.0];
         } else if (phase === 2) {
-          // 2: Tight-beam gobo + prism showcase (8-facet round & 6-facet linear prisms)
+          // 2: Gobo + prism showcase (8-facet round & 6-facet linear prisms with crisp floor gobo pools)
           st.dimmer = 1.0;
-          st.zoomRad = THREE.MathUtils.degToRad(5.0);
+          st.zoomRad = THREE.MathUtils.degToRad(7.5);
           st.panRad = sideSign * 0.38 + Math.sin(elapsedSec * 0.5 + idx) * 0.28;
           st.tiltRad = isTotem
             ? 1.32 + Math.sin(elapsedSec * 0.6 + idx) * 0.15

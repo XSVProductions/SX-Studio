@@ -86,6 +86,60 @@
       font-size: 12px;
       z-index: 20;
     }
+    #viz-haze-bar {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: rgba(13, 17, 25, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      z-index: 12;
+    }
+    .haze-bar-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #94a3b8;
+      padding: 0 4px;
+      letter-spacing: 0.02em;
+    }
+    .haze-bar-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      line-height: 1.25;
+    }
+    .haze-bar-btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      color: #f8fafc;
+    }
+    .haze-bar-btn.active {
+      background: rgba(132, 204, 22, 0.2);
+      border-color: rgba(163, 230, 53, 0.85);
+      color: #ecfccb;
+    }
+    @media (max-width: 480px) {
+      #viz-haze-bar {
+        left: 8px;
+        bottom: 8px;
+        padding: 3px 5px;
+        gap: 3px;
+      }
+      .haze-bar-btn {
+        font-size: 10px;
+        padding: 3px 6px;
+      }
+    }
     #viz-standalone-hud {
       position: absolute;
       top: 10px;
@@ -162,6 +216,7 @@
     <div id="viz-fallback-banner">
       <span id="viz-fallback-text">2D plan fallback active</span>
     </div>
+    <div id="viz-haze-bar" role="group" aria-label="Haze density"></div>
     <div id="viz-standalone-hud"></div>
   </div>
   <script src="./viz.js" defer></script>

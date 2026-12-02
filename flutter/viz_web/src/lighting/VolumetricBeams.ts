@@ -238,46 +238,53 @@ void main() {
   float ndotv = abs( dot( normalize( worldNormal ), -rd ) );
   float chord = mix( clamp( ndotv, 0.0, 1.0 ), chordAnalytical, endOnBlend );
 
-  // Solid bright beam core + soft hazy outer scattering envelope
-  float core = pow( chord, corePower );
-  float halo = pow( chord, 0.9 ) * 0.24;
-  float profile = core * 0.88 + halo;
+  // Solid optical beam cross-section: crisp cylindrical boundary + incandescent axial core
+  float crispEdge = smoothstep( 1.0, 0.78, normR );
+  float solidWall = mix( pow( chord, 0.55 ), crispEdge, 0.55 );
+  float axialCore = pow( chord, max( 2.4, corePower * 1.15 ) );
+
+  // Physical beam core brightness falloff along the throw length (hot near lens, smooth taper)
+  float lengthCoreFalloff = 1.0 / ( 0.30 + 0.32 * zEval + 0.022 * zEval * zEval );
+  float profile = solidWall * 0.62 + axialCore * ( 0.58 + 0.72 * lengthCoreFalloff );
 
   // Conservation of flux along the shaft: brightness falls smoothly as beam widens
   float widthRatio = clamp( lensR / max( localR, lensR ), 0.0, 1.0 );
-  float widthFalloff = pow( widthRatio, 0.56 );
-  float tipFade = smoothstep( 0.0, 0.035, zEval );
-  float rangeFade = pow( clamp( 1.0 - zFrac, 0.0, 1.0 ), 1.1 );
-  float camNearFade = smoothstep( 0.22, 1.1, fragDist );
+  float widthFalloff = pow( widthRatio, 0.48 );
+  float tipFade = smoothstep( 0.0, 0.03, zEval );
+  float rangeFade = pow( clamp( 1.0 - zFrac, 0.0, 1.0 ), 0.95 );
+  float camNearFade = smoothstep( 0.22, 1.05, fragDist );
 
   // Henyey-Greenstein forward scattering in haze (looking toward rig brightens shafts)
   float cosView = dot( rd, dir );
-  float g = 0.46;
+  float g = 0.48;
   float hg = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.09 ), 1.5 ) );
-  float scatter = mix( 0.78, 1.48, clamp( hg * 1.65, 0.0, 1.0 ) );
+  float scatter = mix( 0.76, 1.52, clamp( hg * 1.65, 0.0, 1.0 ) );
 
+  // Multi-octave slow drifting volumetric haze turbulence
   float modFactor = 1.0;
   if ( uUseNoise > 0.5 ) {
-    vec3 np = worldPos * 0.38 + vec3( uTime * 0.11, -uTime * 0.07, uTime * 0.05 );
-    float n = noise3( np ) * 0.68 + noise3( np * 2.15 + 4.3 ) * 0.32;
-    modFactor *= mix( 0.76, 1.24, n );
+    vec3 np1 = worldPos * 0.30 + vec3( uTime * 0.048, uTime * 0.022, -uTime * 0.032 );
+    vec3 np2 = worldPos * 0.64 + vec3( -uTime * 0.028, uTime * 0.038, uTime * 0.024 );
+    float drift = noise3( np1 ) * 0.66 + noise3( np2 ) * 0.34;
+    float driftDepth = mix( 0.16, 0.34, clamp( uHaze, 0.0, 1.0 ) );
+    modFactor *= mix( 1.0 - driftDepth, 1.0 + driftDepth, drift );
   }
 
-  // Angular streak modulation when a gobo is active without prism
+  // Subtle angular gobo ray structure when a gobo is active without prism
   if ( goboStreak > 0.5 ) {
     float s = 0.5 + 0.5 * cos( ( angle + goboRot ) * 6.0 );
-    modFactor *= mix( 0.52, 1.28, s );
+    modFactor *= mix( 0.68, 1.18, s );
   }
 
   float splitMix = vColorA.w;
-  float split = splitMix > 0.01 ? smoothstep( -0.25, 0.25, cos( angle ) ) * clamp( splitMix * 2.0, 0.0, 1.0 ) : 0.0;
+  float split = splitMix > 0.01 ? smoothstep( -0.22, 0.22, cos( angle ) ) * clamp( splitMix * 2.0, 0.0, 1.0 ) : 0.0;
   vec3 baseCol = mix( vColorA.rgb, vColorB.rgb, split );
 
-  // Subtle hot discharge-lamp core highlight on collimated narrow shafts
-  float hotCore = pow( chord, 5.0 ) * clamp( ( vCollimation - 1.0 ) * 0.1, 0.0, 0.22 ) * widthFalloff;
-  vec3 col = baseCol + vec3( hotCore );
+  // White-hot discharge-lamp core near the lens transitioning to saturated beam color down the shaft
+  float hotCore = pow( chord, 4.2 ) * clamp( lengthCoreFalloff * 0.55, 0.0, 0.78 ) * clamp( 0.6 + vCollimation * 0.25, 0.5, 1.2 );
+  vec3 col = mix( baseCol, vec3( 1.0 ), clamp( hotCore * 0.62, 0.0, 0.68 ) ) + baseCol * ( hotCore * 0.28 );
 
-  float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 0.75 );
+  float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 1.12 );
   float alpha = vColorB.w * hazeCurve * uTierGain * profile * widthFalloff * tipFade * rangeFade * roomFade * camNearFade * scatter * modFactor;
   if ( alpha <= 0.0005 ) discard;
 
@@ -286,41 +293,81 @@ void main() {
 `;
 
 // ---------------------------------------------------------------------------
-// Instanced lens flare billboard shader (1 draw call for all active lenses)
+// Instanced camera-facing optical lens flare & Ultra starburst billboard shader
+// (1 draw call for all lit heads; feeds HDR peak into Ultra 7-mip bloom)
 // ---------------------------------------------------------------------------
 const FLARE_VERT = /* glsl */ `
 attribute vec4 aFlarePosScale;
 attribute vec4 aFlareColorAlpha;
+attribute vec4 aFlareDirAngle;
+
+uniform float uUltraFlare;
 
 varying vec2 vUv;
 varying vec3 vColor;
 varying float vAlpha;
+varying float vFacing;
 
 void main() {
   vUv = uv;
+  vec3 flarePos = aFlarePosScale.xyz;
+  vec3 beamDir = normalize( aFlareDirAngle.xyz );
+  float outerAngle = aFlareDirAngle.w;
+
+  vec3 toCam = normalize( cameraPosition - flarePos );
+  float facing = dot( beamDir, toCam );
+  float cosCone = cos( min( 1.42, outerAngle + 0.34 ) );
+  float viewAlign = smoothstep( cosCone - 0.42, min( 0.995, cosCone + 0.22 ), facing );
+  float directGlare = pow( max( facing, 0.0 ), 5.0 );
+
+  // Subtle compact halo off-axis; bursts into crisp optical flare when head faces camera
+  float dynScale = aFlarePosScale.w * mix( 0.42, 1.38 + directGlare * 0.55 * uUltraFlare, viewAlign );
   vColor = aFlareColorAlpha.rgb;
-  vAlpha = aFlareColorAlpha.a;
+  vAlpha = aFlareColorAlpha.a * mix( 0.22, 1.0 + directGlare * 1.15 * uUltraFlare, viewAlign );
+  vFacing = viewAlign * ( 0.35 + 0.65 * directGlare );
 
   vec3 camRight = vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] );
   vec3 camUp = vec3( viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] );
-  vec3 worldPos = aFlarePosScale.xyz + ( camRight * position.x + camUp * position.y ) * aFlarePosScale.w;
+  // Nudge 6 cm forward along beam axis so the fixture's own bezel never clips its flare
+  vec3 worldPos = flarePos + beamDir * 0.06 + ( camRight * position.x + camUp * position.y ) * dynScale;
 
   gl_Position = projectionMatrix * viewMatrix * vec4( worldPos, 1.0 );
 }
 `;
 
 const FLARE_FRAG = /* glsl */ `
-uniform sampler2D uFlareMap;
+uniform float uUltraFlare;
 
 varying vec2 vUv;
 varying vec3 vColor;
 varying float vAlpha;
+varying float vFacing;
 
 void main() {
-  float mask = texture2D( uFlareMap, vUv ).a;
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length( p );
+  if ( r >= 1.0 ) discard;
+
+  // Blazing optical core + soft atmospheric halo
+  float core = exp( -r * r * 34.0 );
+  float halo = pow( max( 0.0, 1.0 - r ), 2.6 ) * 0.52;
+
+  float rays = 0.0;
+  float streak = 0.0;
+  if ( uUltraFlare > 0.5 && vFacing > 0.08 ) {
+    // 6-point camera-aperture diffraction starburst + subtle anamorphic horizontal streak
+    float ang = atan( p.y, p.x );
+    float star6 = pow( abs( cos( ang * 3.0 ) ), 18.0 );
+    rays = star6 * pow( max( 0.0, 1.0 - r ), 1.7 ) * 0.72 * vFacing;
+    streak = exp( -abs( p.y ) * 22.0 ) * pow( max( 0.0, 1.0 - abs( p.x ) ), 1.6 ) * 0.45 * vFacing;
+  }
+
+  float mask = core * 1.45 + halo + rays + streak;
   float a = mask * vAlpha;
   if ( a <= 0.001 ) discard;
-  gl_FragColor = vec4( vColor * a, 1.0 );
+
+  vec3 col = mix( vColor, vec3( 1.0 ), clamp( core * 0.85, 0.0, 0.9 ) );
+  gl_FragColor = vec4( col * a, 1.0 );
 }
 `;
 
@@ -427,50 +474,59 @@ vec2 intersectBox( vec3 ro, vec3 rd, vec3 bmin, vec3 bmax ) {
   return vec2( enter, exit );
 }
 
-// Tight analytical ray-cone entry distance so all 24 raymarch steps land
-// inside even a razor-thin 2-degree beam viewed from across a 60x80 ft hall.
-float intersectConeEntry( vec3 ro, vec3 rd, vec3 apex, vec3 axis, float cosBound, float tMin, float tMax ) {
+// Exact analytical ray-cone [tEnter, tExit] interval so all 32 raymarch steps
+// pack densely inside the actual beam chord thickness (eliminates grain/streaks
+// and produces razor-crisp optical edges across 60x80 ft venues).
+vec2 intersectConeInterval( vec3 ro, vec3 rd, vec3 apex, vec3 axis, float cosBound, float tMin, float tMax ) {
   vec3 co = ro - apex;
   float dv = dot( rd, axis );
   float cv = dot( co, axis );
   float cos2 = cosBound * cosBound;
 
-  // Camera already inside the forward cone nappe
-  if ( cv > 0.0 && cv * cv >= cos2 * dot( co, co ) ) {
-    return tMin;
-  }
-
   float a = dv * dv - cos2;
   float b = 2.0 * ( dv * cv - cos2 * dot( rd, co ) );
   float c = cv * cv - cos2 * dot( co, co );
   float disc = b * b - 4.0 * a * c;
-  if ( disc < 0.0 ) {
-    return tMax;
-  }
 
-  float sqrtDisc = sqrt( disc );
-  float tEnter = tMax;
-  if ( abs( a ) > 1e-5 ) {
-    float inv2a = 0.5 / a;
-    float r0 = ( -b - sqrtDisc ) * inv2a;
-    float r1 = ( -b + sqrtDisc ) * inv2a;
-    if ( r0 > r1 ) {
-      float tmp = r0;
-      r0 = r1;
-      r1 = tmp;
-    }
-    if ( r0 >= tMin && r0 <= tMax && ( cv + dv * r0 ) > 0.0 ) {
-      tEnter = min( tEnter, r0 );
-    } else if ( r1 >= tMin && r1 <= tMax && ( cv + dv * r1 ) > 0.0 ) {
-      tEnter = min( tEnter, r1 );
-    }
-  } else if ( abs( b ) > 1e-5 ) {
-    float r0 = -c / b;
-    if ( r0 >= tMin && r0 <= tMax && ( cv + dv * r0 ) > 0.0 ) {
-      tEnter = r0;
+  float cuts[4];
+  int n = 0;
+  cuts[n++] = tMin;
+
+  if ( disc >= 0.0 ) {
+    float sqrtDisc = sqrt( disc );
+    if ( abs( a ) > 1e-5 ) {
+      float inv2a = 0.5 / a;
+      float r0 = ( -b - sqrtDisc ) * inv2a;
+      float r1 = ( -b + sqrtDisc ) * inv2a;
+      if ( r0 > r1 ) {
+        float tmp = r0;
+        r0 = r1;
+        r1 = tmp;
+      }
+      if ( r0 > tMin && r0 < tMax && ( cv + dv * r0 ) > 0.0 ) cuts[n++] = r0;
+      if ( r1 > tMin && r1 < tMax && ( cv + dv * r1 ) > 0.0 ) cuts[n++] = r1;
+    } else if ( abs( b ) > 1e-5 ) {
+      float r0 = -c / b;
+      if ( r0 > tMin && r0 < tMax && ( cv + dv * r0 ) > 0.0 ) cuts[n++] = r0;
     }
   }
-  return max( tMin, tEnter );
+  cuts[n++] = tMax;
+
+  float outStart = tMax;
+  float outEnd = tMin;
+  for ( int i = 0; i < 3; i++ ) {
+    if ( i >= n - 1 ) break;
+    float s0 = cuts[i];
+    float s1 = cuts[i + 1];
+    float mid = 0.5 * ( s0 + s1 );
+    float cm = cv + dv * mid;
+    vec3 pm = co + rd * mid;
+    if ( cm > 0.0 && cm * cm >= cos2 * dot( pm, pm ) ) {
+      outStart = min( outStart, s0 );
+      outEnd = max( outEnd, s1 );
+    }
+  }
+  return vec2( outStart, outEnd );
 }
 
 void main() {
@@ -525,28 +581,31 @@ void main() {
   float prismRot = t6.w;
   float offsetTan = tan( prismSpread );
 
-  // Tighten march interval to the actual bounding frustum around lens + prism
+  // Tighten march interval to exact [tEnter, tExit] of the beam bounding cone
   float boundHalf = min( 1.38, outerHalf + ( prismFacets > 1.5 ? prismSpread : 0.0 ) + 0.015 );
   float cosBound = cos( boundHalf );
   float tanBound = max( tan( boundHalf ), 0.025 );
   vec3 virtualApex = lPos - beamDir * ( ( uLensRadius + 0.04 ) / tanBound );
-  tStart = intersectConeEntry( ro, rd, virtualApex, beamDir, cosBound, tStart, tEnd );
+  vec2 coneHit = intersectConeInterval( ro, rd, virtualApex, beamDir, cosBound, tStart, tEnd );
+  tStart = max( tStart, coneHit.x );
+  tEnd = min( tEnd, coneHit.y );
   if ( tEnd <= tStart + 0.002 ) discard;
 
-  // Interleaved gradient jitter to eliminate banding at 24 steps
+  // Low-discrepancy interleaved jitter with 32 densely-packed steps inside the cone
   float jitter = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
-  const int STEPS = 24;
+  const int STEPS = 32;
   float stepLen = ( tEnd - tStart ) / float( STEPS );
 
   // Henyey-Greenstein forward scattering phase
   float cosView = dot( rd, beamDir );
-  float g = 0.5;
+  float g = 0.52;
   float phase = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.06 ), 1.5 ) );
-  phase = mix( 0.28, phase, 0.62 );
+  phase = mix( 0.28, phase, 0.64 );
 
-  float effectiveOuterTan = prismFacets > 1.5 ? tanOuter * 0.78 : tanOuter;
-  float effectiveInnerTan = prismFacets > 1.5 ? tanInner * 0.78 : tanInner;
-  float lensR = prismFacets > 1.5 ? uLensRadius * 0.65 : uLensRadius;
+  float effectiveOuterTan = prismFacets > 1.5 ? tanOuter * 0.80 : tanOuter;
+  float lensR = prismFacets > 1.5 ? uLensRadius * 0.68 : uLensRadius;
+  float frost = t7.z;
+  float edgeSharpness = mix( 0.84, 0.36, frost );
 
   vec3 accum = vec3( 0.0 );
   for ( int s = 0; s < STEPS; s++ ) {
@@ -561,13 +620,14 @@ void main() {
     // Account for physical lens aperture so narrow 2-4 deg zoom beams stay solid out of the lens
     vec2 localXY = vec2( dot( toP, beamRight ), dot( toP, beamUp ) );
     float localOuterR = lensR + zAxis * effectiveOuterTan;
-    float localInnerR = lensR * 0.55 + zAxis * effectiveInnerTan * 0.62;
+    float localInnerR = localOuterR * edgeSharpness;
     vec2 localProj = localXY / max( zAxis, 0.05 );
 
     float mask = 0.0;
+    float coreEnergy = 0.0;
     if ( prismFacets > 1.5 ) {
       int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
-      float gain = 1.0 / pow( float( facets ), 0.52 );
+      float gain = 1.0 / pow( float( facets ), 0.48 );
       for ( int k = 0; k < 8; k++ ) {
         if ( k >= facets ) break;
         vec2 fCenter;
@@ -583,16 +643,22 @@ void main() {
         float spot = 1.0 - smoothstep( localInnerR, localOuterR, rXY );
         if ( spot > 0.005 ) {
           vec2 fpAngle = fpXY / max( zAxis, 0.05 );
-          float gVal = mix( 0.42, 1.0, sampleGobo( fpAngle, effectiveOuterTan, t5, t6.x, focusLod ) );
-          mask += spot * gVal * gain;
+          float gVal = mix( 0.56, 1.0, sampleGobo( fpAngle, effectiveOuterTan, t5, t6.x, focusLod ) );
+          float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
+          float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), 2.6 );
+          mask += spot * ( 0.72 + 0.68 * axialCore ) * gVal * gain;
+          coreEnergy += axialCore * spot * gain;
         }
       }
     } else {
       float rXY = length( localXY );
       float spot = 1.0 - smoothstep( localInnerR, localOuterR, rXY );
       if ( spot > 0.005 ) {
-        float gVal = mix( 0.42, 1.0, sampleGobo( localProj, effectiveOuterTan, t5, t6.x, focusLod ) );
-        mask = spot * gVal;
+        float gVal = mix( 0.56, 1.0, sampleGobo( localProj, effectiveOuterTan, t5, t6.x, focusLod ) );
+        float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
+        float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), 2.4 );
+        mask = spot * ( 0.70 + 0.78 * axialCore ) * gVal;
+        coreEnergy = axialCore * spot;
       }
     }
     if ( mask <= 0.002 ) continue;
@@ -602,23 +668,31 @@ void main() {
 
     float dist = sqrt( distSq );
     float rangeRatio = clamp( dist / rangeM, 0.0, 1.0 );
-    // Conservation of flux through cross-section: narrower beams hold density across the room
-    float crossWidth = max( localOuterR, 0.06 );
-    float atten = ( 1.0 - rangeRatio * rangeRatio ) / ( 0.14 + crossWidth * crossWidth * 2.4 + 0.015 * dist );
+    // Physical beam core brightness falloff along length: intense near lens, natural taper across room
+    float crossWidth = max( localOuterR, 0.055 );
+    float lengthCoreFalloff = 1.0 / ( 0.24 + 0.30 * zAxis + 0.022 * zAxis * zAxis );
+    float atten = ( 1.0 - rangeRatio * rangeRatio ) * ( 0.42 + 0.85 * lengthCoreFalloff ) / ( 0.14 + crossWidth * crossWidth * 2.2 + 0.016 * dist );
 
-    float hNoise = noise3( p * 0.44 + vec3( uTime * 0.12, -uTime * 0.08, uTime * 0.06 ) );
-    float density = mix( 0.72, 1.28, hNoise );
+    // Multi-octave slow drifting volumetric haze clouds
+    vec3 np1 = p * 0.28 + vec3( uTime * 0.045, uTime * 0.022, -uTime * 0.032 );
+    vec3 np2 = p * 0.62 + vec3( -uTime * 0.026, uTime * 0.036, uTime * 0.022 );
+    float drift = noise3( np1 ) * 0.66 + noise3( np2 ) * 0.34;
+    float driftAmp = mix( 0.14, 0.34, clamp( uHaze, 0.0, 1.0 ) );
+    float density = mix( 1.0 - driftAmp, 1.0 + driftAmp, drift );
 
     float splitF = t3.w > 0.01 ? smoothstep( -tanOuter * 0.15, tanOuter * 0.15, localProj.x ) * clamp( t3.w * 2.0, 0.0, 1.0 ) : 0.0;
-    vec3 col = mix( t3.rgb, t4.rgb, splitF );
+    vec3 baseCol = mix( t3.rgb, t4.rgb, splitF );
+    // Subtle white-hot incandescent core near the fixture lens tapering to pure saturated beam color
+    float hotWhite = clamp( coreEnergy * lengthCoreFalloff * 0.62, 0.0, 0.65 );
+    vec3 col = mix( baseCol, vec3( 1.0 ), hotWhite );
 
     // Soft contact fade near solid scene geometry so shafts melt into floor/wall pools
-    float contactFade = smoothstep( 0.0, 0.18, tScene - t );
+    float contactFade = smoothstep( 0.0, 0.14, tScene - t );
     accum += col * ( intensity * atten * mask * sh * density * contactFade * stepLen );
   }
 
-  float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 0.75 );
-  vec3 finalRgb = accum * ( hazeCurve * phase * 0.115 * uCollimation );
+  float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 1.12 );
+  vec3 finalRgb = accum * ( hazeCurve * phase * 0.128 * uCollimation );
   if ( dot( finalRgb, vec3( 1.0 ) ) <= 0.0002 ) discard;
   fragColor = vec4( finalRgb, 1.0 );
 }
@@ -661,6 +735,7 @@ export class VolumetricBeams {
   private readonly flareTexture: THREE.CanvasTexture;
   private readonly attrFlarePosScale: THREE.InstancedBufferAttribute;
   private readonly attrFlareColorAlpha: THREE.InstancedBufferAttribute;
+  private readonly attrFlareDirAngle: THREE.InstancedBufferAttribute;
 
   private readonly ultraPool: UltraPoolEntry[] = [];
   private readonly closedConeGeo: THREE.BufferGeometry;
@@ -773,19 +848,26 @@ export class VolumetricBeams {
       new Float32Array(MAX_STAGE_LIGHTS * 4),
       4
     );
+    this.attrFlareDirAngle = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_STAGE_LIGHTS * 4),
+      4
+    );
     this.attrFlarePosScale.setUsage(THREE.DynamicDrawUsage);
     this.attrFlareColorAlpha.setUsage(THREE.DynamicDrawUsage);
+    this.attrFlareDirAngle.setUsage(THREE.DynamicDrawUsage);
     this.flareGeo.setAttribute('aFlarePosScale', this.attrFlarePosScale);
     this.flareGeo.setAttribute('aFlareColorAlpha', this.attrFlareColorAlpha);
+    this.flareGeo.setAttribute('aFlareDirAngle', this.attrFlareDirAngle);
 
     this.flareMat = new THREE.ShaderMaterial({
       vertexShader: FLARE_VERT,
       fragmentShader: FLARE_FRAG,
       uniforms: {
-        uFlareMap: { value: this.flareTexture },
+        uUltraFlare: { value: 0 },
       },
       transparent: true,
       blending: THREE.AdditiveBlending,
+      depthTest: true,
       depthWrite: false,
     });
     this.flareMesh = new THREE.Mesh(this.flareGeo, this.flareMat);
@@ -915,6 +997,7 @@ export class VolumetricBeams {
     const paramsArr = this.attrParams.array as Float32Array;
     const flarePosArr = this.attrFlarePosScale.array as Float32Array;
     const flareColArr = this.attrFlareColorAlpha.array as Float32Array;
+    const flareDirArr = this.attrFlareDirAngle.array as Float32Array;
 
     const maxRoomLen = Math.min(36.0, this.roomDiagM + 2.5);
     const uplightMaxLen = Math.max(4.6, this.roomMax.y - this.roomMin.y + 1.2);
@@ -1061,22 +1144,37 @@ export class VolumetricBeams {
         }
       }
 
-      // Instanced lens glow/flare (bright glare on Lite without bloom, crisp lens halo on Balanced)
-      if ((this.tier === 'lite' || this.tier === 'balanced') && !isPixel && normIntensity > 0.06) {
+      // Instanced camera-facing optical lens flare across all tiers (HDR starburst + bloom at Ultra)
+      if (!isPixel && !this.lineMode && normIntensity > 0.05) {
         const off = flareCount * 4;
-        const baseSize = isStrobe ? 0.9 : this.tier === 'lite' ? 0.62 : 0.44;
-        const s = baseSize * Math.min(1.45, 0.55 + normIntensity * 0.42);
+        const baseSize = isStrobe
+          ? 1.05
+          : this.tier === 'ultra'
+            ? 0.92
+            : this.tier === 'balanced'
+              ? 0.62
+              : 0.58;
+        const s = baseSize * Math.min(1.5, 0.58 + normIntensity * 0.45);
         flarePosArr[off + 0] = fx.worldPos.x;
         flarePosArr[off + 1] = fx.worldPos.y;
         flarePosArr[off + 2] = fx.worldPos.z;
         flarePosArr[off + 3] = s;
 
-        const alphaScale = this.tier === 'lite' ? 0.85 : 0.46;
-        const flareAlpha = Math.min(0.92, (0.28 + normIntensity * 0.35) * alphaScale);
-        flareColArr[off + 0] = Math.min(1.4, slot.colorA[0] * 1.15 + 0.12);
-        flareColArr[off + 1] = Math.min(1.4, slot.colorA[1] * 1.15 + 0.12);
-        flareColArr[off + 2] = Math.min(1.4, slot.colorA[2] * 1.15 + 0.12);
+        const alphaScale =
+          this.tier === 'ultra' ? 1.05 : this.tier === 'balanced' ? 0.62 : 0.78;
+        const flareAlpha = Math.min(
+          1.45,
+          (0.32 + normIntensity * 0.42) * alphaScale
+        );
+        flareColArr[off + 0] = Math.min(1.8, slot.colorA[0] * 1.25 + 0.16);
+        flareColArr[off + 1] = Math.min(1.8, slot.colorA[1] * 1.25 + 0.16);
+        flareColArr[off + 2] = Math.min(1.8, slot.colorA[2] * 1.25 + 0.16);
         flareColArr[off + 3] = flareAlpha;
+
+        flareDirArr[off + 0] = fx.worldDir.x;
+        flareDirArr[off + 1] = fx.worldDir.y;
+        flareDirArr[off + 2] = fx.worldDir.z;
+        flareDirArr[off + 3] = slot.outerAngleRad;
         flareCount++;
       }
 
@@ -1131,6 +1229,8 @@ export class VolumetricBeams {
     if (flareCount > 0) {
       this.attrFlarePosScale.needsUpdate = true;
       this.attrFlareColorAlpha.needsUpdate = true;
+      this.attrFlareDirAngle.needsUpdate = true;
+      this.flareMat.uniforms.uUltraFlare.value = this.tier === 'ultra' ? 1 : 0;
     }
 
     this.lineSegments.visible = this.lineMode && lineVerts > 0;

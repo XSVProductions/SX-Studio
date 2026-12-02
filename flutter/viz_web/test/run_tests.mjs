@@ -1018,6 +1018,33 @@ runTest('FixtureRig builds distinct procedural models for all categories with wo
   rig.dispose();
 });
 
+runTest('bridge validates haze density presets (off, light, medium, heavy) and numeric haze', () => {
+  const byPreset = bridge.validateInboundMessage({
+    type: 'view.options',
+    hazePreset: 'heavy',
+  });
+  assert.deepEqual(byPreset, {
+    type: 'view.options',
+    hazePreset: 'heavy',
+    haze: protocol.HAZE_PRESET_VALUES.heavy,
+  });
+
+  const byStr = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: 'light',
+  });
+  assert.deepEqual(byStr, {
+    type: 'view.options',
+    hazePreset: 'light',
+    haze: protocol.HAZE_PRESET_VALUES.light,
+  });
+
+  assert.equal(protocol.hazeValueToPreset(0), 'off');
+  assert.equal(protocol.hazeValueToPreset(0.22), 'light');
+  assert.equal(protocol.hazeValueToPreset(0.56), 'medium');
+  assert.equal(protocol.hazeValueToPreset(0.96), 'heavy');
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

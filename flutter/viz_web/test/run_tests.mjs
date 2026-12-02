@@ -28,6 +28,7 @@ const streamMod = await loadTsModule('src/stream.ts');
 const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
 const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
+const qualityMod = await loadTsModule('src/quality.ts');
 
 let passed = 0;
 let failed = 0;
@@ -856,6 +857,166 @@ if (goldenDir) {
 } else {
   console.log('INFO: viz_golden directory not present yet; golden test skipped');
 }
+
+runTest('pickAutoTier picks Balanced/Ultra on desktop GPUs even in shorter embedded panes, and Lite on phones/weak GPUs', () => {
+  const desktopUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+  const iphoneUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
+
+  const radeonProCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (AMD, AMD Radeon Pro 5500M Direct3D11 vs_5_0 ps_5_0)',
+    maxTextureUnits: 16,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const intelIrisCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)',
+    maxTextureUnits: 16,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const softwareCaps = {
+    webgl2: true,
+    renderer: 'Google SwiftShader',
+    maxTextureUnits: 16,
+    maxTextureSize: 8192,
+    maxAnisotropy: 1,
+    halfFloatRenderTarget: true,
+  };
+
+  // Embedded desktop 3D tab pane (860x540 -> height < 620 must NOT drop a laptop GPU to Lite!)
+  assert.equal(
+    qualityMod.pickAutoTier(radeonProCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 860,
+      viewportHeight: 540,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      coarsePointer: false,
+    }),
+    'ultra'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(intelIrisCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 860,
+      viewportHeight: 540,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      coarsePointer: false,
+    }),
+    'balanced'
+  );
+
+  // Phone viewport (390x844) or mobile UA -> Lite
+  assert.equal(
+    qualityMod.pickAutoTier(radeonProCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    'lite'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(intelIrisCaps, {
+      userAgent: iphoneUa,
+      viewportWidth: 844,
+      viewportHeight: 390,
+      coarsePointer: true,
+    }),
+    'lite'
+  );
+
+  // Software GPU or missing half-float render target -> Lite
+  assert.equal(
+    qualityMod.pickAutoTier(softwareCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 1400,
+      viewportHeight: 900,
+    }),
+    'lite'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(
+      { ...radeonProCaps, halfFloatRenderTarget: false },
+      { userAgent: desktopUa, viewportWidth: 1400, viewportHeight: 900 }
+    ),
+    'lite'
+  );
+});
+
+runTest('FixtureRig builds distinct procedural models for all categories with working pan/tilt pivots and glowing lenses', () => {
+  const rig = new rigMod.FixtureRig(null);
+  const categories = ['moving_head', 'wash', 'uplight', 'strobe', 'pixel_bar'];
+  rig.loadFixtures(
+    categories.map((category, i) => ({
+      fixtureId: `fx_${category}`,
+      member: 0,
+      name: `Test ${category}`,
+      category,
+      position: [i * 1.5, 3.2, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: category === 'moving_head' || category === 'wash' ? 540 : 0,
+      tiltRangeDeg: category === 'moving_head' || category === 'wash' ? 270 : 0,
+      minBeamDeg: 5,
+      maxBeamDeg: 36,
+      maxFlux: 14,
+      rangeM: 16,
+      castsShadow: true,
+      throwsLight: true,
+      pixelCount: category === 'pixel_bar' ? 8 : 1,
+    }))
+  );
+
+  assert.equal(rig.fixtures.length, 5);
+  const mh = rig.byKey.get('fx_moving_head:0');
+  const wash = rig.byKey.get('fx_wash:0');
+  const bar = rig.byKey.get('fx_pixel_bar:0');
+  assert.ok(mh && wash && bar);
+  assert.equal(bar.pixelMaterials.length, 8);
+  assert.equal(mh.selectionOutline.visible, false);
+
+  // Selection toggles CAD corner brackets
+  rig.setSelection([{ fixtureId: 'fx_moving_head', member: 0 }]);
+  assert.equal(mh.selectionOutline.visible, true);
+  assert.equal(wash.selectionOutline.visible, false);
+
+  // Verify pan=90 deg + tilt=90 deg swings beam from -Y toward +X
+  const states = new Map([
+    [
+      'fx_moving_head:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        panRad: Math.PI * 0.5,
+        tiltRad: Math.PI * 0.5,
+        dimmer: 1.0,
+        colorA: [0.1, 0.9, 1.0],
+      },
+    ],
+    [
+      'fx_wash:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        dimmer: 0.0,
+      },
+    ],
+  ]);
+  rig.update(0, states, true);
+  assert.ok(Math.abs(mh.worldDir.x - 1) < 1e-4);
+  assert.ok(Math.abs(mh.worldDir.y) < 1e-4);
+  assert.ok(Math.abs(mh.worldDir.z) < 1e-4);
+  // Lit lens glows brightly in HDR (>1), unlit lens holds subtle dark glass tint (<0.15)
+  assert.ok(mh.lensMaterial.color.b > 2.0);
+  assert.ok(wash.lensMaterial.color.b < 0.15 && wash.lensMaterial.color.b > 0.02);
+
+  rig.dispose();
+});
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

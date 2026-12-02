@@ -618,7 +618,7 @@ void main() {
   }
 
   float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 0.75 );
-  vec3 finalRgb = accum * ( hazeCurve * phase * 0.052 * uCollimation );
+  vec3 finalRgb = accum * ( hazeCurve * phase * 0.115 * uCollimation );
   if ( dot( finalRgb, vec3( 1.0 ) ) <= 0.0002 ) discard;
   fragColor = vec4( finalRgb, 1.0 );
 }
@@ -884,6 +884,19 @@ export class VolumetricBeams {
     return this.shaftGeo.instanceCount;
   }
 
+  /**
+   * Enables the lightweight instanced shafts during the planar floor reflection pass
+   * on Ultra so mirrored volumetric beams reflect cleanly across the dance floor
+   * without running a second raymarch pass.
+   */
+  public setReflectionPass(active: boolean): void {
+    if (this.tier === 'ultra') {
+      const hasBeams =
+        !this.lineMode && this.haze > 0.005 && this.shaftGeo.instanceCount > 0;
+      this.shaftMesh.visible = active && hasBeams;
+    }
+  }
+
   public update(slots: ActiveBeamSlot[], elapsedSec: number): void {
     const showUltra = this.tier === 'ultra' && !this.lineMode && this.haze > 0.005;
     const showBalanced =
@@ -950,8 +963,8 @@ export class VolumetricBeams {
         lineVerts += 2;
       }
 
-      // Instanced solid shafts + true multi-shaft prism splits for Lite & Balanced
-      if (showLite || showBalanced) {
+      // Instanced solid shafts + true multi-shaft prism splits (also feeds Ultra floor reflections)
+      if (showLite || showBalanced || showUltra) {
         const beamBaseOpacity = isStrobe
           ? 0.08
           : isPixel
@@ -1096,7 +1109,7 @@ export class VolumetricBeams {
 
     // Commit instanced shaft buffers (single draw call!)
     this.shaftGeo.instanceCount = shaftCount;
-    this.shaftMesh.visible = shaftCount > 0;
+    this.shaftMesh.visible = (showLite || showBalanced) && shaftCount > 0;
     if (shaftCount > 0) {
       this.attrOriginLen.needsUpdate = true;
       this.attrDirLens.needsUpdate = true;
@@ -1107,10 +1120,9 @@ export class VolumetricBeams {
 
       this.shaftMat.uniforms.uHaze.value = this.haze;
       this.shaftMat.uniforms.uTime.value = elapsedSec;
-      this.shaftMat.uniforms.uUseNoise.value = showBalanced ? 1 : 0;
-      // Calibrate HDR (Balanced, with bloom + AgX) vs LDR (Lite, direct AgX) so both
-      // render rich, saturated solid haze shafts without milky washout.
-      this.shaftMat.uniforms.uTierGain.value = showLite ? 1.08 : 0.42;
+      this.shaftMat.uniforms.uUseNoise.value = showBalanced || showUltra ? 1 : 0;
+      // Calibrate HDR (Balanced/Ultra, with bloom + single-gamma AgX) vs LDR (Lite, direct AgX)
+      this.shaftMat.uniforms.uTierGain.value = showLite ? 1.08 : 0.92;
     }
 
     // Commit instanced lens flare buffers (single draw call!)

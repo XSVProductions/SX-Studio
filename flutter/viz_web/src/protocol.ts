@@ -331,11 +331,16 @@ export interface RoomSpec {
   danceFloorLength: number;
   danceFloorOffsetX?: number;
   danceFloorOffsetZ?: number;
+  stageWidth?: number;
+  stageLength?: number;
+  stageHeight?: number;
+  stageOffsetZ?: number;
 }
 
 export interface TrussSpec {
   id: string;
   name: string;
+  kind?: 'truss' | 'pipe' | 'totem';
   position: Vec3;
   rotation?: Quaternion;
   length: number;
@@ -508,6 +513,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       trusses.push({
         id: st.id,
         name: st.name,
+        kind: st.kind,
         position: [...st.position] as Vec3,
         rotation: [...st.rotation] as Quaternion,
         length: Math.max(0.5, length),

@@ -241,7 +241,7 @@ export function createMockVenueSpec(): VenueSceneSpec {
     member: 0,
     name: 'Pixel Bar 8',
     category: 'pixel_bar',
-    position: [0, 1.24, 9.18],
+    position: [0, 1.54, 9.54],
     rotation: barQuat,
     mount: 'upright',
     panRangeDeg: 0,

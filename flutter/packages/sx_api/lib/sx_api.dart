@@ -34,3 +34,4 @@ export 'src/fixture_list.dart';
 export 'src/effects.dart';
 export 'src/cues.dart';
 export 'src/fixture_library.dart';
+export 'src/viz_window.dart';

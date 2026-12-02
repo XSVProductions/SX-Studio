@@ -9,7 +9,9 @@ import {
   MockShowAnimator,
 } from './mock';
 import {
+  adaptSceneEnvelope,
   fixtureKeyString,
+  resolveFixtureRecordToState,
   type CameraPresetName,
   type FixtureDynamicState,
   type FixtureKey,
@@ -240,25 +242,22 @@ class VizApp {
     });
 
     this.stream = new VizStreamClient({
-      onStatus: (state, source) => {
+      onStatus: (state, source, message) => {
         this.bridge.send({
           type: 'stream.status',
           state,
           source,
+          message,
           lastFrameAgeMs: this.stream.getLastFrameAgeMs(),
         });
       },
-      onScene: (sceneSpec, patchRevision) => {
+      onScene: (envelope) => {
         this.useMockAnimation = false;
-        this.loadScene(sceneSpec, patchRevision);
+        const adapted = adaptSceneEnvelope(envelope);
+        this.loadScene(adapted, true);
       },
-      onMismatch: (expectedPatchRevision, receivedPatchRevision, generation) => {
-        this.bridge.send({
-          type: 'stream.mismatch',
-          expectedPatchRevision,
-          receivedPatchRevision,
-          generation,
-        });
+      onTicketNeeded: () => {
+        this.bridge.send({ type: 'stream.ticketNeeded' });
       },
       onError: (message) => {
         this.bridge.sendError(message);
@@ -437,14 +436,9 @@ class VizApp {
     }
   }
 
-  private loadScene(spec: VenueSceneSpec, patchRevision?: number): void {
+  private loadScene(spec: VenueSceneSpec, resetInterpolation = false): void {
     this.currentSceneSpec = spec;
     this.liveStates.clear();
-    if (patchRevision !== undefined) {
-      this.stream.setExpectedPatchRevision(patchRevision);
-    } else if (spec.patchRevision !== undefined) {
-      this.stream.setExpectedPatchRevision(spec.patchRevision);
-    }
 
     this.fallback2d.setScene(spec);
     this.fallback2d.setSelection(this.selectedIds);
@@ -462,6 +456,9 @@ class VizApp {
       this.rig.setSetupMode(this.mode === 'setup');
       this.rig.setSelection(this.selectedIds);
       this.rig.setLabelMode(this.labelMode);
+      if (resetInterpolation) {
+        this.rig.update(0, this.liveStates, true);
+      }
     }
 
     if (this.beams && this.venue) {
@@ -634,7 +631,11 @@ class VizApp {
       }
       case 'scene.load': {
         this.useMockAnimation = false;
-        this.loadScene(msg.scene, msg.patchRevision);
+        if (msg.envelope) {
+          this.loadScene(adaptSceneEnvelope(msg.envelope), true);
+        } else if (msg.scene) {
+          this.loadScene(msg.scene, true);
+        }
         break;
       }
       case 'scene.patch': {
@@ -643,7 +644,7 @@ class VizApp {
             ...this.currentSceneSpec,
             room: { ...this.currentSceneSpec.room, ...msg.room },
           };
-          this.loadScene(this.currentSceneSpec);
+          this.loadScene(this.currentSceneSpec, false);
         }
         if (msg.fixtures && msg.fixtures.length > 0) {
           this.rig?.applyPosePatches(msg.fixtures);
@@ -656,13 +657,13 @@ class VizApp {
         this.setupTools?.setPreviewGhosts(msg.items);
         break;
       }
-      case 'stream.connect': {
+      case 'stream.open': {
         this.useMockAnimation = false;
-        this.stream.connect(msg.url, msg.ticket);
+        this.stream.open(msg.streamPath);
         break;
       }
-      case 'stream.disconnect': {
-        this.stream.disconnect();
+      case 'stream.close': {
+        this.stream.close();
         break;
       }
     }
@@ -831,13 +832,20 @@ class VizApp {
   }
 
   private pullDynamicStates(): Map<string, FixtureDynamicState> {
-    const streamFrame = this.stream.takeLatestFrame();
-    if (streamFrame) {
+    const snap = this.stream.takeLatestSnapshot();
+    if (snap) {
       const specs = this.currentSceneSpec.fixtures;
-      for (const rec of streamFrame.records) {
+      const modelsById = this.currentSceneSpec.modelsById;
+      for (const rec of snap.records) {
         const spec = specs[rec.slotIndex];
         if (!spec) continue;
-        this.liveStates.set(fixtureKeyString(spec), rec.state);
+        const model = spec.modelId ? modelsById?.get(spec.modelId) : undefined;
+        const resolved = resolveFixtureRecordToState(
+          rec,
+          model,
+          snap.header.clockMs
+        );
+        this.liveStates.set(fixtureKeyString(spec), resolved);
       }
       return this.liveStates;
     }

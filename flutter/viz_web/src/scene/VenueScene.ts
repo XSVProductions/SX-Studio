@@ -365,6 +365,14 @@ export class VenueScene {
   ): THREE.Group {
     const g = new THREE.Group();
     g.position.set(spec.position[0], spec.position[1], spec.position[2]);
+    if (spec.rotation) {
+      g.quaternion.set(
+        spec.rotation[0],
+        spec.rotation[1],
+        spec.rotation[2],
+        spec.rotation[3]
+      );
+    }
 
     const half = spec.size * 0.5;
     const chordR = 0.022;

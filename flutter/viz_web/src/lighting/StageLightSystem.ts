@@ -116,11 +116,21 @@ export class StageLightSystem {
     this.activeSlots.length = 0;
     this.shadowEntries.length = 0;
 
+    // Prioritize lit fixtures so venues with >64 fixtures still light all active emitters
+    const ordered =
+      fixtures.length > MAX_STAGE_LIGHTS
+        ? fixtures.slice().sort((a, b) => {
+            const da = a.currentState.strobeOn ? a.currentState.dimmer : 0;
+            const db = b.currentState.strobeOn ? b.currentState.dimmer : 0;
+            return db - da;
+          })
+        : fixtures;
+
     // Sort shadow casters into tiles 0..15, unshadowed fixtures after
     let nextShadowTile = 0;
     let slot = 0;
 
-    for (const fx of fixtures) {
+    for (const fx of ordered) {
       if (slot >= MAX_STAGE_LIGHTS) break;
       const st = fx.currentState;
       const effDim = st.strobeOn ? st.dimmer : 0;

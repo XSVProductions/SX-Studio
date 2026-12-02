@@ -8,6 +8,7 @@ import type {
   OutboundMessage,
   PreviewGhostItem,
   RequestedTier,
+  SceneEnvelope,
   SetupToolKind,
   VenueSceneSpec,
   VizMode,
@@ -64,7 +65,13 @@ const VALID_LABEL_MODES = new Set<LabelMode>([
 
 const VALID_MODES = new Set<VizMode>(['live', 'setup']);
 const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate']);
-const VALID_MOUNTS = new Set<MountKind>(['hung', 'upright', 'floor', 'side']);
+const VALID_MOUNTS = new Set<MountKind>([
+  'hung',
+  'upright',
+  'floor',
+  'side',
+  'world',
+]);
 
 function isFiniteTuple3(v: unknown): v is [number, number, number] {
   return (
@@ -96,7 +103,6 @@ function isFiniteTuple4(v: unknown): v is [number, number, number, number] {
 
 /**
  * Validates whether a window 'message' event comes from the trusted same-origin parent iframe.
- * Exposed as a pure helper so unit tests can verify cross-origin and non-parent rejection.
  */
 export function isTrustedIframeEvent(
   eventSource: unknown,
@@ -326,20 +332,44 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       return null;
     }
+    case 'scene': {
+      // Accepts a PROTOCOL.md SceneEnvelope pushed directly over the bridge
+      if (obj.version === 1 && obj.scene && typeof obj.scene === 'object') {
+        return {
+          type: 'scene.load',
+          envelope: obj as unknown as SceneEnvelope,
+        };
+      }
+      return null;
+    }
     case 'scene.load': {
-      if (!obj.scene || typeof obj.scene !== 'object') return null;
-      const scene = obj.scene as VenueSceneSpec;
-      if (!scene.room || !Array.isArray(scene.fixtures)) return null;
-      return {
-        type: 'scene.load',
-        scene,
-        revision:
-          typeof obj.revision === 'number' ? obj.revision : scene.revision,
-        patchRevision:
-          typeof obj.patchRevision === 'number'
-            ? obj.patchRevision
-            : scene.patchRevision,
-      };
+      if (obj.envelope && typeof obj.envelope === 'object') {
+        return {
+          type: 'scene.load',
+          envelope: obj.envelope as SceneEnvelope,
+        };
+      }
+      if (obj.scene && typeof obj.scene === 'object') {
+        const sc = obj.scene as Record<string, unknown>;
+        if (sc.type === 'scene' && sc.version === 1 && sc.scene) {
+          return {
+            type: 'scene.load',
+            envelope: sc as unknown as SceneEnvelope,
+          };
+        }
+        if (sc.room && Array.isArray(sc.fixtures)) {
+          return {
+            type: 'scene.load',
+            scene: obj.scene as VenueSceneSpec,
+            revision: typeof obj.revision === 'number' ? obj.revision : undefined,
+            patchRevision:
+              typeof obj.patchRevision === 'number'
+                ? obj.patchRevision
+                : undefined,
+          };
+        }
+      }
+      return null;
     }
     case 'scene.patch': {
       const patches: FixturePosePatch[] = [];
@@ -416,18 +446,19 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       return { type: 'preview.ghost', items };
     }
-    case 'stream.connect': {
-      if (typeof obj.url !== 'string' || typeof obj.ticket !== 'string') {
+    case 'stream.open': {
+      if (typeof obj.streamPath !== 'string' || obj.streamPath.length === 0) {
         return null;
       }
+      const version = typeof obj.version === 'number' ? obj.version : 1;
       return {
-        type: 'stream.connect',
-        url: obj.url,
-        ticket: obj.ticket,
+        type: 'stream.open',
+        version,
+        streamPath: obj.streamPath,
       };
     }
-    case 'stream.disconnect': {
-      return { type: 'stream.disconnect' };
+    case 'stream.close': {
+      return { type: 'stream.close' };
     }
     default:
       return null;

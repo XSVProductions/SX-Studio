@@ -19,6 +19,7 @@ extension type _Style._(JSObject _) implements JSObject {
   external set width(String value);
   external set height(String value);
   external set display(String value);
+  external set pointerEvents(String value);
 }
 
 extension type _Win._(JSObject _) implements JSObject {
@@ -47,6 +48,7 @@ class VizHostController {
 
   final _messages = StreamController<Map<String, Object?>>.broadcast();
   _Frame? _frame;
+  String _pointerEvents = 'auto';
 
   late final JSFunction _onMessage = ((JSObject e) {
     final ev = e as _MessageEvent;
@@ -79,6 +81,11 @@ class VizHostController {
   /// Stops or restarts the page's drawing.
   void setActive(bool active) => send({'type': 'active.set', 'active': active});
 
+  void _setPointerEnabled(bool enabled) {
+    _pointerEvents = enabled ? 'auto' : 'none';
+    _frame?.style.pointerEvents = _pointerEvents;
+  }
+
   void dispose() {
     _unlisten('message', _onMessage);
     _frame = null;
@@ -94,18 +101,24 @@ class VizHostView extends StatelessWidget {
   final VizHostController controller;
 
   @override
-  Widget build(BuildContext context) => HtmlElementView.fromTagName(
-    tagName: 'iframe',
-    onElementCreated: (Object el) {
-      final f = el as _Frame;
-      f.style
-        ..border = 'none'
-        ..width = '100%'
-        ..height = '100%'
-        ..display = 'block';
-      f.setAttribute('allow', 'fullscreen');
-      f.src = url.toString();
-      controller._frame = f;
-    },
-  );
+  Widget build(BuildContext context) {
+    // Flutter paints menus and dialogs over the iframe. Let those routes
+    // receive taps throughout the area covered by the native HTML element.
+    controller._setPointerEnabled(ModalRoute.isCurrentOf(context) ?? true);
+    return HtmlElementView.fromTagName(
+      tagName: 'iframe',
+      onElementCreated: (Object el) {
+        final f = el as _Frame;
+        f.style
+          ..border = 'none'
+          ..width = '100%'
+          ..height = '100%'
+          ..display = 'block'
+          ..pointerEvents = controller._pointerEvents;
+        f.setAttribute('allow', 'fullscreen');
+        f.src = url.toString();
+        controller._frame = f;
+      },
+    );
+  }
 }

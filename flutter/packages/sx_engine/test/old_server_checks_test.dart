@@ -122,6 +122,8 @@ void main() {
         // Only the laptop can open or bring back the 3D window.
         '/api/viz/window',
         '/api/viz/window/close',
+        '/api/viz/gdtf/import',
+        '/api/viz/mvr/import',
       });
     });
 

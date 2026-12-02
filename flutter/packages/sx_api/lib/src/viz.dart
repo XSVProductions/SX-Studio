@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'client.dart';
@@ -272,9 +273,116 @@ class VizCamera {
   };
 }
 
+/// The revisioned venue's independent model, placement and optional tint.
+class VizObject {
+  const VizObject(this.id, this.name, this.modelRef, this.pose, this.scale, {this.color, this.visible = true});
+
+  factory VizObject.fromJson(Json j) {
+    final ref = _name(j, 'modelRef');
+    if (!_builtin.hasMatch(ref) && !vizUploadRef.hasMatch(ref)) throw const FormatException('Invalid object model reference.');
+    final pose = VizPose.fromJson({
+      'rotation': const [0, 0, 0, 1],
+      ...j,
+    });
+    final scale = j.containsKey('scale') ? vizVector(j, 'scale') : (x: 1.0, y: 1.0, z: 1.0);
+    if ([scale.x, scale.y, scale.z].any((n) => n < .001 || n > 1000)) {
+      throw const FormatException('Object scale must be between 0.001 and 1000.');
+    }
+    final color = j['color'];
+    if (color != null && (color is! String || !vizObjectColor.hasMatch(color))) throw const FormatException('Object colour needs six hex digits.');
+    final visible = j['visible'];
+    if (visible != null && visible is! bool) throw const FormatException('Object visibility needs true or false.');
+    return VizObject(_name(j, 'id'), _name(j, 'name'), ref, pose, scale, color: (color as String?)?.toLowerCase(), visible: visible != false);
+  }
+
+  static final _builtin = RegExp(r'^[a-z][a-z0-9_]{0,79}$');
+  final String id, name, modelRef;
+  final VizPose pose;
+  final VizVec scale;
+  final String? color;
+  final bool visible;
+
+  Json toJson() => {
+    'id': id,
+    'name': name,
+    'modelRef': modelRef,
+    ...pose.toJson(),
+    'scale': vizVectorJson(scale),
+    'color': ?color,
+    if (!visible) 'visible': false,
+  };
+}
+
+/// A relative reference to an engine-owned upload.
+final vizUploadRef = RegExp(r'^upload/([a-f0-9]{32}\.(?:glb|gltf|obj))$');
+
+/// Six hexadecimal digits with a leading hash.
+final vizObjectColor = RegExp(r'^#[a-fA-F0-9]{6}$');
+
+/// Leaves room for base64 and JSON within the phone listener's upload limit.
+const vizModelMaxBytes = 2816 * 1024;
+
+/// A reusable imported model in the visualiser library.
+class VizModelFile {
+  const VizModelFile(this.modelRef, this.name);
+
+  factory VizModelFile.fromJson(Json j) {
+    final ref = _name(j, 'modelRef');
+    if (!vizUploadRef.hasMatch(ref)) throw const FormatException('Invalid uploaded model reference.');
+    return VizModelFile(ref, _name(j, 'name'));
+  }
+
+  final String modelRef, name;
+  Json toJson() => {'modelRef': modelRef, 'name': name};
+}
+
+/// An MVR fixture retained alongside a venue, including unpatched devices.
+class VizMvrFixture {
+  const VizMvrFixture(this.uuid, this.name, this.pose, {this.address, this.patchMember, this.fixtureNumber, this.gdtfSpec, this.gdtfMode});
+
+  factory VizMvrFixture.fromJson(Json j) => VizMvrFixture(
+    _name(j, 'uuid'),
+    _name(j, 'name'),
+    VizPose.fromJson(j),
+    address: j.containsKey('address') ? _whole(j, 'address', min: 1, max: 0xffffffff) : null,
+    patchMember: j.objOrNull('patchMember') == null ? null : vizMemberId(j.obj('patchMember')),
+    fixtureNumber: j.strOrNull('fixtureNumber'),
+    gdtfSpec: j.strOrNull('gdtfSpec'),
+    gdtfMode: j.strOrNull('gdtfMode'),
+  );
+
+  final String uuid, name;
+  final VizPose pose;
+  final int? address;
+  final VizMemberId? patchMember;
+  final String? fixtureNumber, gdtfSpec, gdtfMode;
+
+  Json toJson() => {
+    'uuid': uuid,
+    'name': name,
+    ...pose.toJson(),
+    'address': ?address,
+    if (patchMember case final member?) 'patchMember': vizMemberJson(member),
+    'fixtureNumber': ?fixtureNumber,
+    'gdtfSpec': ?gdtfSpec,
+    'gdtfMode': ?gdtfMode,
+  };
+}
+
 /// The independently saved venue, including its room, rig placements and views.
 class VizVenue {
-  const VizVenue(this.id, this.name, this.revision, this.room, this.structures, this.rigs, this.focusPoints, this.cameras);
+  const VizVenue(
+    this.id,
+    this.name,
+    this.revision,
+    this.room,
+    this.structures,
+    this.rigs,
+    this.focusPoints,
+    this.cameras, {
+    this.objects = const [],
+    this.mvrFixtures = const [],
+  });
 
   factory VizVenue.fromJson(Json j) {
     _whole(j, 'schemaVersion', min: 1, max: 1);
@@ -287,6 +395,8 @@ class VizVenue {
       _list(j, 'rigs', VizRig.fromJson),
       _list(j, 'focusPoints', VizFocusPoint.fromJson),
       _list(j, 'cameras', VizCamera.fromJson),
+      objects: j.containsKey('objects') ? _list(j, 'objects', VizObject.fromJson) : const [],
+      mvrFixtures: j.containsKey('mvrFixtures') ? _list(j, 'mvrFixtures', VizMvrFixture.fromJson) : const [],
     );
   }
 
@@ -297,9 +407,11 @@ class VizVenue {
   final List<VizRig> rigs;
   final List<VizFocusPoint> focusPoints;
   final List<VizCamera> cameras;
+  final List<VizObject> objects;
+  final List<VizMvrFixture> mvrFixtures;
 
   /// A copy with the revision assigned by the laptop.
-  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras);
+  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras, objects: objects, mvrFixtures: mvrFixtures);
 
   Json toJson() => {
     'schemaVersion': 1,
@@ -311,6 +423,8 @@ class VizVenue {
     'rigs': [for (final r in rigs) r.toJson()],
     'focusPoints': [for (final f in focusPoints) f.toJson()],
     'cameras': [for (final c in cameras) c.toJson()],
+    if (objects.isNotEmpty) 'objects': [for (final object in objects) object.toJson()],
+    if (mvrFixtures.isNotEmpty) 'mvrFixtures': [for (final fixture in mvrFixtures) fixture.toJson()],
   };
 }
 
@@ -362,6 +476,13 @@ extension VizClient on SxClient {
   Future<Json> deleteVizVenue(String id, int expectedRevision) => post('/api/viz/venue/delete', {'id': id, 'expectedRevision': expectedRevision}, (j) => j);
   Future<Json> vizTicket({String? venueId, String? rigId}) =>
       post('/api/viz/stream/ticket', {'version': 1, 'source': 'player', 'venueId': ?venueId, 'rigId': ?rigId}, (j) => j);
+
+  /// The models available to add in Setup.
+  Future<List<VizModelFile>> vizModels() => get('/api/viz/models', (j) => j.list('models', VizModelFile.fromJson));
+
+  /// Copies a portable, self-contained model into the laptop's model library.
+  Future<VizModelFile> importVizModel(String name, List<int> bytes) =>
+      post('/api/viz/models/import', {'name': name, 'data': base64Encode(bytes)}, (j) => VizModelFile.fromJson(j.obj('model')));
 }
 
 /// Authenticated calls for shared fixture selection and the aim programmer.

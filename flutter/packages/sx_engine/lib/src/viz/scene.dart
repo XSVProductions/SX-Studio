@@ -15,6 +15,7 @@ import '../show/text_files.dart';
 import '../tools/fixture_list.dart';
 import '../tools/rig.dart';
 import 'frame.dart';
+import 'gdtf.dart';
 import 'profile.dart';
 import 'venue_store.dart';
 
@@ -35,7 +36,7 @@ class VizPatch {
   VizPatch._(this.binding, this.revision, this.addresses, this.slots, this.diagnostics);
 
   /// Loads just the patch and the fixture definition channels used by it.
-  factory VizPatch.read(ShowEnv env, {OflLibrary? library}) {
+  factory VizPatch.read(ShowEnv env, {OflLibrary? library, VizGdtfStore? gdtf}) {
     final diagnostics = <String>[], slots = <VizSlot>[];
     final ini = env.file('fixtures.ini');
     if (!ini.existsSync()) return VizPatch.empty('No fixture patch was found.');
@@ -68,6 +69,7 @@ class VizPatch {
           row.model.isEmpty ? row.name : row.model,
           const LineSplitter().convert(text),
           physical: library == null ? null : _physical(library, row.model),
+          gdtf: gdtf?.read(key)?.fixture,
         );
       });
       final managedMover = key == model140.toLowerCase() || key == model251.toLowerCase();
@@ -273,6 +275,7 @@ class VizScene {
         'models': models.values.toList(),
         'focusPoints': [for (final point in venue?.focusPoints ?? const <VizFocusPoint>[]) point.toJson()],
         'cameras': [for (final camera in venue?.cameras ?? _sampleCameras) camera.toJson()],
+        if (venue case final v? when v.objects.isNotEmpty) 'objects': [for (final object in v.objects) object.toJson()],
         'patchBinding': patch.binding,
         'diagnostics': [
           ...patch.diagnostics,

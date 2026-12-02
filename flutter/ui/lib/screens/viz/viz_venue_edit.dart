@@ -223,9 +223,27 @@ VizVenue vizNewVenue({required String id, required String name, required String 
   vizDefaultCameras(room),
 );
 
-/// [v] with its name, room, structures, rigs or cameras replaced.
-VizVenue vizCopy(VizVenue v, {String? name, VizRoom? room, List<VizStructure>? structures, List<VizRig>? rigs, List<VizCamera>? cameras}) =>
-    VizVenue(v.id, name ?? v.name, v.revision, room ?? v.room, structures ?? v.structures, rigs ?? v.rigs, v.focusPoints, cameras ?? v.cameras);
+/// [v] with the supplied venue properties replaced.
+VizVenue vizCopy(
+  VizVenue v, {
+  String? name,
+  VizRoom? room,
+  List<VizStructure>? structures,
+  List<VizRig>? rigs,
+  List<VizCamera>? cameras,
+  List<VizObject>? objects,
+}) => VizVenue(
+  v.id,
+  name ?? v.name,
+  v.revision,
+  room ?? v.room,
+  structures ?? v.structures,
+  rigs ?? v.rigs,
+  v.focusPoints,
+  cameras ?? v.cameras,
+  objects: objects ?? v.objects,
+  mvrFixtures: v.mvrFixtures,
+);
 
 /// [v] with a new room. The default cameras follow the room; the dance floor
 /// shrinks to fit when the room gets smaller than it.
@@ -508,6 +526,7 @@ Json vizPreviewEnvelope(Json base, VizVenue v, VizRig? rig) {
           if (vizStructureWorld(v, st.id) case final w?) st.worldJson(w),
       ],
       'fixtures': fixtures,
+      'objects': [for (final object in v.objects) object.toJson()],
       'focusPoints': [for (final f in v.focusPoints) f.toJson()],
       'cameras': [for (final c in v.cameras) c.toJson()],
     },

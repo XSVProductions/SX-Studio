@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -17,6 +20,8 @@ import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
 part 'viz_aim_actions.dart';
+part 'viz_objects.dart';
+part 'viz_exchange_actions.dart';
 
 const _tab = 'viz';
 
@@ -107,6 +112,9 @@ class _VizScreenState extends State<VizScreen> {
 
   /// The truss open for editing in the setup panel.
   String? _openTruss;
+  String? _openObject;
+  var _importingObject = false;
+  var _exchangeBusy = false;
 
   // what the hang a row form holds
   String? _hangTruss;
@@ -309,6 +317,12 @@ class _VizScreenState extends State<VizScreen> {
         });
       case 'gizmo.commit':
         _gizmoCommit(m);
+      case 'object.pick':
+        if (_setup && _draft?.objects.any((object) => object.id == m['objectId']) == true) {
+          setState(() => _openObject = m.str('objectId'));
+        }
+      case 'object.transform':
+        _objectTransform(m);
       case 'contextLost':
         setState(() => _contextLost = true);
       case 'error':
@@ -810,6 +824,7 @@ class _VizScreenState extends State<VizScreen> {
         else if (!kIsWeb)
           MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _windowBusy ? null : _popOut),
         MiniButton('Viz input', onPressed: _editInput),
+        if (!kIsWeb) _exchangeMenu(),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
         if (_streamLine.isNotEmpty) Text(_streamLine, style: TextStyle(color: _streamNote.isEmpty ? Sx.dim : Sx.amber, fontSize: 12)),

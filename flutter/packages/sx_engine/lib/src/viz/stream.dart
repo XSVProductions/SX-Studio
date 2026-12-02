@@ -14,6 +14,7 @@ import '../library/ofl_library.dart';
 import '../player/sx_player.dart';
 import '../show/show_env.dart';
 import 'frame.dart';
+import 'gdtf.dart';
 import 'network_input.dart';
 import 'scene.dart';
 import 'venue_store.dart';
@@ -33,6 +34,7 @@ class VizStream {
     required SxPlayer? Function() player,
     required void Function() touch,
     this.library,
+    this.gdtf,
     this.network,
     VizInputSettings input = const VizInputSettings(),
   }) : _show = show,
@@ -48,6 +50,7 @@ class VizStream {
 
   final VizVenueStore venues;
   final FixtureLibrary? library;
+  final VizGdtfStore? gdtf;
   final VizNetworkInput? network;
   final ShowEnv Function() _show;
   final SxPlayer? Function() _player;
@@ -105,7 +108,7 @@ class VizStream {
       // The profile still provides a usable approximation offline.
     }
     try {
-      return VizPatch.read(_show(), library: local);
+      return VizPatch.read(_show(), library: local, gdtf: gdtf);
     } on ToolError catch (e) {
       return VizPatch.empty(e.message);
     } on Exception {
@@ -126,6 +129,7 @@ class VizStream {
         if (fixtures.existsSync()) ...fixtures.listSync(followLinks: false).whereType<File>(),
       ]..sort((a, b) => a.path.compareTo(b.path));
       final result = StringBuffer(env.root);
+      result.writeln(gdtf?.generation ?? 0);
       for (final file in files) {
         final info = file.statSync();
         result.write('${file.path}:${info.modified.microsecondsSinceEpoch}:${info.size}\n');

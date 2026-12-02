@@ -9,6 +9,7 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'viz_fields.dart';
 import 'viz_host.dart';
+import 'viz_input.dart';
 import 'viz_popout.dart';
 import 'viz_stream.dart';
 import 'viz_units.dart';
@@ -64,6 +65,7 @@ class _VizScreenState extends State<VizScreen> {
   var _error = '';
   var _streamNote = '';
   var _streamState = '';
+  var _streamMessage = '';
 
   var _tier = 'auto';
   var _haze = true;
@@ -256,12 +258,17 @@ class _VizScreenState extends State<VizScreen> {
         _ticketer.request();
       case 'stream.status':
         final state = '${m['state'] ?? ''}';
+        final message = '${m['message'] ?? ''}';
         final up = state == 'connected' || state == 'live' || state == 'idle';
         if (up) _ticketer.connected();
-        if (state == _streamState) return;
+        if (state == _streamState && message == _streamMessage && (!up || _streamNote.isEmpty)) return;
         // a (re)connected stream loads the saved scene over the unsaved preview: put it back
-        if (up && _dirty) _previewSoon(const Duration(milliseconds: 400));
-        setState(() => _streamState = state);
+        if (up && _dirty && state != _streamState) _previewSoon(const Duration(milliseconds: 400));
+        setState(() {
+          _streamState = state;
+          _streamMessage = message;
+          if (up) _streamNote = '';
+        });
       case 'gizmo.commit':
         _gizmoCommit(m);
       case 'contextLost':
@@ -596,6 +603,20 @@ class _VizScreenState extends State<VizScreen> {
     _host.send({'type': 'mode.set', 'mode': on ? 'setup' : 'live'});
   }
 
+  Future<void> _editInput() async {
+    try {
+      final client = _client;
+      final settings = await client.vizInput();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => VizInputDialog(settings: settings, save: client.saveVizInput),
+      );
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+  }
+
   void _about() => showDialog<void>(
     context: context,
     builder: (c) => AlertDialog(
@@ -735,6 +756,7 @@ class _VizScreenState extends State<VizScreen> {
         ),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
         if (_poppedOut) MiniButton('Bring back', onPressed: _bringBack) else MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _popOut),
+        MiniButton('Viz input', onPressed: _editInput),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
         if (_streamLine.isNotEmpty) Text(_streamLine, style: TextStyle(color: _streamNote.isEmpty ? Sx.dim : Sx.amber, fontSize: 12)),
@@ -745,8 +767,8 @@ class _VizScreenState extends State<VizScreen> {
   String get _streamLine {
     if (_streamNote.isNotEmpty) return _streamNote;
     return switch (_streamState) {
-      'live' => 'Live',
-      'idle' => 'Connected, the show is not playing',
+      'live' => _streamMessage.isEmpty ? 'Live' : _streamMessage,
+      'idle' => _streamMessage.isEmpty ? 'Connected, the show is not playing' : _streamMessage,
       'patchMismatch' => 'The show patch changed. Restart the player to see it.',
       'outputLost' => 'The light output stopped',
       'connecting' => 'Connecting',

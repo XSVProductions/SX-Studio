@@ -221,6 +221,7 @@ class Engine {
       await fn();
     }
     await dmx.stopAll();
+    dmx.artNetOrigins.close();
     await _phoneServer?.close(force: true);
     await _server?.close(force: true);
     if (_ownSettings case final own? when own.existsSync()) own.deleteSync(recursive: true);

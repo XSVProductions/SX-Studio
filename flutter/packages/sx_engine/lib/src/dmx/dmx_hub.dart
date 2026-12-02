@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'artnet_origins.dart';
 import 'dmx_output.dart';
 import 'live_dmx.dart';
 
@@ -10,6 +11,9 @@ class DmxHub {
 
   /// Which output to open. Fake in tests and development.
   DmxSpec spec;
+
+  /// Tracks local Art-Net output ports so the visualiser cannot read them back.
+  final artNetOrigins = ArtNetOrigins();
 
   LiveDmx? _live;
 
@@ -34,7 +38,7 @@ class DmxHub {
     for (var attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await Future<void>.delayed(const Duration(milliseconds: 1500));
       try {
-        return _live = await LiveDmx.start(spec);
+        return _live = await LiveDmx.start(spec, artNetOriginRelay: artNetOrigins.relay);
       } on DmxError catch (e) {
         last = e;
         if (!e.message.startsWith('The DMX interface (D512S) was not found')) break;

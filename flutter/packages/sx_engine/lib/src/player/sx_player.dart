@@ -21,11 +21,14 @@ import 'win32.dart' as win;
 
 /// How to start the player. A plain value, so it can go to the isolate.
 class PlayerConfig {
-  const PlayerConfig({required this.show, required this.dmx, this.midi = false, this.os2lPort = 0, this.announce = false, this.sxShow});
+  const PlayerConfig({required this.show, required this.dmx, this.midi = false, this.os2lPort = 0, this.announce = false, this.sxShow, this.artNetOriginRelay});
 
   /// The show folder.
   final String show;
   final DmxSpec dmx;
+
+  /// The visualiser's registry for distinguishing the player's Art-Net output.
+  final SendPort? artNetOriginRelay;
 
   /// Open the APC mini (ShowXpress's MIDI devices). Windows only: on a Mac
   /// the player is worked from the screen and from phones.
@@ -238,7 +241,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   }
   DmxOutput out;
   try {
-    out = await openDmx(cfg.dmx);
+    out = await openDmx(cfg.dmx, artNetOriginRelay: cfg.artNetOriginRelay);
   } on DmxError catch (e) {
     return owner.send(e.message);
   }
@@ -330,7 +333,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     await out.close();
     await Future<void>.delayed(const Duration(milliseconds: 300));
     try {
-      out = await openDmx(cfg.dmx);
+      out = await openDmx(cfg.dmx, artNetOriginRelay: cfg.artNetOriginRelay);
       lost = false;
       core.reconnects++;
     } on DmxError {

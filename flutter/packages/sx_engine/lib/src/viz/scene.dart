@@ -284,11 +284,14 @@ class VizScene {
   }
 
   /// Interprets each patch row once. Multiple bodies share the same row state.
-  List<FixtureState> decode(Uint8List bytes, double clockMs) {
+  List<FixtureState> decode(Uint8List bytes, double clockMs, {int universeMask = 0xffff}) {
     final rows = <String, FixtureState>{};
-    return [
-      for (final (i, slot) in patch.slots.indexed)
-        rows.putIfAbsent(slot.id.fixtureId, () => slot.profile.decode(bytes, patch.addresses[slot.id.fixtureId] ?? 0, slot.visible, _clocks[i], clockMs)),
-    ];
+    FixtureState decodeSlot(int index, VizSlot slot) {
+      final address = patch.addresses[slot.id.fixtureId] ?? 0;
+      final available = address > 0 && address <= bytes.length && universeMask & (1 << ((address - 1) ~/ 512)) != 0;
+      return slot.profile.decode(bytes, available ? address : 0, slot.visible, _clocks[index], clockMs);
+    }
+
+    return [for (final (i, slot) in patch.slots.indexed) rows.putIfAbsent(slot.id.fixtureId, () => decodeSlot(i, slot))];
   }
 }

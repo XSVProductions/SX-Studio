@@ -74,6 +74,8 @@ class _Engine {
         };
       }(),
       '/api/viz/stream/ticket' => {'ok': true, 'version': 1, 'streamPath': '/api/viz/stream?ticket=one', 'expiresInMs': 30000},
+      '/api/viz/input' => {'ok': true, 'settings': const VizInputSettings().toJson()},
+      '/api/viz/input/save' => {'ok': true, 'settings': posts.last.$2['settings']},
       '/api/viz/venue/save' => () {
         final v = Map.of((posts.last.$2['venue']! as Map).cast<String, Object?>());
         v['revision'] = (posts.last.$2['expectedRevision']! as int) + 1;
@@ -130,6 +132,25 @@ void main() {
     expect(find.text('10.66 ft'), findsOneWidget); // 3.25 m up
     expect(find.text('Hybrid, Moving head'), findsOneWidget);
     expect(find.text('Rough spot, not placed yet'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('saves the selected network input and ordered universes with merge off', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Viz input');
+    await tester.pumpAndSettle();
+    await tap(tester, 'SX Player');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Art-Net');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '3, 8');
+    await tap(tester, 'Save');
+    await tester.pumpAndSettle();
+    final saved = engine.posts.singleWhere((post) => post.$1 == '/api/viz/input/save').$2.obj('settings');
+    expect(saved['mode'], 'artnet');
+    expect(saved['artnetUniverses'], [3, 8]);
+    expect(saved['merge'], false);
     await end(tester, app);
   });
 

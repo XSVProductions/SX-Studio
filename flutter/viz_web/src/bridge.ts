@@ -1,6 +1,7 @@
 import {
   HAZE_PRESET_VALUES,
   type CameraPresetName,
+  type CrowdDensityPreset,
   type FixtureKey,
   type FixturePosePatch,
   type HazePreset,
@@ -12,6 +13,7 @@ import {
   type RequestedTier,
   type SceneEnvelope,
   type SetupToolKind,
+  type VenueObjectSpec,
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
@@ -56,6 +58,8 @@ declare global {
       stopRecording?: () => Promise<unknown>;
       getLastMediaExport?: () => unknown;
       setPresentationMode?: (enabled: boolean) => void;
+      setVenueObjects?: (objects: VenueObjectSpec[]) => void;
+      setCrowdDensity?: (density: CrowdDensityPreset | number) => void;
     };
   }
 }
@@ -82,6 +86,13 @@ const VALID_HAZE_PRESETS = new Set<HazePreset>([
   'light',
   'medium',
   'heavy',
+]);
+
+const VALID_CROWD_PRESETS = new Set<CrowdDensityPreset>([
+  'off',
+  'light',
+  'medium',
+  'packed',
 ]);
 
 const VALID_LABEL_MODES = new Set<LabelMode>([
@@ -330,6 +341,17 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.showPeople === 'boolean') {
         out.showPeople = obj.showPeople;
+      }
+      if (
+        typeof obj.crowdDensity === 'string' &&
+        VALID_CROWD_PRESETS.has(obj.crowdDensity as CrowdDensityPreset)
+      ) {
+        out.crowdDensity = obj.crowdDensity as CrowdDensityPreset;
+      } else if (
+        typeof obj.crowdDensity === 'number' &&
+        Number.isFinite(obj.crowdDensity)
+      ) {
+        out.crowdDensity = Math.max(0, Math.min(1, obj.crowdDensity));
       }
       return out;
     }

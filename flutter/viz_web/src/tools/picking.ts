@@ -7,10 +7,12 @@ export type FixturePickHandler = (
   additive: boolean
 ) => void;
 
+export type VenueObjectPickHandler = (objectId: string) => void;
+
 const CLICK_MOVE_THRESHOLD_PX = 5;
 
 /**
- * DPI-safe 3D fixture raycast picker.
+ * DPI-safe 3D fixture and venue object raycast picker.
  * Always maps pointer events through canvas.getBoundingClientRect() in CSS pixels,
  * so clicks land on the exact fixture at 100%, 125%, and 150% display scaling.
  */
@@ -19,6 +21,8 @@ export class FixturePicker {
   private readonly camera: THREE.Camera;
   private readonly getPickables: () => THREE.Object3D[];
   private readonly onPick: FixturePickHandler;
+  private readonly getVenueObjects?: () => THREE.Object3D[];
+  private readonly onPickObject?: VenueObjectPickHandler;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
 
@@ -34,12 +38,16 @@ export class FixturePicker {
     canvas: HTMLCanvasElement,
     camera: THREE.Camera,
     getPickables: () => THREE.Object3D[],
-    onPick: FixturePickHandler
+    onPick: FixturePickHandler,
+    getVenueObjects?: () => THREE.Object3D[],
+    onPickObject?: VenueObjectPickHandler
   ) {
     this.canvas = canvas;
     this.camera = camera;
     this.getPickables = getPickables;
     this.onPick = onPick;
+    this.getVenueObjects = getVenueObjects;
+    this.onPickObject = onPickObject;
 
     this.onPointerDownBound = (ev: PointerEvent) => {
       if (!this.enabled || ev.button !== 0) return;
@@ -93,6 +101,18 @@ export class FixturePicker {
         return key;
       }
     }
+
+    if (this.getVenueObjects && this.onPickObject) {
+      const objHits = this.raycaster.intersectObjects(this.getVenueObjects(), true);
+      for (const hit of objHits) {
+        if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+        const objectId = this.findVenueObjectId(hit.object);
+        if (objectId) {
+          this.onPickObject(objectId);
+          return null;
+        }
+      }
+    }
     return null;
   }
 
@@ -107,6 +127,18 @@ export class FixturePicker {
       const k = cur.userData?.fixtureKey as FixtureKey | undefined;
       if (k && typeof k.fixtureId === 'string') {
         return k;
+      }
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  private findVenueObjectId(obj: THREE.Object3D | null): string | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const id = cur.userData?.venueObjectId;
+      if (typeof id === 'string' && id.length > 0) {
+        return id;
       }
       cur = cur.parent;
     }

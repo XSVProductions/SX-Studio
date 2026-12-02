@@ -234,6 +234,26 @@ class _SlotCard extends StatelessWidget {
       slider('size', moves ? 'Size' : (colour ? 'Amount' : 'Depth'), slot.size, (x) => slot.copyWith(size: x)),
       slider('spread', 'Spread', slot.spread, (x) => slot.copyWith(spread: x)),
     ];
+    // the right wall swings the other way, and the spread can run around the room
+    final looks = [
+      if (moves)
+        field(
+          'Right side',
+          Seg<bool>(
+            value: slot.mirror,
+            options: const {false: 'Same way', true: 'Mirror'},
+            onChanged: (v) => onSet(slot.copyWith(mirror: v)),
+          ),
+        ),
+      field(
+        'Spread order',
+        SxMenu<String>(
+          items: fxSpreadOrders,
+          value: slot.spreadOrder,
+          onPick: (o) => onSet(slot.copyWith(spreadOrder: o)),
+        ),
+      ),
+    ];
 
     return SxCard(
       padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
@@ -260,6 +280,17 @@ class _SlotCard extends StatelessWidget {
                 for (final (k, w) in menus.indexed) ...[if (k > 0) const SizedBox(width: 12), Expanded(child: w)],
                 const SizedBox(width: 16),
                 for (final (k, w) in sliders.indexed) ...[if (k > 0) const SizedBox(width: 12), Expanded(child: w)],
+              ],
+            ),
+          if (narrow)
+            ...looks
+          else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (k, w) in looks.indexed) ...[if (k > 0) const SizedBox(width: 12), Expanded(child: w)],
+                // keeps the two fields as wide as the menus above
+                for (var k = looks.length; k < 5; k++) ...[const SizedBox(width: 12), const Expanded(child: SizedBox())],
               ],
             ),
           if (!fits)

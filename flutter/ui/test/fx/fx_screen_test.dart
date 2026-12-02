@@ -91,4 +91,37 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
+
+  testWidgets('a movement can mirror the right side and spread around the room', (tester) async {
+    final sent = <Json>[];
+    var slots = [const FxSlot(kind: 'pan', group: 'movers'), ...List.filled(7, const FxSlot())];
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.url.path == '/api/effects/set') {
+          final b = jsonDecode(req.body) as Json;
+          sent.add(b);
+          slots = [for (var i = 0; i < 8; i++) i == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
+        }
+        return http.Response(jsonEncode(_info(playing: true, slots: slots)), 200);
+      }),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(390, 6000));
+    // only the movement offers a mirror
+    expect(find.text('Mirror'), findsOneWidget);
+    await tester.tap(find.text('Mirror'));
+    await tester.pumpAndSettle();
+    expect(sent.last['slot'], 0);
+    expect(sent.last['mirror'], true);
+    await tester.tap(find.text('Rig order').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Around the room').last);
+    await tester.pumpAndSettle();
+    expect(sent.last['spreadOrder'], 'around');
+    expect(sent.last['mirror'], true);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
 }

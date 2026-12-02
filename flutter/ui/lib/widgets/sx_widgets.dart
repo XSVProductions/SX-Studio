@@ -42,7 +42,7 @@ class SxCard extends StatelessWidget {
 /// beyond) are built, laid out and painted, so a show with 300 buttons costs
 /// what a screenful of them costs.
 ///
-/// It works only as a direct child of [ScreenBody]. The children are laid
+/// Use it directly in [ScreenBody] or in a [SliverCrossAxisGroup]. The children are laid
 /// out as in a `Column`: at their own width on the left, or filling the card
 /// when [stretch] is set. A child that scrolls away loses the State of its
 /// widgets, so keep what the user edits in the screen's State.
@@ -102,8 +102,8 @@ class SxHeader extends StatelessWidget {
 /// with room at the bottom for the [SaveBar]. The last save's [ResultCard]
 /// comes after the screen's own cards, as the old `#result` did.
 ///
-/// A child that is an [SxListCard] builds only its rows on screen. Every
-/// other child is built whole.
+/// An [SxListCard] or [SliverCrossAxisGroup] can lay out just the visible rows.
+/// Other children are built whole.
 class ScreenBody extends StatelessWidget {
   const ScreenBody({super.key, required this.children, this.bar});
 
@@ -130,7 +130,7 @@ class ScreenBody extends StatelessWidget {
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(side, i == 0 ? (gutter < 22 ? 12 : 20) : gap, side, i == children.length - 1 ? 28 : 0),
                   // its own layer, so a change in one card redraws that card only
-                  sliver: c is SxListCard ? c : SliverToBoxAdapter(child: RepaintBoundary(child: c)),
+                  sliver: c is SxListCard || c is SliverCrossAxisGroup ? c : SliverToBoxAdapter(child: RepaintBoundary(child: c)),
                 ),
             ],
           ),

@@ -29,6 +29,7 @@ const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
 const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
 const qualityMod = await loadTsModule('src/quality.ts');
+const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
@@ -1352,6 +1353,98 @@ runTest('I1b integration: V1 sACN/Art-Net/player source names and Codex aim.dart
     globalThis.window = prevWindow;
     globalThis.WebSocket = prevWS;
   }
+});
+
+runTest('host=window ticket parsing, mock isolation, URL scrubbing, and host=dock lower auto tier', () => {
+  // 1. Pop-out window with one-time ticket runs live stream, never MockShowAnimator
+  const winTicket = configMod.parseVizQueryConfig(
+    '?host=window&tier=ultra&ticket=0123456789abcdef01234567'
+  );
+  assert.equal(winTicket.host, 'window');
+  assert.equal(winTicket.mock, false);
+  assert.equal(winTicket.requestedTier, 'ultra');
+  assert.equal(
+    winTicket.initialStreamPath,
+    '/api/viz/stream?ticket=0123456789abcdef01234567'
+  );
+  assert.equal(winTicket.standaloneHud, false);
+  assert.equal(winTicket.showMediaBar, true);
+
+  // 2. Pop-out window with encoded streamPath works and rejects cross-origin paths
+  const winStreamPath = configMod.parseVizQueryConfig(
+    '?host=window&streamPath=%2Fapi%2Fviz%2Fstream%3Fticket%3Ddeadbeefcafe'
+  );
+  assert.equal(winStreamPath.mock, false);
+  assert.equal(winStreamPath.initialStreamPath, '/api/viz/stream?ticket=deadbeefcafe');
+
+  const evilPath = configMod.parseVizQueryConfig(
+    '?host=window&streamPath=https://evil.example/api/viz/stream?ticket=abc1234567'
+  );
+  assert.equal(evilPath.initialStreamPath, null);
+  assert.equal(evilPath.mock, false);
+
+  const protoRel = configMod.parseVizQueryConfig('?host=window&streamPath=//evil.example/ws');
+  assert.equal(protoRel.initialStreamPath, null);
+
+  // 3. Explicit mock=1 and standalone keep mock; host=window without mock never runs demo
+  assert.equal(configMod.parseVizQueryConfig('?host=window').mock, false);
+  assert.equal(configMod.parseVizQueryConfig('?host=window&mock=1').mock, true);
+  assert.equal(configMod.parseVizQueryConfig('').mock, true);
+  assert.equal(configMod.parseVizQueryConfig('?ticket=0123456789abcdef').mock, false);
+
+  // 4. Ticket scrubbing preserves non-secret params
+  const scrubbed = configMod.stripTicketFromUrl(
+    'http://127.0.0.1:47351/viz/index.html?host=window&tier=ultra&ticket=0123456789abcdef'
+  );
+  assert.equal(scrubbed.includes('ticket'), false);
+  assert.equal(scrubbed.includes('host=window'), true);
+  assert.equal(scrubbed.includes('tier=ultra'), true);
+
+  // 5. host=dock compact config (no side panels, no media bar, no mock)
+  const dockCfg = configMod.parseVizQueryConfig('?host=dock');
+  assert.equal(dockCfg.host, 'dock');
+  assert.equal(dockCfg.mock, false);
+  assert.equal(dockCfg.standaloneHud, false);
+  assert.equal(dockCfg.showHazeBar, true);
+  assert.equal(dockCfg.showMediaBar, false);
+
+  // 6. host=dock lowers Auto tier (never Ultra; Balanced on medium/wide dock, Lite on small dock)
+  const strongCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (AMD, AMD Radeon Pro 5500M, D3D11)',
+    maxTextureUnits: 32,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      host: 'window',
+    }),
+    'ultra'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 640,
+      viewportHeight: 700,
+      host: 'dock',
+    }),
+    'balanced'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 520,
+      viewportHeight: 380,
+      host: 'dock',
+    }),
+    'lite'
+  );
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

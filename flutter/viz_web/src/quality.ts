@@ -1,4 +1,4 @@
-import type { QualityTier } from './protocol';
+import type { HostMode, QualityTier } from './protocol';
 
 export interface GpuCapabilities {
   webgl2: boolean;
@@ -16,6 +16,7 @@ export interface AutoTierEnvironment {
   screenWidth?: number;
   screenHeight?: number;
   coarsePointer?: boolean;
+  host?: HostMode;
 }
 
 const MOBILE_UA_RE = /iPhone|iPad|iPod|Android|Mobile/i;
@@ -63,6 +64,20 @@ export function pickAutoTier(
     !caps.halfFloatRenderTarget
   ) {
     return 'lite';
+  }
+
+  // Docked 3D panel beside the Live board uses a lighter default tier so it never
+  // competes with the Flutter Live board: Lite on small docked panels (<260k px2)
+  // and capped at Balanced even on strong desktop GPUs (explicit tier=ultra still allowed).
+  if (env.host === 'dock') {
+    const dockArea =
+      env.viewportWidth > 0 && env.viewportHeight > 0
+        ? env.viewportWidth * env.viewportHeight
+        : 0;
+    if (dockArea > 0 && dockArea < 260000) {
+      return 'lite';
+    }
+    return 'balanced';
   }
 
   const isStrongDesktopGpu = STRONG_DESKTOP_GPU_RE.test(caps.renderer || '');

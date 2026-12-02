@@ -24,7 +24,7 @@ export function hazeValueToPreset(value: number): HazePreset {
   if (value <= 0.76) return 'medium';
   return 'heavy';
 }
-export type HostMode = 'webview' | 'iframe' | 'window' | 'standalone';
+export type HostMode = 'webview' | 'iframe' | 'window' | 'dock' | 'standalone';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
 export type VizMode = 'live' | 'setup';

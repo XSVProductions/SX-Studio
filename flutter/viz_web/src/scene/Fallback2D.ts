@@ -224,7 +224,8 @@ export class Fallback2D {
 
     // Fixtures + projected 2D cones
     this.hits = [];
-    for (const fixture of this.spec.fixtures) {
+    for (let fi = 0; fi < this.spec.fixtures.length; fi++) {
+      const fixture = this.spec.fixtures[fi];
       const key = fixtureKeyString(fixture);
       const state = states.get(key);
       const [fx, fy] = toScreen(fixture.position[0], fixture.position[2]);
@@ -271,11 +272,16 @@ export class Fallback2D {
       ctx.stroke();
 
       if (this.labelsVisible || isSelected) {
+        const below = fi % 2 === 1 && fixture.category !== 'uplight';
         ctx.fillStyle = isSelected ? '#93c5fd' : '#c7d2e3';
         ctx.font = '600 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(fixture.name, fx, fy - radius - 3);
+        ctx.textBaseline = below ? 'top' : 'bottom';
+        ctx.fillText(
+          fixture.name,
+          fx,
+          below ? fy + radius + 4 : fy - radius - 4
+        );
       }
     }
 

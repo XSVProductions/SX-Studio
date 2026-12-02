@@ -252,7 +252,8 @@ void main() {
 
   float tanOuter = sqrt( max( 1.0 - cosOuter * cosOuter, 0.0001 ) ) / max( cosOuter, 0.05 );
   float tanInner = sqrt( max( 1.0 - cosInner * cosInner, 0.0001 ) ) / max( cosInner, 0.05 );
-  float focusLod = t4.w;
+  // Haze softens gobo rays slightly in mid-air compared to hard surface projections
+  float focusLod = max( t4.w, 1.6 );
   float prismFacets = t6.y;
   float prismSpread = t6.z;
   float prismRot = t6.w;
@@ -688,6 +689,7 @@ export class VolumetricBeams {
     const prevClearAlpha = renderer.getClearAlpha();
 
     renderer.setRenderTarget(target);
+    renderer.setViewport(0, 0, target.width, target.height);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, false, false);
     renderer.render(this.ultraScene, camera);

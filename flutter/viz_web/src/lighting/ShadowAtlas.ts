@@ -173,6 +173,11 @@ export class ShadowAtlas {
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
     const prevOverride = shadowScene.overrideMaterial;
+    const prevViewport = new THREE.Vector4();
+    renderer.getViewport(prevViewport);
+    const prevScissor = new THREE.Vector4();
+    renderer.getScissor(prevScissor);
+    const prevScissorTest = renderer.getScissorTest();
     const prevVis: boolean[] = [];
     for (const obj of hideDuringShadow) {
       prevVis.push(obj.visible);
@@ -238,7 +243,9 @@ export class ShadowAtlas {
       this.tilesRedrawnThisFrame++;
     }
 
-    renderer.setScissorTest(false);
+    renderer.setScissorTest(prevScissorTest);
+    renderer.setScissor(prevScissor);
+    renderer.setViewport(prevViewport);
     shadowScene.overrideMaterial = prevOverride;
     renderer.autoClear = prevAutoClear;
     renderer.setRenderTarget(prevTarget);

@@ -306,6 +306,7 @@ class VizApp {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
+    this.renderer.info.autoReset = false;
     this.renderer.setClearColor(0x090b10, 1);
 
     this.canvas3d.addEventListener(
@@ -642,6 +643,8 @@ class VizApp {
       this.cameraRig.update(dt);
     }
 
+    this.renderer.info.reset();
+
     if (this.lightSystem && this.rig && this.venue && this.beams) {
       const hideDuringShadow: THREE.Object3D[] = [
         this.beams.group,
@@ -657,8 +660,6 @@ class VizApp {
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
     }
-
-    this.renderer.info.reset();
 
     if (this.post && this.cameraRig && this.beams) {
       this.post.render(

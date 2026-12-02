@@ -70,6 +70,7 @@ const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform sampler2D uVolumetric;
+uniform vec2 uVolTexelSize;
 uniform float uUseVolumetric;
 uniform float uBloomStrength;
 uniform float uExposure;
@@ -117,7 +118,14 @@ vec3 linearToSrgb( vec3 c ) {
 void main() {
   vec3 hdr = texture2D( uScene, vUv ).rgb;
   if ( uUseVolumetric > 0.5 ) {
-    hdr += texture2D( uVolumetric, vUv ).rgb;
+    // 5-tap smooth tent upsample hides half-res raymarch dithering cleanly
+    vec2 o = uVolTexelSize * 0.85;
+    vec3 vol = texture2D( uVolumetric, vUv ).rgb * 0.36;
+    vol += texture2D( uVolumetric, vUv + vec2( -o.x, -o.y ) ).rgb * 0.16;
+    vol += texture2D( uVolumetric, vUv + vec2(  o.x, -o.y ) ).rgb * 0.16;
+    vol += texture2D( uVolumetric, vUv + vec2( -o.x,  o.y ) ).rgb * 0.16;
+    vol += texture2D( uVolumetric, vUv + vec2(  o.x,  o.y ) ).rgb * 0.16;
+    hdr += vol;
   }
   vec3 bloom = texture2D( uBloom, vUv ).rgb;
   hdr += bloom * uBloomStrength;
@@ -212,6 +220,7 @@ export class PostPipeline {
         uScene: { value: this.dummyTex },
         uBloom: { value: this.dummyTex },
         uVolumetric: { value: this.dummyTex },
+        uVolTexelSize: { value: new THREE.Vector2(1 / 640, 1 / 400) },
         uUseVolumetric: { value: 0 },
         uBloomStrength: { value: 0.34 },
         uExposure: { value: this.exposure },
@@ -260,8 +269,14 @@ export class PostPipeline {
     // Lite tier or devices without half-float FBO support: direct LDR backbuffer render
     if (this.tier === 'lite' || !this.hdrTarget || this.bloomDownTargets.length === 0) {
       renderer.toneMapping = THREE.AgXToneMapping;
-      renderer.toneMappingExposure = this.exposure;
+      renderer.toneMappingExposure = this.exposure * 1.25;
       renderer.setRenderTarget(null);
+      renderer.setViewport(
+        0,
+        0,
+        renderer.domElement.width / renderer.getPixelRatio(),
+        renderer.domElement.height / renderer.getPixelRatio()
+      );
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
       return;
@@ -270,6 +285,7 @@ export class PostPipeline {
     // Balanced / Ultra: linear HDR into RGBA16F target (tone mapping applied in composite)
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.setRenderTarget(this.hdrTarget);
+    renderer.setViewport(0, 0, this.hdrTarget.width, this.hdrTarget.height);
     renderer.clear(true, true, false);
     renderer.render(scene, camera);
 
@@ -320,6 +336,12 @@ export class PostPipeline {
     this.compositeMat.uniforms.uVolumetric.value = useVol
       ? this.volTarget!.texture
       : this.dummyTex;
+    if (useVol && this.volTarget) {
+      (this.compositeMat.uniforms.uVolTexelSize.value as THREE.Vector2).set(
+        1 / this.volTarget.width,
+        1 / this.volTarget.height
+      );
+    }
     this.compositeMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
     this.compositeMat.uniforms.uBloomStrength.value =
       this.tier === 'ultra' ? 0.36 : 0.3;
@@ -345,6 +367,17 @@ export class PostPipeline {
   ): void {
     this.quadMesh.material = material;
     renderer.setRenderTarget(target);
+    if (target) {
+      renderer.setViewport(0, 0, target.width, target.height);
+    } else {
+      const dpr = renderer.getPixelRatio();
+      renderer.setViewport(
+        0,
+        0,
+        renderer.domElement.width / dpr,
+        renderer.domElement.height / dpr
+      );
+    }
     renderer.render(this.quadScene, this.quadCamera);
   }
 
@@ -367,15 +400,22 @@ export class PostPipeline {
       this.hdrDepthTex.magFilter = THREE.NearestFilter;
     }
 
-    this.hdrTarget = new THREE.WebGLRenderTarget(this.width, this.height, {
+    const hdrOptions: THREE.RenderTargetOptions = {
       type: texType,
       format: THREE.RGBAFormat,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
       stencilBuffer: false,
-      depthTexture: this.hdrDepthTex ?? undefined,
-    });
+    };
+    if (this.hdrDepthTex) {
+      hdrOptions.depthTexture = this.hdrDepthTex;
+    }
+    this.hdrTarget = new THREE.WebGLRenderTarget(
+      this.width,
+      this.height,
+      hdrOptions
+    );
 
     // Half-res volumetric raymarch buffer for Ultra
     if (this.tier === 'ultra') {

@@ -12,6 +12,9 @@ import 'viz_popout.dart';
 
 const _tab = 'viz';
 
+/// The camera presets the page knows, in toolbar order.
+const _cameras = {'home': 'Home', 'top': 'Top', 'front': 'Front', 'side': 'Side', 'fit': 'Fit'};
+
 /// A fixture in the view: its patch id and, for a fixture patched with a
 /// quantity above one, which of them (0 for a single fixture).
 typedef VizPick = ({String fixtureId, int member});
@@ -258,8 +261,14 @@ class _VizScreenState extends State<VizScreen> {
             onPick: _setTier,
           ),
         ),
-        for (final (id, label) in const [('home', 'Home'), ('top', 'Top'), ('front', 'Front'), ('side', 'Side'), ('fit', 'Fit')])
-          MiniButton(label, onPressed: _poppedOut ? null : () => _camera(id)),
+        // a phone has no room for five buttons: one menu there
+        if (wide)
+          for (final MapEntry(key: id, value: label) in _cameras.entries) MiniButton(label, onPressed: _poppedOut ? null : () => _camera(id))
+        else
+          SizedBox(
+            width: 110,
+            child: SxMenu<String>(items: _cameras, value: null, hint: 'Camera', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
+          ),
         MiniButton(
           'Haze',
           on: _haze,

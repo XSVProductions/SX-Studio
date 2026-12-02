@@ -160,6 +160,39 @@ class VizScene {
   final int generation;
   final List<VizShutterClock> _clocks;
 
+  /// A static sample-room look for viewers when the SX Player is stopped.
+  /// These synthesized states never become player or DMX input.
+  late final List<FixtureState>? sampleLighting = _sampleLighting();
+
+  List<FixtureState>? _sampleLighting() {
+    if (venue != null) return null;
+    var movers = 0, uplights = 0;
+    final states = <FixtureState>[];
+    for (final slot in patch.slots) {
+      final profile = slot.profile;
+      const flags = VizFlags.valid | VizFlags.approximate;
+      if (slot.visible && profile.category == 'moving_head' && movers < 10) {
+        final pair = movers++ ~/ 2;
+        states.add(
+          FixtureState(
+            flags: flags,
+            panDeg: (pair - 2) * (movers.isOdd ? 7.0 : -7.0),
+            tiltDeg: math.min(profile.tiltRange * .5, 63),
+            dimmer: .65,
+            beamDeg: 8.0.clamp(math.min(profile.minBeam, profile.maxBeam), profile.maxBeam),
+            mix: profile.mixer == 'cmy' ? const [0, 0, 0, 0, 0, 0] : const [.45, .62, 1, 0, 0, 0],
+          ),
+        );
+      } else if (slot.visible && profile.category == 'uplight' && profile.channels.isNotEmpty && uplights < 4) {
+        uplights++;
+        states.add(FixtureState(flags: flags, dimmer: .35, beamDeg: profile.maxBeam, mix: const [.36, .12, 1, 0, 0, 0]));
+      } else {
+        states.add(FixtureState(flags: flags | (slot.visible ? 0 : VizFlags.hidden)));
+      }
+    }
+    return movers == 0 && uplights == 0 ? null : states;
+  }
+
   Map<VizMemberId, VizPose> _approximate(VizRoom room) {
     final floor = <VizSlot>[], overhead = <VizSlot>[];
     for (final slot in patch.slots) {

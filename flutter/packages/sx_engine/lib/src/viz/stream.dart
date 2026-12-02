@@ -54,6 +54,7 @@ class VizStream {
   VizPatch? _patch;
   String? _patchStamp;
   VizScene? _decoder;
+  _Snapshot? _samplePreview;
   double? _clockOffset;
   int _nextPatchCheck = 0, _generation = 0, _sequence = 0, _storeGeneration = -1;
   bool _sampling = false;
@@ -173,6 +174,7 @@ class VizStream {
       viewer
         ..scene = scene
         ..sceneAcked = false
+        ..previewSent = false
         ..status = null
         ..inFlight = null
         ..latest = null
@@ -240,6 +242,7 @@ class VizStream {
     _boundPlayer = player;
     _storeGeneration = venues.generation;
     _scenes.clear();
+    _samplePreview = null;
     _generation = (_generation + 1) & 0xffffffff;
     _sequence = 0;
     _decoder = VizScene(_patch!, null, null, _generation);
@@ -259,11 +262,29 @@ class VizStream {
     }
     final player = _boundPlayer;
     if (player == null || !player.running) {
-      _status((state: 'idle', message: 'SX Player is not sending DMX.'));
+      _idle(now);
     } else if (!_patch!.matches(player.patch)) {
       _status((state: 'patchMismatch', message: 'Restart SX Player to use the current patch.'));
     } else if (!_sampling && _viewers.any((v) => v.sceneAcked && v.scene?.generation == _generation)) {
       unawaited(_sample(player, _generation));
+    }
+  }
+
+  void _idle(int now) {
+    for (final viewer in _viewers) {
+      final scene = viewer.scene;
+      final preview = scene?.sampleLighting;
+      _setStatus(viewer, (
+        state: 'idle',
+        message: preview == null ? 'SX Player is not sending DMX.' : 'Sample lighting preview. SX Player is not sending DMX.',
+      ));
+      if (preview == null || viewer.previewSent || !viewer.sceneAcked || scene!.generation != _generation) continue;
+      final snapshot = _samplePreview ??= (
+        sequence: ++_sequence,
+        bytes: encodeVizFrame(sequence: _sequence, clockMs: now.toDouble(), generation: _generation, patchRevision: scene.patch.revision, states: preview),
+      );
+      viewer.previewSent = true;
+      viewer.frame(snapshot, now);
     }
   }
 
@@ -295,11 +316,15 @@ class VizStream {
 
   void _status(_Status status) {
     for (final viewer in _viewers) {
-      if (viewer.status == status) continue;
-      if (status.state != 'live') viewer.latest = null;
-      viewer.status = status;
-      viewer.send({'type': 'status', 'state': status.state, 'message': status.message});
+      _setStatus(viewer, status);
     }
+  }
+
+  void _setStatus(_Viewer viewer, _Status status) {
+    if (viewer.status == status) return;
+    if (status.state != 'live') viewer.latest = null;
+    viewer.status = status;
+    viewer.send({'type': 'status', 'state': status.state, 'message': status.message});
   }
 
   void _remove(_Viewer viewer, {int? closeCode, String? reason}) {
@@ -342,6 +367,7 @@ class _Viewer {
   VizScene? scene;
   _Status? status;
   bool sceneAcked = false;
+  bool previewSent = false;
   int? inFlight;
   _Snapshot? latest;
 

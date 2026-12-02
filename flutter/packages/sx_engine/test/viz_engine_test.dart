@@ -323,6 +323,48 @@ Channel = prism_rotate
     expect(await player.sampleFrame(), isNull);
   });
 
+  test('the idle sample sends one virtual look and passes black through when the player starts', () async {
+    final e = Engine(EngineConfig(port: 0, phonePort: 0, token: 'viz-test', showPath: show, dmx: const FakeDmxSpec()));
+    await e.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${e.port}'), token: 'viz-test');
+    final lab = e.find<LabPlayer>()!;
+    addTearDown(() async {
+      client.close();
+      await e.stop();
+    });
+    writePlayFromShowFile(e.settingsFolder, false);
+    final ticket = await client.vizTicket();
+    final uri = client.base.resolve(ticket.str('streamPath')).replace(scheme: 'ws');
+    final ws = await WebSocket.connect(uri.toString(), headers: {'Origin': client.base.origin});
+    final messages = StreamIterator<Object?>(ws);
+    addTearDown(() async {
+      await messages.cancel();
+      await ws.close();
+    });
+    final scene = await _nextJson(messages, 'scene');
+    final status = await _nextJson(messages, 'status');
+    expect(status.str('state'), 'idle');
+    expect(status.str('message'), contains('Sample lighting preview'));
+    expect(lab.player, isNull);
+    _sceneAck(ws, scene);
+    final frame = ByteData.sublistView(await _nextFrame(messages));
+    expect(frame.getUint32(22, Endian.little), scene.integer('generation'));
+    expect(frame.getFloat32(32 + 12, Endian.little), closeTo(.65, .00001));
+    ws.add(jsonEncode({'type': 'frame.ack', 'generation': scene.integer('generation'), 'sequence': frame.getUint32(8, Endian.little)}));
+    final next = messages.moveNext();
+    expect(await Future.any([next, Future.delayed(const Duration(milliseconds: 150), () => null)]), isNull);
+
+    expect((await lab.start(show))['ok'], true);
+    expect(await next.timeout(const Duration(seconds: 4)), true);
+    final liveScene = jsonDecode(messages.current! as String) as Json;
+    expect(liveScene.str('type'), 'scene');
+    expect(liveScene.integer('generation'), isNot(scene.integer('generation')));
+    _sceneAck(ws, liveScene);
+    expect((await _nextJson(messages, 'status')).str('state'), 'live');
+    final liveFrame = ByteData.sublistView(await _nextFrame(messages));
+    expect(liveFrame.getFloat32(32 + 12, Endian.little), 0);
+  });
+
   test('unpairing and disabling phone access revoke upgraded phone connections', () async {
     final e = Engine(EngineConfig(port: 0, phonePort: 0, token: 'viz-test', showPath: show, dmx: const FakeDmxSpec()));
     await e.start();

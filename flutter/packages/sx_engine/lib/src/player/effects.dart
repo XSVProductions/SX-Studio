@@ -40,12 +40,18 @@ class FxHead {
 
 /// The show's heads and the groups the Effects tab offers, by key.
 class FxRig {
-  const FxRig({this.heads = const [], this.groups = const {}, this.masters = const {}});
+  const FxRig({this.heads = const [], this.groups = const {}, this.masters = const {}, this.rightSide = const {}, this.aroundGroups = const {}});
 
   final List<FxHead> heads;
 
   /// Group key to the heads in it, as places in [heads], in rig order.
   final Map<String, List<int>> groups;
+
+  /// IDs whose pan excursion is reflected when a slot has Mirror enabled.
+  final Set<String> rightSide;
+
+  /// Precomputed clockwise order for each group, with unplaced fixtures last.
+  final Map<String, List<int>> aroundGroups;
 
   /// The show's dimmer master faders (ShowXpress type 0): fader (0-based)
   /// to the channels it dims, 0-based, as live.ini lists them.
@@ -72,7 +78,7 @@ const fxSwing = 34.0;
 void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots) {
   for (final s in slots) {
     if (!s.on || s.size <= 0) continue;
-    final ix = rig.groups[s.group];
+    final ix = (s.spreadOrder == 'around' ? rig.aroundGroups[s.group] : null) ?? rig.groups[s.group];
     if (ix == null) continue;
     final heads = [
       for (final i in ix)
@@ -83,7 +89,8 @@ void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots) {
       // where this head is in its cycle, 0 to 1. Spread puts the heads
       // evenly behind one another; the first head leads
       final ph = _frac(beat / s.rate - s.spread * k / n);
-      _one(f, heads[k], s, ph);
+      final head = heads[k];
+      _one(f, head, s, ph, s.mirror && rig.rightSide.contains(head.id) ? -1 : 1);
     }
   }
 }
@@ -96,7 +103,7 @@ bool _fits(String kind, FxHead h) => switch (kind) {
 
 double _frac(double v) => v - v.floorToDouble();
 
-void _one(Uint8List f, FxHead h, FxSlot s, double ph) {
+void _one(Uint8List f, FxHead h, FxSlot s, double ph, int panSign) {
   final a = 2 * math.pi * ph;
   switch (s.kind) {
     case 'pulse':
@@ -106,13 +113,13 @@ void _one(Uint8List f, FxHead h, FxSlot s, double ph) {
       final w = (1 - ph) * (1 - ph);
       _dim(f, h, 1 - s.size * (1 - w));
     case 'circle':
-      _move(f, h, s.size * math.sin(a), s.size * math.cos(a));
+      _move(f, h, panSign * s.size * math.sin(a), s.size * math.cos(a));
     case 'pan':
-      _move(f, h, s.size * math.sin(a), 0);
+      _move(f, h, panSign * s.size * math.sin(a), 0);
     case 'tilt':
       _move(f, h, 0, s.size * math.sin(a));
     case 'eight':
-      _move(f, h, s.size * math.sin(a), 0.5 * s.size * math.sin(2 * a));
+      _move(f, h, panSign * s.size * math.sin(a), 0.5 * s.size * math.sin(2 * a));
     case 'rainbow':
       _rainbow(f, h, ph, s.size);
   }

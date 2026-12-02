@@ -417,6 +417,16 @@ export class FixtureRig {
       cur.zoomRad = target.zoomRad;
       cur.focus = target.focus;
       cur.frost = target.frost;
+      cur.iris =
+        target.iris !== undefined
+          ? THREE.MathUtils.clamp(target.iris, 0.12, 1.0)
+          : 1.0;
+      cur.beamEdge =
+        target.beamEdge !== undefined
+          ? THREE.MathUtils.clamp(target.beamEdge, 0, 1)
+          : fx.spec.category === 'wash' || fx.spec.category === 'uplight'
+            ? 0.72
+            : 0.14;
       cur.strobeHz = target.strobeHz;
       cur.pixels = target.pixels;
 

@@ -10,6 +10,21 @@
 export type QualityTier = 'lite' | 'balanced' | 'ultra';
 export type RequestedTier = QualityTier | 'auto';
 export type HazePreset = 'off' | 'light' | 'medium' | 'heavy';
+export type CrowdDensityPreset = 'off' | 'light' | 'medium' | 'packed';
+
+export const CROWD_DENSITY_VALUES: Record<CrowdDensityPreset, number> = {
+  off: 0.0,
+  light: 0.25,
+  medium: 0.55,
+  packed: 1.0,
+};
+
+export function crowdValueToPreset(value: number): CrowdDensityPreset {
+  if (value <= 0.05) return 'off';
+  if (value <= 0.38) return 'light';
+  if (value <= 0.75) return 'medium';
+  return 'packed';
+}
 
 export const HAZE_PRESET_VALUES: Record<HazePreset, number> = {
   off: 0.0,
@@ -125,6 +140,18 @@ export interface ProtocolCameraSpec {
   orthoScaleM: number;
 }
 
+export interface ProtocolVenueObject {
+  id: string;
+  name: string;
+  modelRef?: string;
+  model?: string;
+  position: Vec3;
+  rotation?: Quaternion;
+  scale?: Vec3;
+  color?: string | Vec3 | null;
+  visible?: boolean;
+}
+
 export interface ProtocolSceneBody {
   venueId: string | null;
   rigId: string | null;
@@ -137,6 +164,8 @@ export interface ProtocolSceneBody {
     danceFloorLength: number;
   };
   structures: ProtocolStructure[];
+  objects?: ProtocolVenueObject[];
+  crowdDensity?: CrowdDensityPreset | number;
   fixtures: ProtocolFixturePlacement[];
   models: ProtocolFixtureModel[];
   focusPoints: Array<{ id: string; name: string; position: Vec3 }>;
@@ -173,6 +202,7 @@ export interface ViewOptionsPayload {
   labelMode?: LabelMode;
   lineMode?: boolean;
   showPeople?: boolean;
+  crowdDensity?: CrowdDensityPreset | number;
 }
 
 export interface ViewOptionsMessage extends ViewOptionsPayload {
@@ -418,6 +448,19 @@ export interface ViewPresentationChangedMessage {
   enabled: boolean;
 }
 
+export interface ObjectPickMessage {
+  type: 'object.pick';
+  objectId: string;
+}
+
+export interface ObjectTransformMessage {
+  type: 'object.transform';
+  objectId: string;
+  position: Vec3;
+  rotation: Quaternion;
+  scale: Vec3;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -433,7 +476,9 @@ export type OutboundMessage =
   | MediaExportMessage
   | MediaStatusMessage
   | CameraPathStateMessage
-  | ViewPresentationChangedMessage;
+  | ViewPresentationChangedMessage
+  | ObjectPickMessage
+  | ObjectTransformMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)
@@ -544,6 +589,17 @@ export interface FixtureDynamicState {
   pixels?: Vec3[];
 }
 
+export interface VenueObjectSpec {
+  id: string;
+  name: string;
+  modelRef: string;
+  position: Vec3;
+  rotation: Quaternion;
+  scale: Vec3;
+  color?: string | Vec3 | null;
+  visible: boolean;
+}
+
 export interface VenueSceneSpec {
   venueId?: string | null;
   rigId?: string | null;
@@ -554,6 +610,8 @@ export interface VenueSceneSpec {
   room: RoomSpec;
   trusses: TrussSpec[];
   props?: StructurePropSpec[];
+  objects?: VenueObjectSpec[];
+  crowdDensity?: CrowdDensityPreset | number;
   focusPoints?: FocusPointSpec[];
   cameras?: ProtocolCameraSpec[];
   fixtures: FixtureSpec[];
@@ -708,6 +766,37 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     };
   });
 
+  const objects: VenueObjectSpec[] = Array.isArray(s.objects)
+    ? s.objects
+        .filter((o) => o && typeof o.id === 'string' && Array.isArray(o.position))
+        .map((o) => {
+          const ref = (o.modelRef ?? o.model ?? '').trim();
+          const rot: Quaternion =
+            Array.isArray(o.rotation) && o.rotation.length === 4
+              ? ([o.rotation[0], o.rotation[1], o.rotation[2], o.rotation[3]] as Quaternion)
+              : [0, 0, 0, 1];
+          const sc: Vec3 =
+            Array.isArray(o.scale) && o.scale.length === 3
+              ? ([
+                  Math.max(0.01, o.scale[0]),
+                  Math.max(0.01, o.scale[1]),
+                  Math.max(0.01, o.scale[2]),
+                ] as Vec3)
+              : [1, 1, 1];
+          return {
+            id: o.id,
+            name: typeof o.name === 'string' ? o.name : o.id,
+            modelRef: ref,
+            position: [o.position[0], o.position[1], o.position[2]] as Vec3,
+            rotation: rot,
+            scale: sc,
+            color: o.color ?? null,
+            visible: o.visible !== false,
+          };
+        })
+        .filter((o) => o.modelRef.length > 0)
+    : [];
+
   return {
     venueId: s.venueId,
     rigId: s.rigId,
@@ -718,19 +807,21 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     room: { ...s.room },
     trusses,
     props,
-    focusPoints: s.focusPoints.map((fp) => ({
+    objects,
+    crowdDensity: s.crowdDensity,
+    focusPoints: (s.focusPoints ?? []).map((fp) => ({
       id: fp.id,
       name: fp.name,
       position: [...fp.position] as Vec3,
     })),
-    cameras: s.cameras.map((c) => ({
+    cameras: (s.cameras ?? []).map((c) => ({
       ...c,
       position: [...c.position] as Vec3,
       target: [...c.target] as Vec3,
     })),
     fixtures,
     modelsById,
-    diagnostics: [...s.diagnostics],
+    diagnostics: [...(s.diagnostics ?? [])],
   };
 }
 

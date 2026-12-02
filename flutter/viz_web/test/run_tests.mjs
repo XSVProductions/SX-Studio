@@ -33,6 +33,7 @@ const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1445,6 +1446,141 @@ runTest('host=window ticket parsing, mock isolation, URL scrubbing, and host=doc
     }),
     'lite'
   );
+});
+
+runTest('G5 venue objects: ref resolution, scene.objects adaptation, crowd Lite cap, and mirror ball beam hits', () => {
+  // 1. Built-in bare IDs, builtin: prefix, upload/ and file: external refs
+  const dj = venueObjectsMod.resolveVenueObjectRef('dj_booth');
+  assert.deepEqual(dj, {
+    kind: 'builtin',
+    builtinId: 'dj_booth',
+    glbUrl: './assets/models/dj_booth.glb',
+  });
+  const ball = venueObjectsMod.resolveVenueObjectRef('mirror_ball');
+  assert.deepEqual(ball, {
+    kind: 'builtin',
+    builtinId: 'mirror_ball',
+    glbUrl: null,
+  });
+  const prefixed = venueObjectsMod.resolveVenueObjectRef('builtin:table_long');
+  assert.deepEqual(prefixed, {
+    kind: 'builtin',
+    builtinId: 'table_long',
+    glbUrl: null,
+  });
+  const upGlb = venueObjectsMod.resolveVenueObjectRef('upload/venue-arch-01.glb');
+  assert.deepEqual(upGlb, {
+    kind: 'external',
+    format: 'gltf',
+    url: '/viz/models/venue-arch-01.glb',
+  });
+  const upObj = venueObjectsMod.resolveVenueObjectRef('upload/custom_stage.obj');
+  assert.deepEqual(upObj, {
+    kind: 'external',
+    format: 'obj',
+    url: '/viz/models/custom_stage.obj',
+  });
+  const fileObj = venueObjectsMod.resolveVenueObjectRef('file:prop_02.obj');
+  assert.deepEqual(fileObj, {
+    kind: 'external',
+    format: 'obj',
+    url: '/api/viz/models/prop_02.obj',
+  });
+
+  // Strict security rejections
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('upload/../secret.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('https://evil.example/x.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('//evil.example/x.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('upload/bad.exe'), null);
+
+  // 2. Scene envelope adapts scene.objects with canonical modelRef and defaults
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 2,
+    patchRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      models: [],
+      structures: [],
+      crowdDensity: 'medium',
+      objects: [
+        {
+          id: 'obj-ball',
+          name: 'Center Mirror Ball',
+          modelRef: 'mirror_ball',
+          position: [0, 3.6, 0],
+        },
+        {
+          id: 'obj-custom',
+          name: 'Custom Arch',
+          model: 'upload/arch_01.glb',
+          position: [0, 0, 5],
+          scale: [1.2, 1.2, 1.2],
+          color: '#d4af37',
+          visible: true,
+        },
+      ],
+      fixtures: [],
+    },
+  });
+  assert.equal(adapted.crowdDensity, 'medium');
+  assert.equal(adapted.objects?.length, 2);
+  assert.equal(adapted.objects?.[0].modelRef, 'mirror_ball');
+  assert.deepEqual(adapted.objects?.[0].rotation, [0, 0, 0, 1]);
+  assert.deepEqual(adapted.objects?.[0].scale, [1, 1, 1]);
+  assert.equal(adapted.objects?.[0].visible, true);
+  assert.equal(adapted.objects?.[1].modelRef, 'upload/arch_01.glb');
+  assert.equal(adapted.objects?.[1].color, '#d4af37');
+
+  // 3. Crowd density obeys Phone Lite <= 12 guardrail
+  assert.equal(venueObjectsMod.computeCrowdCount('off', 'ultra'), 0);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'lite') <= 12);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'lite') >= 8);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'ultra') >= 30);
+
+  // 4. Mirror ball beam hit detection
+  const ballPos = { x: 0, y: 3.5, z: 0 };
+  const hittingSlot = {
+    intensity: 14,
+    rangeM: 16,
+    lensRadiusM: 0.08,
+    outerAngleRad: 0.22,
+    colorA: [0.2, 0.7, 1.0],
+    fixture: {
+      worldPos: { x: 0, y: 3.5, z: 4.0 },
+      worldDir: { x: 0, y: 0, z: -1 },
+    },
+  };
+  const missingSlot = {
+    intensity: 14,
+    rangeM: 16,
+    lensRadiusM: 0.08,
+    outerAngleRad: 0.12,
+    colorA: [1.0, 0.2, 0.2],
+    fixture: {
+      worldPos: { x: 0, y: 3.5, z: 4.0 },
+      worldDir: { x: 0, y: 0, z: 1 },
+    },
+  };
+  const hitRes = venueObjectsMod.computeMirrorBallBeamHits(ballPos, 0.28, [hittingSlot]);
+  assert.ok(hitRes.totalEnergy > 0.2);
+  assert.equal(hitRes.colors.length, 1);
+  const missRes = venueObjectsMod.computeMirrorBallBeamHits(ballPos, 0.28, [missingSlot]);
+  assert.equal(missRes.totalEnergy, 0);
+  assert.equal(missRes.colors.length, 0);
+
+  // 5. Bridge validates view.options.crowdDensity
+  const crowdPresetMsg = bridge.validateInboundMessage({
+    type: 'view.options',
+    crowdDensity: 'packed',
+  });
+  assert.deepEqual(crowdPresetMsg, { type: 'view.options', crowdDensity: 'packed' });
+  const crowdNumMsg = bridge.validateInboundMessage({
+    type: 'view.options',
+    crowdDensity: 1.5,
+  });
+  assert.deepEqual(crowdNumMsg, { type: 'view.options', crowdDensity: 1 });
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

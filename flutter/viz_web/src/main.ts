@@ -13,11 +13,13 @@ import {
 import {
   adaptSceneEnvelope,
   createDefaultFixtureState,
+  crowdValueToPreset,
   fixtureKeyString,
   HAZE_PRESET_VALUES,
   hazeValueToPreset,
   resolveFixtureRecordToState,
   type CameraPresetName,
+  type CrowdDensityPreset,
   type FixtureDynamicState,
   type FixtureKey,
   type HazePreset,
@@ -28,12 +30,14 @@ import {
   type QualityTier,
   type RequestedTier,
   type SetupToolKind,
+  type VenueObjectSpec,
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
 import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
+import { VenueObjectsManager } from './scene/VenueObjects';
 import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import {
@@ -52,7 +56,7 @@ import { RecorderTools } from './tools/RecorderTools';
 import { SetupTools } from './tools/SetupTools';
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
-  lite: 20,
+  lite: 30,
   balanced: 30,
   ultra: 30,
 };
@@ -144,6 +148,7 @@ class VizApp {
   private scene: THREE.Scene | null = null;
   private envMap: THREE.Texture | null = null;
   private venue: VenueScene | null = null;
+  private venueObjects: VenueObjectsManager | null = null;
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
@@ -183,6 +188,7 @@ class VizApp {
   private fpsCapOverride: number | null = null;
   private haze = HAZE_PRESET_VALUES.medium;
   private hazePreset: HazePreset = 'medium';
+  private crowdDensityPreset: CrowdDensityPreset = 'off';
   private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
@@ -389,6 +395,13 @@ class VizApp {
         presentationMode: this.presentationMode,
         flythroughPlaying: this.flythrough.isPlaying(),
         flythroughKeys: this.flythrough.getKeyCount(),
+        objectCount: this.venueObjects?.getObjectCount() ?? 0,
+        loadedExternalCount: this.venueObjects?.getLoadedExternalCount() ?? 0,
+        pendingObjectLoads: this.venueObjects?.getPendingLoads() ?? 0,
+        crowdDensity: this.crowdDensityPreset,
+        crowdCount: this.venueObjects?.getCrowdInstanceCount() ?? 0,
+        mirrorBallCount: this.venueObjects?.getMirrorBallCount() ?? 0,
+        mirrorBallSparkles: this.venueObjects?.getActiveSparkleCount() ?? 0,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -440,6 +453,19 @@ class VizApp {
       getLastMediaExport: () => this.recorder.getLastExport(),
       setPresentationMode: (enabled: boolean) =>
         this.setPresentationMode(enabled),
+      setVenueObjects: (objects: VenueObjectSpec[]) => {
+        this.currentSceneSpec = { ...this.currentSceneSpec, objects };
+        if (this.venueObjects && this.venue) {
+          this.venueObjects.loadObjects(
+            objects,
+            this.tier,
+            this.venue.getRoomBounds()
+          );
+        }
+      },
+      setCrowdDensity: (density: CrowdDensityPreset | number) => {
+        this.setCrowdDensity(density);
+      },
     };
 
     this.buildHazeBar();
@@ -553,6 +579,28 @@ class VizApp {
     this.lightSystem = new StageLightSystem(this.caps.maxAnisotropy);
     this.lightSystem.patchMaterials(this.venue.stageMaterials);
 
+    this.venueObjects = new VenueObjectsManager({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onContentChanged: () => {
+        if (this.venue) {
+          this.venue.sceneVersion++;
+        }
+        this.lightSystem?.shadowAtlas.invalidateAll();
+      },
+    });
+    this.scene.add(this.venueObjects.group);
+    this.scene.add(this.venueObjects.effectsGroup);
+    if (venueSpec.objects && venueSpec.objects.length > 0) {
+      this.venueObjects.loadObjects(
+        venueSpec.objects,
+        this.tier,
+        this.venue.getRoomBounds()
+      );
+    }
+    if (venueSpec.crowdDensity !== undefined) {
+      this.setCrowdDensity(venueSpec.crowdDensity);
+    }
+
     this.beams = new VolumetricBeams(this.lightSystem);
     this.beams.setRoomBounds(this.venue.getRoomBounds());
     this.beams.setHaze(this.haze);
@@ -585,6 +633,10 @@ class VizApp {
       () => this.rig?.getPickableObjects() ?? [],
       (fixtureId, member, additive) => {
         this.handleFixturePicked(fixtureId, member, additive);
+      },
+      () => this.venueObjects?.getPickableObjects() ?? [],
+      (objectId) => {
+        this.handleVenueObjectPicked(objectId);
       }
     );
 
@@ -610,7 +662,10 @@ class VizApp {
       this.cameraRig.camera,
       this.aimReadoutEl,
       {
-        getAimableObjects: () => this.venue?.getAimableObjects() ?? [],
+        getAimableObjects: () => [
+          ...(this.venue?.getAimableObjects() ?? []),
+          ...(this.venueObjects?.getAimableObjects() ?? []),
+        ],
         getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
         getSelectedFixtures: () => this.getSelectedFixtureInstances(),
         onAim: (hit, commit) => this.handleAimHit(hit, commit),
@@ -654,6 +709,14 @@ class VizApp {
 
     if (this.beams && this.venue) {
       this.beams.setRoomBounds(this.venue.getRoomBounds());
+    }
+
+    if (this.venueObjects && this.venue) {
+      const bounds = this.venue.getRoomBounds();
+      this.venueObjects.loadObjects(spec.objects ?? [], this.tier, bounds);
+      if (spec.crowdDensity !== undefined) {
+        this.setCrowdDensity(spec.crowdDensity);
+      }
     }
 
     if (this.floorReflector) {
@@ -710,6 +773,9 @@ class VizApp {
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
+    if (this.venue) {
+      this.venueObjects?.setTier(nextTier, this.venue.getRoomBounds());
+    }
     this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
@@ -866,6 +932,9 @@ class VizApp {
         if (msg.showPeople !== undefined) {
           this.venue?.setShowPeople(msg.showPeople);
         }
+        if (msg.crowdDensity !== undefined) {
+          this.setCrowdDensity(msg.crowdDensity);
+        }
         this.updateHudActiveButtons();
         break;
       }
@@ -1014,6 +1083,24 @@ class VizApp {
       return;
     }
     this.cameraRig.applyNamedCamera(name, true);
+  }
+
+  private handleVenueObjectPicked(objectId: string): void {
+    this.bridge.send({ type: 'object.pick', objectId });
+    this.lastPickedLabel = `obj:${objectId}`;
+  }
+
+  private setCrowdDensity(density: CrowdDensityPreset | number): void {
+    this.crowdDensityPreset =
+      typeof density === 'number' ? crowdValueToPreset(density) : density;
+    if (this.venueObjects && this.venue) {
+      this.venueObjects.setCrowdDensity(
+        density,
+        this.tier,
+        this.venue.getRoomBounds()
+      );
+    }
+    this.updateHazeBarButtons();
   }
 
   private handleFixturePicked(
@@ -1395,6 +1482,9 @@ class VizApp {
       if (this.aimTool) {
         hideDuringShadow.push(this.aimTool.group);
       }
+      if (this.venueObjects) {
+        hideDuringShadow.push(this.venueObjects.effectsGroup);
+      }
       this.lightSystem.update(
         this.renderer,
         this.scene,
@@ -1404,6 +1494,11 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+      this.venueObjects?.update(
+        dt,
+        this.lightSystem.activeSlots,
+        this.venue.getRoomBounds()
+      );
     }
 
     if (
@@ -1747,6 +1842,18 @@ class VizApp {
         this.setAimMode(!this.aimMode);
       };
       bar.appendChild(aimBtn);
+
+      const crowdBtn = document.createElement('button');
+      crowdBtn.type = 'button';
+      crowdBtn.className = 'haze-bar-btn';
+      crowdBtn.dataset.action = 'crowd';
+      crowdBtn.textContent = 'Crowd: Off';
+      crowdBtn.onclick = () => {
+        const order: CrowdDensityPreset[] = ['off', 'light', 'medium', 'packed'];
+        const nextIdx = (order.indexOf(this.crowdDensityPreset) + 1) % order.length;
+        this.setCrowdDensity(order[nextIdx]);
+      };
+      bar.appendChild(crowdBtn);
       if (this.windowTicket) {
         const release = document.createElement('button');
         release.type = 'button';
@@ -1769,6 +1876,15 @@ class VizApp {
         btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
       } else if (btn.dataset.action === 'aim') {
         btn.classList.toggle('active', this.aimMode);
+      } else if (btn.dataset.action === 'crowd') {
+        const labelMap: Record<CrowdDensityPreset, string> = {
+          off: 'Crowd: Off',
+          light: 'Crowd: Light',
+          medium: 'Crowd: Med',
+          packed: 'Crowd: Full',
+        };
+        btn.textContent = labelMap[this.crowdDensityPreset];
+        btn.classList.toggle('active', this.crowdDensityPreset !== 'off');
       }
     }
   }

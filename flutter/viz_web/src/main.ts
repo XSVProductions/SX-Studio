@@ -627,6 +627,9 @@ class VizApp {
       onHazeDriven: (hazeDensity) => {
         this.setHazeDensity(hazeDensity, undefined, false, true);
       },
+      onHazerStateChanged: () => {
+        this.updateHazeBarButtons();
+      },
     });
     this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
     this.atmosphere.setManualHazeBaseline(this.haze);
@@ -1884,6 +1887,20 @@ class VizApp {
     bar.appendChild(label);
 
     const isDock = this.hostMode === 'dock';
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'haze-bar-btn';
+    autoBtn.dataset.hazeAuto = '1';
+    autoBtn.textContent = 'Auto';
+    autoBtn.title = 'Follow live haze machine fixture';
+    autoBtn.style.display = 'none';
+    autoBtn.onclick = () => {
+      if (!this.atmosphere) return;
+      this.atmosphere.applyPatch({ hazerAuto: true });
+      this.updateHazeBarButtons();
+    };
+    bar.appendChild(autoBtn);
+
     const presets: Array<{ id: HazePreset; label: string }> = [
       { id: 'off', label: 'Off' },
       { id: 'light', label: 'Light' },
@@ -1981,11 +1998,20 @@ class VizApp {
 
   private updateHazeBarButtons(): void {
     if (!this.hazeBarEl) return;
+    const atmosState = this.atmosphere?.getState();
+    const hazerAuto = atmosState?.hazerAuto ?? false;
+    const hasHazer = (atmosState?.hazerFixtureCount ?? 0) > 0;
     const buttons =
       this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
     for (const btn of buttons) {
-      if (btn.dataset.hazePreset) {
-        btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+      if (btn.dataset.hazeAuto) {
+        btn.style.display = hasHazer || hazerAuto ? '' : 'none';
+        btn.classList.toggle('active', hazerAuto);
+      } else if (btn.dataset.hazePreset) {
+        btn.classList.toggle(
+          'active',
+          !hazerAuto && btn.dataset.hazePreset === this.hazePreset
+        );
       } else if (btn.dataset.action === 'aim') {
         btn.classList.toggle('active', this.aimMode);
       } else if (btn.dataset.action === 'crowd') {
@@ -1997,10 +2023,9 @@ class VizApp {
         };
         btn.textContent = labelMap[this.crowdDensityPreset];
         btn.classList.toggle('active', this.crowdDensityPreset !== 'off');
-      } else if (btn.dataset.fxKey && this.atmosphere) {
-        const st = this.atmosphere.getState();
+      } else if (btn.dataset.fxKey && atmosState) {
         const key = btn.dataset.fxKey as 'lowFog' | 'co2' | 'sparkulars' | 'lasers';
-        btn.classList.toggle('active', st[key] > 0.05);
+        btn.classList.toggle('active', atmosState[key] > 0.05);
       }
     }
   }

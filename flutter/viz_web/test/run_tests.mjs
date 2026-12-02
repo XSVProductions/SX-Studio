@@ -1739,6 +1739,50 @@ runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atm
     laserPattern: 'invalid',
   });
   assert.equal(badPat.laserPattern, undefined);
+
+  // 4. Manual haze override sticks even when a live haze machine fixture is active,
+  //    and explicitly re-enabling auto hands control back cleanly
+  let ctrl = {
+    hazerAuto: false,
+    hazerManualOverride: false,
+    hazerOutput: 0,
+    hazerDensity: 0.1,
+  };
+  const liveHazer = { found: 1, output: 0.85 };
+  // Initial auto pickup when live hazer fixture is detected
+  ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 0.25);
+  assert.equal(ctrl.hazerAuto, true);
+  assert.equal(ctrl.hazerManualOverride, false);
+  assert.ok(ctrl.hazerDensity > 0.1);
+
+  // User clicks Haze Off -> explicit manual override disables hazerAuto
+  ctrl = {
+    ...ctrl,
+    hazerAuto: false,
+    hazerManualOverride: true,
+    hazerDensity: 0.0,
+  };
+  for (let i = 0; i < 60; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 1 / 30);
+    assert.equal(ctrl.hazerAuto, false);
+    assert.equal(ctrl.hazerManualOverride, true);
+    assert.equal(ctrl.hazerDensity, 0.0);
+    assert.equal(ctrl.hazeDriven, false);
+  }
+  assert.equal(ctrl.hazerFixtureCount, 1);
+  assert.equal(ctrl.hazerOutput, 0.85);
+
+  // User clicks Auto -> clears manual override and live hazer resumes driving haze
+  ctrl = {
+    ...ctrl,
+    hazerAuto: true,
+    hazerManualOverride: false,
+  };
+  for (let i = 0; i < 12; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 0.25);
+  }
+  assert.equal(ctrl.hazerAuto, true);
+  assert.ok(ctrl.hazerDensity > 0.4, `expected auto haze resume > 0.4, got ${ctrl.hazerDensity}`);
 });
 
 runTest('Merged venue scene keeps MVR model origins and promotes placed LED walls', () => {

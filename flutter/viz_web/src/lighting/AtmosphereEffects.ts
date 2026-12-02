@@ -23,6 +23,7 @@ export interface AtmospherePatch {
 
 export interface AtmosphereState {
   hazerAuto: boolean;
+  hazerManualOverride: boolean;
   hazerOutput: number;
   hazerDensity: number;
   hazerFixtureCount: number;
@@ -32,6 +33,63 @@ export interface AtmosphereState {
   lasers: number;
   laserPattern: LaserPattern;
   laserColor: Vec3;
+}
+
+export interface HazerControlStep {
+  hazerAuto: boolean;
+  hazerManualOverride: boolean;
+  hazerOutput: number;
+  hazerDensity: number;
+  hazerFixtureCount: number;
+  hazeDriven: boolean;
+}
+
+/**
+ * Pure state-transition step for automatic haze-machine fixture integration.
+ * - Automatically engages hazerAuto when a haze machine fixture is present
+ *   and the user has not explicitly chosen a manual haze level.
+ * - Preserves an explicit manual override (hazerManualOverride = true) across
+ *   subsequent frames even while the hazer fixture stays active, until the
+ *   user explicitly returns to automatic mode.
+ */
+export function stepHazerControl(
+  current: {
+    hazerAuto: boolean;
+    hazerManualOverride: boolean;
+    hazerOutput: number;
+    hazerDensity: number;
+  },
+  detected: { found: number; output: number },
+  dtSec: number
+): HazerControlStep {
+  const hazerFixtureCount = detected.found;
+  const hazerOutput =
+    detected.found > 0 ? detected.output : current.hazerOutput;
+  let hazerAuto = current.hazerAuto;
+  const hazerManualOverride = current.hazerManualOverride;
+
+  if (detected.found > 0 && !hazerManualOverride) {
+    hazerAuto = true;
+  }
+
+  let hazerDensity = current.hazerDensity;
+  let hazeDriven = false;
+  if (hazerAuto) {
+    const nextDensity = stepHazerDensity(hazerDensity, hazerOutput, dtSec);
+    if (Math.abs(nextDensity - hazerDensity) > 0.002) {
+      hazerDensity = nextDensity;
+      hazeDriven = true;
+    }
+  }
+
+  return {
+    hazerAuto,
+    hazerManualOverride,
+    hazerOutput,
+    hazerDensity,
+    hazerFixtureCount,
+    hazeDriven,
+  };
 }
 
 const HAZER_NAME_RE = /\b(haze|hazer|fog|fogger|mdg|antari|unique\s*2|smoke)\b/i;
@@ -291,6 +349,7 @@ const MAX_CO2_PUFFS = 72;
 export interface AtmosphereCallbacks {
   onPatchMaterials: (mats: THREE.MeshStandardMaterial[]) => void;
   onHazeDriven: (hazeDensity: number) => void;
+  onHazerStateChanged?: () => void;
 }
 
 /**
@@ -320,6 +379,7 @@ export class AtmosphereEffects {
 
   private state: AtmosphereState = {
     hazerAuto: false,
+    hazerManualOverride: false,
     hazerOutput: 0,
     hazerDensity: 0.56,
     hazerFixtureCount: 0,
@@ -475,6 +535,7 @@ export class AtmosphereEffects {
   public getStats() {
     return {
       hazerAuto: this.state.hazerAuto,
+      hazerManualOverride: this.state.hazerManualOverride,
       hazerOutput: Number(this.state.hazerOutput.toFixed(2)),
       hazerDensity: Number(this.state.hazerDensity.toFixed(2)),
       hazerFixtureCount: this.state.hazerFixtureCount,
@@ -514,11 +575,13 @@ export class AtmosphereEffects {
 
     if (typeof patch.hazerAuto === 'boolean') {
       this.state.hazerAuto = patch.hazerAuto;
+      this.state.hazerManualOverride = !patch.hazerAuto;
     }
     if (typeof patch.hazerOutput === 'number' && Number.isFinite(patch.hazerOutput)) {
       this.state.hazerOutput = Math.max(0, Math.min(1, patch.hazerOutput));
       if (patch.hazerAuto === undefined) {
         this.state.hazerAuto = true;
+        this.state.hazerManualOverride = false;
       }
     }
     this.state.lowFog = toLevel(patch.lowFog, this.state.lowFog);
@@ -554,23 +617,24 @@ export class AtmosphereEffects {
     activeSlots: readonly ActiveBeamSlot[],
     currentHaze: number
   ): void {
-    // 1. Haze machine fixture integration
+    // 1. Haze machine fixture integration (respects explicit manual override)
+    const prevAuto = this.state.hazerAuto;
+    const prevCount = this.state.hazerFixtureCount;
     const hazer = detectHazerFixtureOutput(fixtures, states);
-    this.state.hazerFixtureCount = hazer.found;
-    if (hazer.found > 0) {
-      this.state.hazerOutput = hazer.output;
-      this.state.hazerAuto = true;
+    const step = stepHazerControl(this.state, hazer, dt);
+    this.state.hazerFixtureCount = step.hazerFixtureCount;
+    this.state.hazerOutput = step.hazerOutput;
+    this.state.hazerAuto = step.hazerAuto;
+    this.state.hazerDensity = step.hazerDensity;
+    if (step.hazeDriven) {
+      this.callbacks.onHazeDriven(step.hazerDensity);
     }
-    if (this.state.hazerAuto) {
-      const nextDensity = stepHazerDensity(
-        this.state.hazerDensity,
-        this.state.hazerOutput,
-        dt
-      );
-      if (Math.abs(nextDensity - this.state.hazerDensity) > 0.002) {
-        this.state.hazerDensity = nextDensity;
-        this.callbacks.onHazeDriven(nextDensity);
-      }
+    if (
+      (prevAuto !== this.state.hazerAuto ||
+        (prevCount > 0) !== (this.state.hazerFixtureCount > 0)) &&
+      this.callbacks.onHazerStateChanged
+    ) {
+      this.callbacks.onHazerStateChanged();
     }
 
     // Extract dominant stage colors from active moving beams so fog & CO2 react to show lighting

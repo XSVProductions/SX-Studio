@@ -1,20 +1,28 @@
 import {
   HAZE_PRESET_VALUES,
   type CameraPresetName,
+  type CrowdDensityPreset,
   type FixtureKey,
   type FixturePosePatch,
   type HazePreset,
   type InboundMessage,
   type LabelMode,
+  type LedScreenMode,
+  type LedScreenPattern,
+  type LedScreenSpec,
+  type LaserPattern,
   type MountKind,
   type OutboundMessage,
   type PreviewGhostItem,
   type RequestedTier,
   type SceneEnvelope,
   type SetupToolKind,
+  type VenueObjectSpec,
+  type Vec3,
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
+import { validateScreenMediaUrl } from './scene/LedScreenSystem';
 
 declare global {
   interface Window {
@@ -56,6 +64,15 @@ declare global {
       stopRecording?: () => Promise<unknown>;
       getLastMediaExport?: () => unknown;
       setPresentationMode?: (enabled: boolean) => void;
+      setVenueObjects?: (objects: VenueObjectSpec[]) => void;
+      setCrowdDensity?: (density: CrowdDensityPreset | number) => void;
+      setScreens?: (screens: LedScreenSpec[]) => void;
+      updateScreen?: (
+        patch: import('./scene/LedScreenSystem').ScreenPatch
+      ) => void;
+      setAtmosphere?: (
+        patch: import('./lighting/AtmosphereEffects').AtmospherePatch
+      ) => void;
     };
   }
 }
@@ -84,6 +101,13 @@ const VALID_HAZE_PRESETS = new Set<HazePreset>([
   'heavy',
 ]);
 
+const VALID_CROWD_PRESETS = new Set<CrowdDensityPreset>([
+  'off',
+  'light',
+  'medium',
+  'packed',
+]);
+
 const VALID_LABEL_MODES = new Set<LabelMode>([
   'off',
   'name',
@@ -93,6 +117,20 @@ const VALID_LABEL_MODES = new Set<LabelMode>([
 ]);
 
 const VALID_MODES = new Set<VizMode>(['live', 'setup']);
+const VALID_SCREEN_MODES = new Set<LedScreenMode>([
+  'pixels',
+  'image',
+  'video',
+  'pattern',
+]);
+const VALID_SCREEN_PATTERNS = new Set<LedScreenPattern>([
+  'spectrum',
+  'wave',
+  'bars',
+  'grid',
+  'logo',
+]);
+const VALID_LASER_PATTERNS = new Set<LaserPattern>(['fan', 'sheet', 'tunnel']);
 const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
@@ -330,6 +368,17 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.showPeople === 'boolean') {
         out.showPeople = obj.showPeople;
+      }
+      if (
+        typeof obj.crowdDensity === 'string' &&
+        VALID_CROWD_PRESETS.has(obj.crowdDensity as CrowdDensityPreset)
+      ) {
+        out.crowdDensity = obj.crowdDensity as CrowdDensityPreset;
+      } else if (
+        typeof obj.crowdDensity === 'number' &&
+        Number.isFinite(obj.crowdDensity)
+      ) {
+        out.crowdDensity = Math.max(0, Math.min(1, obj.crowdDensity));
       }
       return out;
     }
@@ -578,6 +627,130 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
     case 'view.presentation': {
       if (typeof obj.enabled !== 'boolean') return null;
       return { type: 'view.presentation', enabled: obj.enabled };
+    }
+    case 'screen.set': {
+      const out: InboundMessage = { type: 'screen.set' };
+      if (typeof obj.screenId === 'string' && obj.screenId.trim().length > 0) {
+        out.screenId = obj.screenId.trim();
+      }
+      if (
+        typeof obj.mode === 'string' &&
+        VALID_SCREEN_MODES.has(obj.mode as LedScreenMode)
+      ) {
+        out.mode = obj.mode as LedScreenMode;
+      }
+      if (
+        typeof obj.pattern === 'string' &&
+        VALID_SCREEN_PATTERNS.has(obj.pattern as LedScreenPattern)
+      ) {
+        out.pattern = obj.pattern as LedScreenPattern;
+      }
+      if (obj.mediaUrl === null) {
+        out.mediaUrl = null;
+      } else if (typeof obj.mediaUrl === 'string') {
+        const safe = validateScreenMediaUrl(obj.mediaUrl);
+        if (safe) out.mediaUrl = safe;
+      }
+      if (typeof obj.brightness === 'number' && Number.isFinite(obj.brightness)) {
+        out.brightness = Math.max(0, Math.min(2.5, obj.brightness));
+      }
+      if (typeof obj.lightRoom === 'boolean') {
+        out.lightRoom = obj.lightRoom;
+      }
+      if (Array.isArray(obj.pixels)) {
+        const px: Vec3[] = [];
+        for (const p of obj.pixels) {
+          if (isFiniteTuple3(p)) px.push(p);
+        }
+        out.pixels = px;
+      }
+      if (Array.isArray(obj.screens)) {
+        const screens: LedScreenSpec[] = [];
+        for (const raw of obj.screens) {
+          if (!raw || typeof raw !== 'object') continue;
+          const r = raw as Record<string, unknown>;
+          if (typeof r.id !== 'string' || !isFiniteTuple3(r.position)) continue;
+          screens.push({
+            id: r.id,
+            name: typeof r.name === 'string' ? r.name : r.id,
+            position: r.position,
+            rotation: isFiniteTuple4(r.rotation) ? r.rotation : [0, 0, 0, 1],
+            width:
+              typeof r.width === 'number' && Number.isFinite(r.width)
+                ? Math.max(0.4, r.width)
+                : 4.0,
+            height:
+              typeof r.height === 'number' && Number.isFinite(r.height)
+                ? Math.max(0.3, r.height)
+                : 2.25,
+            cols:
+              typeof r.cols === 'number' && Number.isFinite(r.cols)
+                ? Math.max(2, Math.min(256, Math.round(r.cols)))
+                : 48,
+            rows:
+              typeof r.rows === 'number' && Number.isFinite(r.rows)
+                ? Math.max(2, Math.min(128, Math.round(r.rows)))
+                : 24,
+            mode:
+              typeof r.mode === 'string' &&
+              VALID_SCREEN_MODES.has(r.mode as LedScreenMode)
+                ? (r.mode as LedScreenMode)
+                : 'pattern',
+            pattern:
+              typeof r.pattern === 'string' &&
+              VALID_SCREEN_PATTERNS.has(r.pattern as LedScreenPattern)
+                ? (r.pattern as LedScreenPattern)
+                : 'spectrum',
+            mediaUrl:
+              typeof r.mediaUrl === 'string'
+                ? validateScreenMediaUrl(r.mediaUrl)
+                : null,
+            brightness:
+              typeof r.brightness === 'number' && Number.isFinite(r.brightness)
+                ? Math.max(0, Math.min(2.5, r.brightness))
+                : 1.35,
+            lightRoom: typeof r.lightRoom === 'boolean' ? r.lightRoom : true,
+            visible: typeof r.visible === 'boolean' ? r.visible : true,
+          });
+        }
+        out.screens = screens;
+      }
+      return out;
+    }
+    case 'atmosphere.set': {
+      const out: InboundMessage = { type: 'atmosphere.set' };
+      const parseLevel = (val: unknown): number | undefined => {
+        if (typeof val === 'boolean') return val ? 1 : 0;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          return Math.max(0, Math.min(1, val));
+        }
+        return undefined;
+      };
+      if (typeof obj.hazerAuto === 'boolean') out.hazerAuto = obj.hazerAuto;
+      const hazerOut = parseLevel(obj.hazerOutput);
+      if (hazerOut !== undefined) out.hazerOutput = hazerOut;
+      const lowFog = parseLevel(obj.lowFog);
+      if (lowFog !== undefined) out.lowFog = lowFog;
+      const co2 = parseLevel(obj.co2);
+      if (co2 !== undefined) out.co2 = co2;
+      const sparkulars = parseLevel(obj.sparkulars);
+      if (sparkulars !== undefined) out.sparkulars = sparkulars;
+      const lasers = parseLevel(obj.lasers);
+      if (lasers !== undefined) out.lasers = lasers;
+      if (
+        typeof obj.laserPattern === 'string' &&
+        VALID_LASER_PATTERNS.has(obj.laserPattern as LaserPattern)
+      ) {
+        out.laserPattern = obj.laserPattern as LaserPattern;
+      }
+      if (isFiniteTuple3(obj.laserColor)) {
+        out.laserColor = [
+          Math.max(0, Math.min(1, obj.laserColor[0])),
+          Math.max(0, Math.min(1, obj.laserColor[1])),
+          Math.max(0, Math.min(1, obj.laserColor[2])),
+        ];
+      }
+      return out;
     }
     default:
       return null;

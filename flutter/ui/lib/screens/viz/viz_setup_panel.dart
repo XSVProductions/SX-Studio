@@ -61,6 +61,8 @@ extension _SetupPanel on _VizScreenState {
           const SizedBox(height: 8),
           if (trusses.isEmpty) Text('No trusses yet.', style: Sx.sub),
           for (final t in trusses) ..._trussRows(v, t),
+          gap,
+          ..._objectsPanel(v),
           if (picked.isNotEmpty && trusses.isNotEmpty) ...[gap, ..._hangForm(v, trusses, picked)],
           if (picked.length == 1) ...[gap, ..._placeForm(v, picked.single)],
           if (picked.isEmpty) ...[gap, Text('Pick fixtures in the list or the view to hang them on a truss or set where they are.', style: Sx.sub)],

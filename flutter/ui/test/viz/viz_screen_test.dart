@@ -1,11 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
+import 'package:sx_studio/screens/viz/viz_fields.dart';
 import 'package:sx_studio/screens/viz/viz_screen.dart';
 import 'package:sx_studio/theme.dart';
 
@@ -76,6 +79,7 @@ class _Engine {
       }(),
       '/api/viz/stream/ticket' => {'ok': true, 'version': 1, 'streamPath': '/api/viz/stream?ticket=one', 'expiresInMs': 30000},
       '/api/viz/input' => {'ok': true, 'settings': const VizInputSettings().toJson()},
+      '/api/viz/models' => {'ok': true, 'models': <Object>[]},
       '/api/viz/input/save' => {'ok': true, 'settings': posts.last.$2['settings']},
       '/api/viz/venue/save' => () {
         final v = Map.of((posts.last.$2['venue']! as Map).cast<String, Object?>());
@@ -89,6 +93,7 @@ class _Engine {
         return {'ok': true, 'revision': 1, 'fixtures': selected};
       }(),
       '/api/viz/aim/release' => {'ok': true},
+      '/api/viz/paperwork' => {'ok': true, 'filename': 'The room.pdf', 'data': base64Encode(utf8.encode('%PDF-1.4'))},
       _ => {'ok': false, 'error': 'not in this test'},
     };
     return http.Response(jsonEncode(answer), 200);
@@ -209,6 +214,30 @@ void main() {
     await end(tester, app);
   });
 
+  testWidgets('adds, moves, saves and removes an object in Setup', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Hall with props');
+    await tap(tester, 'OK');
+    await tap(tester, 'Add object');
+    await tester.pumpAndSettle();
+    await tap(tester, 'DJ booth');
+    await tester.pumpAndSettle();
+    final field = find.descendant(of: find.widgetWithText(VizNumField, 'Position X'), matching: find.byType(TextField));
+    await tester.enterText(field, '10');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tap(tester, 'Save');
+    final saved = VizVenue.fromJson(engine.saved!);
+    expect(saved.objects.single.modelRef, 'dj_booth');
+    expect(saved.objects.single.pose.position.x, closeTo(3.048, 1e-6));
+    await tap(tester, 'Remove object');
+    await tap(tester, 'Save');
+    expect(VizVenue.fromJson(engine.saved!).objects, isEmpty);
+    await end(tester, app);
+  });
+
   testWidgets('reads another viewer selection and can release the live aim', (tester) async {
     final engine = _Engine();
     final app = await pump(tester, engine);
@@ -221,6 +250,39 @@ void main() {
     await tap(tester, 'Release aim');
     expect(engine.posts.map((post) => post.$1), contains('/api/viz/aim/release'));
     expect(find.text('Aim released.'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('generates paperwork with fixture ratings and saves it through the media picker', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    final output = Directory.systemTemp.createTempSync('sx_pdf_ui_');
+    final target = File('${output.path}/workroom.pdf');
+    addTearDown(() => output.deleteSync(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getSavePath');
+      expect(call.arguments['suggestedName'], 'The room.pdf');
+      return target.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tap(tester, 'Paperwork');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Weight kg'), '12,5');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Power W'), '350');
+    await tap(tester, 'Save PDF');
+    final saved = find.text('Saved ${target.path}');
+    for (var i = 0; i < 50 && saved.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(saved, findsOneWidget);
+    final request = engine.posts.singleWhere((entry) => entry.$1 == '/api/viz/paperwork').$2;
+    expect(request.obj('ratings'), {
+      'hybrid': {'weightKg': 12.5, 'powerWatts': 350.0},
+    });
+    expect(target.readAsStringSync(), '%PDF-1.4');
     await end(tester, app);
   });
 }

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
+import { parseVizQueryConfig, stripTicketFromUrl } from './config';
+import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
 import { StageLightSystem } from './lighting/StageLightSystem';
@@ -12,27 +14,33 @@ import {
 import {
   adaptSceneEnvelope,
   createDefaultFixtureState,
+  crowdValueToPreset,
   fixtureKeyString,
   HAZE_PRESET_VALUES,
   hazeValueToPreset,
   resolveFixtureRecordToState,
   type CameraPresetName,
+  type CrowdDensityPreset,
   type FixtureDynamicState,
   type FixtureKey,
   type HazePreset,
   type HostMode,
   type InboundMessage,
   type LabelMode,
+  type LedScreenSpec,
   type PerfMessage,
   type QualityTier,
   type RequestedTier,
   type SetupToolKind,
+  type VenueObjectSpec,
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
 import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
+import { VenueObjectsManager } from './scene/VenueObjects';
+import { LedScreenSystem, resolveVenueScreens, type ScreenPatch } from './scene/LedScreenSystem';
 import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import {
@@ -51,7 +59,7 @@ import { RecorderTools } from './tools/RecorderTools';
 import { SetupTools } from './tools/SetupTools';
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
-  lite: 20,
+  lite: 30,
   balanced: 30,
   ultra: 30,
 };
@@ -61,48 +69,6 @@ const MAX_DPR: Record<QualityTier, number> = {
   balanced: 1.5,
   ultra: 2.0,
 };
-
-function parseQueryParams(): {
-  mock: boolean;
-  requestedTier: RequestedTier;
-  host: HostMode;
-  standaloneHud: boolean;
-  showHazeBar: boolean;
-  initialFpsCap: number | null;
-} {
-  const params = new URLSearchParams(window.location.search);
-  const hostParam = params.get('host');
-  let host: HostMode = 'standalone';
-  if (
-    hostParam === 'webview' ||
-    hostParam === 'iframe' ||
-    hostParam === 'window'
-  ) {
-    host = hostParam;
-  }
-
-  const tierParam = params.get('tier');
-  const requestedTier: RequestedTier =
-    tierParam === 'lite' ||
-    tierParam === 'balanced' ||
-    tierParam === 'ultra' ||
-    tierParam === 'auto'
-      ? tierParam
-      : 'auto';
-
-  const mock = params.get('mock') === '1' || host === 'standalone';
-  const standaloneHud =
-    params.get('standalone') === '1' ||
-    (host === 'standalone' && params.get('standalone') !== '0');
-  const showHazeBar = params.get('hazeBar') !== '0';
-
-  const fpsCapStr = params.get('fpsCap');
-  const parsedFps = fpsCapStr !== null ? Number(fpsCapStr) : NaN;
-  const initialFpsCap =
-    Number.isFinite(parsedFps) && parsedFps >= 0 ? parsedFps : null;
-
-  return { mock, requestedTier, host, standaloneHud, showHazeBar, initialFpsCap };
-}
 
 function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   let rendererStr = String(gl.getParameter(gl.RENDERER) ?? 'WebGL2');
@@ -136,7 +102,10 @@ function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   };
 }
 
-function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
+function resolveAutoTierForBrowser(
+  caps: GpuCapabilities,
+  host: HostMode
+): QualityTier {
   const coarsePointer =
     typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches
@@ -148,6 +117,7 @@ function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
     screenWidth: window.screen?.width,
     screenHeight: window.screen?.height,
     coarsePointer,
+    host,
   });
 }
 
@@ -168,6 +138,7 @@ class VizApp {
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
   private readonly aimReadoutEl: HTMLElement | null;
+  private readonly statusPillEl: HTMLElement | null;
   private readonly mediaBarEl: HTMLElement | null;
   private readonly pathPopoverEl: HTMLElement | null;
   private readonly recPillEl: HTMLElement | null;
@@ -180,9 +151,12 @@ class VizApp {
   private scene: THREE.Scene | null = null;
   private envMap: THREE.Texture | null = null;
   private venue: VenueScene | null = null;
+  private venueObjects: VenueObjectsManager | null = null;
+  private ledScreens: LedScreenSystem | null = null;
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
+  private atmosphere: AtmosphereEffects | null = null;
   private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
@@ -191,6 +165,11 @@ class VizApp {
   private aimTool: AimTool | null = null;
   private aimMode = false;
   private aimEndpoint: string | null = null;
+  private windowTicket: string | null = null;
+  private windowSelectionTimer: number | null = null;
+  private windowSelectionEdit = 0;
+  private windowSelectionWrite = Promise.resolve();
+  private windowAimBusy = false;
   private readonly aimPreviewOverrides = new Map<
     string,
     { panRad: number; tiltRad: number }
@@ -214,6 +193,7 @@ class VizApp {
   private fpsCapOverride: number | null = null;
   private haze = HAZE_PRESET_VALUES.medium;
   private hazePreset: HazePreset = 'medium';
+  private crowdDensityPreset: CrowdDensityPreset = 'off';
   private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
@@ -240,6 +220,8 @@ class VizApp {
   private readonly hostMode: HostMode;
   private readonly showStandaloneHud: boolean;
   private readonly showHazeBar: boolean;
+  private readonly showMediaBar: boolean;
+  private readonly initialStreamPath: string | null;
   private hudMetaEl: HTMLElement | null = null;
   private hudHazeInput: HTMLInputElement | null = null;
   private sceneFog: THREE.FogExp2 | null = null;
@@ -247,28 +229,60 @@ class VizApp {
   private presentationElapsedSec = 0;
   private pathPopoverOpen = false;
   private toastTimer: number | null = null;
+  private resizeRafId: number | null = null;
+  private postResizeTimer: number | null = null;
+  private lastResizeAtMs = 0;
+  private lastCssW = 0;
+  private lastCssH = 0;
+  private lastDpr = 0;
+  private resizeCount = 0;
+  private statusText = '';
+  private statusTone: 'neutral' | 'live' | 'warn' = 'neutral';
 
   constructor() {
-    const config = parseQueryParams();
+    const config = parseVizQueryConfig(window.location.search);
     this.hostMode = config.host;
     this.showStandaloneHud = config.standaloneHud;
     this.showHazeBar = config.showHazeBar;
+    this.showMediaBar = config.showMediaBar;
     this.fpsCapOverride = config.initialFpsCap;
     this.useMockAnimation = config.mock;
+    this.initialStreamPath = config.initialStreamPath;
+    if (this.hostMode === 'window' && this.initialStreamPath) {
+      this.windowTicket = new URL(this.initialStreamPath, window.location.origin).searchParams.get('ticket');
+      if (this.windowTicket) this.aimEndpoint = '/api/viz/aim';
+    } else if (config.aimRoute) {
+      this.aimEndpoint = config.aimRoute;
+    }
+
+    if (this.hostMode === 'dock') {
+      document.body.classList.add('host-dock');
+    } else if (this.hostMode === 'window') {
+      document.body.classList.add('host-window');
+    }
+
+    // Scrub one-time ticket from browser address bar immediately after parsing
+    if (this.initialStreamPath) {
+      try {
+        const cleaned = stripTicketFromUrl(window.location.href);
+        if (cleaned !== window.location.href && window.history?.replaceState) {
+          window.history.replaceState(null, '', cleaned);
+        }
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+    }
 
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
     this.aimReadoutEl = document.getElementById('viz-aim-readout');
+    this.statusPillEl = document.getElementById('viz-status-pill');
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
     this.recPillEl = document.getElementById('viz-rec-pill');
     this.hudEl = document.getElementById('viz-standalone-hud');
-    const aimRouteParam = new URLSearchParams(window.location.search).get('aimRoute');
-    if (aimRouteParam && aimRouteParam.startsWith('/')) {
-      this.aimEndpoint = aimRouteParam;
-    }
 
     this.recorder = new RecorderTools({
       onExportChunk: (chunk) => {
@@ -300,6 +314,14 @@ class VizApp {
 
     this.stream = new VizStreamClient({
       onStatus: (state, source, message) => {
+        this.updateStatusPill(state, source, message);
+        if (state === 'disconnected' && this.windowTicket) {
+          if (this.windowSelectionTimer !== null) window.clearInterval(this.windowSelectionTimer);
+          this.windowSelectionTimer = null;
+          this.active = false;
+          this.stopLoop();
+          this.picker?.setEnabled(false);
+        }
         this.bridge.send({
           type: 'stream.status',
           state,
@@ -312,6 +334,10 @@ class VizApp {
         this.useMockAnimation = false;
         const adapted = adaptSceneEnvelope(envelope);
         this.loadScene(adapted, true);
+        if (this.windowTicket && this.windowSelectionTimer === null) {
+          void this.readWindowSelection();
+          this.windowSelectionTimer = window.setInterval(() => void this.readWindowSelection(), 2000);
+        }
       },
       onTicketNeeded: () => {
         this.bridge.send({ type: 'stream.ticketNeeded' });
@@ -338,11 +364,17 @@ class VizApp {
     }
 
     window.addEventListener('resize', () => this.onWindowResize());
+    if (typeof ResizeObserver !== 'undefined') {
+      const rootEl = document.getElementById('viz-root') ?? this.canvas3d;
+      const ro = new ResizeObserver(() => this.onWindowResize());
+      ro.observe(rootEl);
+    }
 
     window.sxViz = {
       ...window.sxViz!,
       getLastPerf: () => this.lastPerf,
       getStats: () => ({
+        host: this.hostMode,
         tier: this.tier,
         active: this.active,
         mode: this.mode,
@@ -360,11 +392,23 @@ class VizApp {
         fixtureCount: this.currentSceneSpec.fixtures.length,
         shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
+        useMockAnimation: this.useMockAnimation,
+        hasInitialStream: this.initialStreamPath !== null,
+        resizeCount: this.resizeCount,
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
         recording: this.recorder.isRecording(),
         presentationMode: this.presentationMode,
         flythroughPlaying: this.flythrough.isPlaying(),
         flythroughKeys: this.flythrough.getKeyCount(),
+        objectCount: this.venueObjects?.getObjectCount() ?? 0,
+        loadedExternalCount: this.venueObjects?.getLoadedExternalCount() ?? 0,
+        pendingObjectLoads: this.venueObjects?.getPendingLoads() ?? 0,
+        crowdDensity: this.crowdDensityPreset,
+        crowdCount: this.venueObjects?.getCrowdInstanceCount() ?? 0,
+        mirrorBallCount: this.venueObjects?.getMirrorBallCount() ?? 0,
+        mirrorBallSparkles: this.venueObjects?.getActiveSparkleCount() ?? 0,
+        ledScreens: this.ledScreens?.getStats() ?? null,
+        atmosphere: this.atmosphere?.getStats() ?? null,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -416,6 +460,24 @@ class VizApp {
       getLastMediaExport: () => this.recorder.getLastExport(),
       setPresentationMode: (enabled: boolean) =>
         this.setPresentationMode(enabled),
+      setVenueObjects: (objects: VenueObjectSpec[]) => {
+        this.currentSceneSpec = { ...this.currentSceneSpec, objects };
+        this.loadVenueObjects(this.currentSceneSpec);
+      },
+      setCrowdDensity: (density: CrowdDensityPreset | number) => {
+        this.setCrowdDensity(density);
+      },
+      setScreens: (screens: LedScreenSpec[]) => {
+        this.currentSceneSpec = { ...this.currentSceneSpec, screens };
+        this.loadVenueObjects(this.currentSceneSpec);
+      },
+      updateScreen: (patch: ScreenPatch) => {
+        this.ledScreens?.applyPatch(patch);
+      },
+      setAtmosphere: (patch: AtmospherePatch) => {
+        this.atmosphere?.applyPatch(patch);
+        this.updateHazeBarButtons();
+      },
     };
 
     this.buildHazeBar();
@@ -449,6 +511,10 @@ class VizApp {
       tier: this.tier,
     });
 
+    if (this.initialStreamPath && !this.useMockAnimation) {
+      this.stream.open(this.initialStreamPath);
+    }
+
     this.startLoop();
   }
 
@@ -473,7 +539,7 @@ class VizApp {
     this.caps = probeCapabilities(gl);
     this.tier =
       requestedTier === 'auto'
-        ? resolveAutoTierForBrowser(this.caps)
+        ? resolveAutoTierForBrowser(this.caps, this.hostMode)
         : requestedTier;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -525,11 +591,50 @@ class VizApp {
     this.lightSystem = new StageLightSystem(this.caps.maxAnisotropy);
     this.lightSystem.patchMaterials(this.venue.stageMaterials);
 
+    this.venueObjects = new VenueObjectsManager({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onContentChanged: () => {
+        if (this.venue) {
+          this.venue.sceneVersion++;
+        }
+        this.lightSystem?.shadowAtlas.invalidateAll();
+      },
+    });
+    this.scene.add(this.venueObjects.group);
+    this.scene.add(this.venueObjects.effectsGroup);
+    this.ledScreens = new LedScreenSystem({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onContentChanged: () => {
+        if (this.venue) this.venue.sceneVersion++;
+        this.lightSystem?.shadowAtlas.invalidateAll();
+      },
+    });
+    this.scene.add(this.ledScreens.group);
+    this.scene.add(this.ledScreens.lightsGroup);
+    this.loadVenueObjects(venueSpec);
+    if (venueSpec.crowdDensity !== undefined) {
+      this.setCrowdDensity(venueSpec.crowdDensity);
+    }
+
     this.beams = new VolumetricBeams(this.lightSystem);
     this.beams.setRoomBounds(this.venue.getRoomBounds());
     this.beams.setHaze(this.haze);
     this.beams.setLineMode(this.lineMode);
     this.scene.add(this.beams.group);
+
+    this.atmosphere = new AtmosphereEffects({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onHazeDriven: (hazeDensity) => {
+        this.setHazeDensity(hazeDensity, undefined, false, true);
+      },
+      onHazerStateChanged: () => {
+        this.updateHazeBarButtons();
+      },
+    });
+    this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
+    this.atmosphere.setManualHazeBaseline(this.haze);
+    this.scene.add(this.atmosphere.hardwareGroup);
+    this.scene.add(this.atmosphere.effectsGroup);
 
     this.floorReflector = new FloorReflector(this.caps.halfFloatRenderTarget);
     this.floorReflector.setRoom(venueSpec.room);
@@ -557,6 +662,13 @@ class VizApp {
       () => this.rig?.getPickableObjects() ?? [],
       (fixtureId, member, additive) => {
         this.handleFixturePicked(fixtureId, member, additive);
+      },
+      () => [
+        ...(this.venueObjects?.getPickableObjects() ?? []),
+        ...(this.ledScreens?.getAimableObjects() ?? []),
+      ],
+      (objectId) => {
+        this.handleVenueObjectPicked(objectId);
       }
     );
 
@@ -582,7 +694,11 @@ class VizApp {
       this.cameraRig.camera,
       this.aimReadoutEl,
       {
-        getAimableObjects: () => this.venue?.getAimableObjects() ?? [],
+        getAimableObjects: () => [
+          ...(this.venue?.getAimableObjects() ?? []),
+          ...(this.venueObjects?.getAimableObjects() ?? []),
+          ...(this.ledScreens?.getAimableObjects() ?? []),
+        ],
         getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
         getSelectedFixtures: () => this.getSelectedFixtureInstances(),
         onAim: (hit, commit) => this.handleAimHit(hit, commit),
@@ -627,6 +743,14 @@ class VizApp {
     if (this.beams && this.venue) {
       this.beams.setRoomBounds(this.venue.getRoomBounds());
     }
+    if (this.atmosphere && this.venue) {
+      this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
+    }
+
+    this.loadVenueObjects(spec);
+    if (spec.crowdDensity !== undefined) {
+      this.setCrowdDensity(spec.crowdDensity);
+    }
 
     if (this.floorReflector) {
       this.floorReflector.setRoom(spec.room);
@@ -653,18 +777,28 @@ class VizApp {
     this.bridge.sendError(reason);
   }
 
+  private getEffectiveDpr(tier: QualityTier): number {
+    const raw = window.devicePixelRatio || 1;
+    const cap =
+      this.hostMode === 'dock' ? Math.min(MAX_DPR[tier], 1.25) : MAX_DPR[tier];
+    return Math.min(raw, cap);
+  }
+
   private applyTier(nextTier: QualityTier): void {
     this.tier = nextTier;
     if (!this.renderer || !this.lightSystem || !this.beams || !this.post) {
       return;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[nextTier]);
+    const dpr = this.getEffectiveDpr(nextTier);
     this.renderer.setPixelRatio(dpr);
 
     const rect = this.canvas3d.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || window.innerWidth);
-    const cssH = Math.max(1, rect.height || window.innerHeight);
+    const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+    const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
+    this.lastCssW = cssW;
+    this.lastCssH = cssH;
+    this.lastDpr = dpr;
     this.renderer.setSize(cssW, cssH, false);
 
     const drawW = Math.max(2, Math.floor(cssW * dpr));
@@ -672,6 +806,11 @@ class VizApp {
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
+    if (this.venue) {
+      this.venueObjects?.setTier(nextTier, this.venue.getRoomBounds());
+    }
+    this.ledScreens?.setTier(nextTier);
+    this.atmosphere?.setTier(nextTier);
     this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
@@ -692,7 +831,17 @@ class VizApp {
       this.pendingResize = true;
       return;
     }
-    this.handleResize();
+    if (this.resizeRafId !== null) {
+      return;
+    }
+    this.resizeRafId = window.requestAnimationFrame(() => {
+      this.resizeRafId = null;
+      if (!this.active) {
+        this.pendingResize = true;
+        return;
+      }
+      this.handleResize();
+    });
   }
 
   private handleResize(): void {
@@ -703,14 +852,54 @@ class VizApp {
     if (!this.renderer || !this.cameraRig || !this.post) return;
 
     const rect = this.canvas3d.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || window.innerWidth);
-    const cssH = Math.max(1, rect.height || window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
+    const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+    const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
+    const dpr = this.getEffectiveDpr(this.tier);
+    if (
+      cssW === this.lastCssW &&
+      cssH === this.lastCssH &&
+      Math.abs(dpr - this.lastDpr) < 1e-4
+    ) {
+      return;
+    }
 
+    this.lastCssW = cssW;
+    this.lastCssH = cssH;
+    this.lastDpr = dpr;
+    this.resizeCount++;
+
+    // Fast path: update backbuffer size and projection aspect immediately
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(cssW, cssH, false);
     this.cameraRig.resize(cssW, cssH);
-    this.post.resize(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
+
+    const drawW = Math.max(2, Math.floor(cssW * dpr));
+    const drawH = Math.max(2, Math.floor(cssH * dpr));
+    const now = performance.now();
+    const rapidResize = now - this.lastResizeAtMs < 120;
+    this.lastResizeAtMs = now;
+
+    // During rapid dock splitter dragging, debounce heavy HDR/bloom FBO reallocations
+    if (this.hostMode === 'dock' && rapidResize && this.tier !== 'lite') {
+      if (this.postResizeTimer !== null) {
+        window.clearTimeout(this.postResizeTimer);
+      }
+      this.postResizeTimer = window.setTimeout(() => {
+        this.postResizeTimer = null;
+        if (!this.active || !this.post) return;
+        const d = this.getEffectiveDpr(this.tier);
+        this.post.resize(
+          Math.max(2, Math.floor(this.lastCssW * d)),
+          Math.max(2, Math.floor(this.lastCssH * d))
+        );
+      }, 65);
+    } else {
+      if (this.postResizeTimer !== null) {
+        window.clearTimeout(this.postResizeTimer);
+        this.postResizeTimer = null;
+      }
+      this.post.resize(drawW, drawH);
+    }
   }
 
   private handleInbound(msg: InboundMessage): void {
@@ -735,7 +924,7 @@ class VizApp {
         if (msg.tier !== undefined) {
           const resolved =
             msg.tier === 'auto'
-              ? resolveAutoTierForBrowser(this.caps)
+              ? resolveAutoTierForBrowser(this.caps, this.hostMode)
               : msg.tier;
           this.applyTier(resolved);
         }
@@ -777,6 +966,9 @@ class VizApp {
         }
         if (msg.showPeople !== undefined) {
           this.venue?.setShowPeople(msg.showPeople);
+        }
+        if (msg.crowdDensity !== undefined) {
+          this.setCrowdDensity(msg.crowdDensity);
         }
         this.updateHudActiveButtons();
         break;
@@ -888,6 +1080,31 @@ class VizApp {
         this.setPresentationMode(msg.enabled);
         break;
       }
+      case 'screen.set': {
+        if (msg.screens) {
+          this.currentSceneSpec = {
+            ...this.currentSceneSpec,
+            screens: msg.screens,
+          };
+          this.loadVenueObjects(this.currentSceneSpec);
+        } else {
+          this.ledScreens?.applyPatch({
+            screenId: msg.screenId,
+            mode: msg.mode,
+            pattern: msg.pattern,
+            mediaUrl: msg.mediaUrl,
+            pixels: msg.pixels,
+            brightness: msg.brightness,
+            lightRoom: msg.lightRoom,
+          });
+        }
+        break;
+      }
+      case 'atmosphere.set': {
+        this.atmosphere?.applyPatch(msg);
+        this.updateHazeBarButtons();
+        break;
+      }
     }
   }
 
@@ -928,6 +1145,31 @@ class VizApp {
     this.cameraRig.applyNamedCamera(name, true);
   }
 
+  private handleVenueObjectPicked(objectId: string): void {
+    this.bridge.send({ type: 'object.pick', objectId });
+    this.lastPickedLabel = `obj:${objectId}`;
+  }
+
+  private loadVenueObjects(spec: VenueSceneSpec): void {
+    if (!this.venue) return;
+    const { objects, screens } = resolveVenueScreens(spec.objects ?? [], spec.screens ?? []);
+    this.venueObjects?.loadObjects(objects, this.tier, this.venue.getRoomBounds());
+    this.ledScreens?.loadScreens(screens, this.tier);
+  }
+
+  private setCrowdDensity(density: CrowdDensityPreset | number): void {
+    this.crowdDensityPreset =
+      typeof density === 'number' ? crowdValueToPreset(density) : density;
+    if (this.venueObjects && this.venue) {
+      this.venueObjects.setCrowdDensity(
+        density,
+        this.tier,
+        this.venue.getRoomBounds()
+      );
+    }
+    this.updateHazeBarButtons();
+  }
+
   private handleFixturePicked(
     fixtureId: string,
     member: number,
@@ -941,7 +1183,7 @@ class VizApp {
     });
     this.lastPickedLabel = `${fixtureId}#${member}`;
 
-    if (this.hostMode === 'standalone') {
+    if (this.hostMode === 'standalone' || this.hostMode === 'window') {
       const clickedKey = `${fixtureId}:${member}`;
       if (additive) {
         const exists = this.selectedIds.some(
@@ -953,12 +1195,66 @@ class VizApp {
       } else {
         this.selectedIds = [{ fixtureId, member }];
       }
-      this.rig?.setSelection(this.selectedIds);
-      this.fallback2d.setSelection(this.selectedIds);
-      this.syncSetupAttachment();
+      this.showSelection();
+      this.publishWindowSelection();
       if (this.aimMode) {
         this.aimTool?.setEnabled(true);
       }
+    }
+  }
+
+  private showSelection(): void {
+    this.rig?.setSelection(this.selectedIds);
+    this.fallback2d.setSelection(this.selectedIds);
+    this.syncSetupAttachment();
+  }
+
+  private async windowRequest(path: string, body?: unknown): Promise<Response> {
+    if (!this.windowTicket) throw new Error('The 3D window is disconnected.');
+    return fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sx-Viz-Window': this.windowTicket },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+    });
+  }
+
+  private publishWindowSelection(): void {
+    if (!this.windowTicket || !this.stream.isConnected()) return;
+    const edit = ++this.windowSelectionEdit;
+    const fixtures = this.selectedIds;
+    this.windowSelectionWrite = this.windowSelectionWrite.then(async () => {
+      if (edit !== this.windowSelectionEdit || !this.stream.isConnected()) return;
+      await this.windowRequest('/api/viz/selection/set', { fixtures });
+    }).catch(() => {});
+  }
+
+  private async readWindowSelection(): Promise<void> {
+    const edit = this.windowSelectionEdit;
+    try {
+      await this.windowSelectionWrite;
+      const response = await this.windowRequest('/api/viz/selection');
+      if (!response.ok) return;
+      const selection = await response.json() as { fixtures: FixtureKey[] };
+      if (edit !== this.windowSelectionEdit || !this.stream.isConnected()) return;
+      this.selectedIds = selection.fixtures;
+      this.showSelection();
+    } catch {
+      // Keep the selection while the engine is unavailable.
+    }
+  }
+
+  private async windowAim(path: string, body: unknown, success: string): Promise<void> {
+    if (this.windowAimBusy) return;
+    this.windowAimBusy = true;
+    try {
+      const response = await this.windowRequest(path, body);
+      const result = await response.json() as { ok: boolean; error?: string };
+      this.showTransientToast(response.ok && result.ok ? success : result.error || 'The aim command failed.');
+    } catch {
+      this.showTransientToast('The aim command could not reach SX Studio.');
+    } finally {
+      this.windowAimBusy = false;
     }
   }
 
@@ -1000,23 +1296,23 @@ class VizApp {
     });
 
     // Optional direct same-origin POST to Codex's aim route when configured
-    if (this.aimEndpoint && keys.length > 0) {
-      const body = JSON.stringify(
-        serializeAimRequest(
-          hit.target,
-          keys,
-          commit,
-          this.currentSceneSpec.venueId,
-          this.currentSceneSpec.rigId
-        )
+    if (this.aimEndpoint && keys.length > 0 && (!this.windowTicket || commit)) {
+      const body = serializeAimRequest(
+        hit.target,
+        keys,
+        commit,
+        this.currentSceneSpec.venueId,
+        this.currentSceneSpec.rigId
       );
-      void fetch(this.aimEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-      }).catch(() => {
-        // Non-fatal in offline/mock sessions where no engine aim route is mounted
-      });
+      if (this.windowTicket) {
+        void this.windowAim('/api/viz/aim', body, 'Aim applied.');
+      } else {
+        void fetch(this.aimEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }).catch(() => {});
+      }
     }
 
     // Immediate local aim preview for selected moving heads/washes
@@ -1069,10 +1365,10 @@ class VizApp {
     }
     this.floorReflector?.forceRebuild();
     if (this.renderer && this.post) {
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
+      const dpr = this.getEffectiveDpr(this.tier);
       const rect = this.canvas3d.getBoundingClientRect();
-      const cssW = Math.max(1, rect.width || window.innerWidth);
-      const cssH = Math.max(1, rect.height || window.innerHeight);
+      const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
       this.post.forceRebuild(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
     }
     this.applyTier(this.tier);
@@ -1253,6 +1549,12 @@ class VizApp {
       if (this.aimTool) {
         hideDuringShadow.push(this.aimTool.group);
       }
+      if (this.venueObjects) {
+        hideDuringShadow.push(this.venueObjects.effectsGroup);
+      }
+      if (this.atmosphere) {
+        hideDuringShadow.push(this.atmosphere.effectsGroup);
+      }
       this.lightSystem.update(
         this.renderer,
         this.scene,
@@ -1262,7 +1564,24 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+      this.venueObjects?.update(
+        dt,
+        this.lightSystem.activeSlots,
+        this.venue.getRoomBounds()
+      );
+      if (this.atmosphere && this.cameraRig) {
+        this.atmosphere.update(
+          dt,
+          this.elapsedSec,
+          this.cameraRig.camera,
+          this.currentSceneSpec.fixtures,
+          states,
+          this.lightSystem.activeSlots,
+          this.haze
+        );
+      }
     }
+    this.ledScreens?.update(dt, this.elapsedSec);
 
     if (
       this.floorReflector?.isEnabled() &&
@@ -1516,12 +1835,17 @@ class VizApp {
   private setHazeDensity(
     value: number,
     presetOverride?: HazePreset,
-    notifyBridge = false
+    notifyBridge = false,
+    fromHazer = false
   ): void {
     this.haze = Math.max(0, Math.min(1, value));
     this.hazePreset = presetOverride ?? hazeValueToPreset(this.haze);
     this.beams?.setHaze(this.haze);
     this.updateAtmosphericFog();
+    if (!fromHazer && this.atmosphere) {
+      this.atmosphere.applyPatch({ hazerAuto: false });
+      this.atmosphere.setManualHazeBaseline(this.haze);
+    }
     if (this.hudHazeInput) {
       this.hudHazeInput.value = String(this.haze);
     }
@@ -1562,10 +1886,25 @@ class VizApp {
     label.textContent = 'Haze';
     bar.appendChild(label);
 
+    const isDock = this.hostMode === 'dock';
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'haze-bar-btn';
+    autoBtn.dataset.hazeAuto = '1';
+    autoBtn.textContent = 'Auto';
+    autoBtn.title = 'Follow live haze machine fixture';
+    autoBtn.style.display = 'none';
+    autoBtn.onclick = () => {
+      if (!this.atmosphere) return;
+      this.atmosphere.applyPatch({ hazerAuto: true });
+      this.updateHazeBarButtons();
+    };
+    bar.appendChild(autoBtn);
+
     const presets: Array<{ id: HazePreset; label: string }> = [
       { id: 'off', label: 'Off' },
       { id: 'light', label: 'Light' },
-      { id: 'medium', label: 'Medium' },
+      { id: 'medium', label: isDock ? 'Med' : 'Medium' },
       { id: 'heavy', label: 'Heavy' },
     ];
     for (const p of presets) {
@@ -1584,28 +1923,109 @@ class VizApp {
     sep.className = 'haze-bar-sep';
     bar.appendChild(sep);
 
-    const aimBtn = document.createElement('button');
-    aimBtn.type = 'button';
-    aimBtn.className = 'haze-bar-btn';
-    aimBtn.dataset.action = 'aim';
-    aimBtn.textContent = 'Aim';
-    aimBtn.onclick = () => {
-      this.setAimMode(!this.aimMode);
-    };
-    bar.appendChild(aimBtn);
+    if (isDock) {
+      const homeBtn = document.createElement('button');
+      homeBtn.type = 'button';
+      homeBtn.className = 'haze-bar-btn';
+      homeBtn.dataset.action = 'home';
+      homeBtn.textContent = 'Home';
+      homeBtn.onclick = () => {
+        this.applyCameraPreset('home');
+      };
+      bar.appendChild(homeBtn);
+    } else {
+      const aimBtn = document.createElement('button');
+      aimBtn.type = 'button';
+      aimBtn.className = 'haze-bar-btn';
+      aimBtn.dataset.action = 'aim';
+      aimBtn.textContent = 'Aim';
+      aimBtn.onclick = () => {
+        this.setAimMode(!this.aimMode);
+      };
+      bar.appendChild(aimBtn);
+
+      const crowdBtn = document.createElement('button');
+      crowdBtn.type = 'button';
+      crowdBtn.className = 'haze-bar-btn';
+      crowdBtn.dataset.action = 'crowd';
+      crowdBtn.textContent = 'Crowd: Off';
+      crowdBtn.onclick = () => {
+        const order: CrowdDensityPreset[] = ['off', 'light', 'medium', 'packed'];
+        const nextIdx = (order.indexOf(this.crowdDensityPreset) + 1) % order.length;
+        this.setCrowdDensity(order[nextIdx]);
+      };
+      bar.appendChild(crowdBtn);
+      const fxSep = document.createElement('span');
+      fxSep.className = 'haze-bar-sep';
+      bar.appendChild(fxSep);
+
+      const fxItems: Array<{
+        key: 'lowFog' | 'co2' | 'sparkulars' | 'lasers';
+        label: string;
+      }> = [
+        { key: 'lowFog', label: 'Fog' },
+        { key: 'co2', label: 'CO2' },
+        { key: 'sparkulars', label: 'Sparks' },
+        { key: 'lasers', label: 'Laser' },
+      ];
+      for (const item of fxItems) {
+        const fxBtn = document.createElement('button');
+        fxBtn.type = 'button';
+        fxBtn.className = 'haze-bar-btn';
+        fxBtn.dataset.fxKey = item.key;
+        fxBtn.textContent = item.label;
+        fxBtn.onclick = () => {
+          if (!this.atmosphere) return;
+          const st = this.atmosphere.getState();
+          const cur = st[item.key];
+          this.atmosphere.applyPatch({ [item.key]: cur > 0.05 ? 0 : 1 });
+          this.updateHazeBarButtons();
+        };
+        bar.appendChild(fxBtn);
+      }
+      if (this.windowTicket) {
+        const release = document.createElement('button');
+        release.type = 'button';
+        release.className = 'haze-bar-btn';
+        release.textContent = 'Release aim';
+        release.onclick = () => void this.windowAim('/api/viz/aim/release', {}, 'Aim released.');
+        bar.appendChild(release);
+      }
+    }
 
     this.updateHazeBarButtons();
   }
 
   private updateHazeBarButtons(): void {
     if (!this.hazeBarEl) return;
+    const atmosState = this.atmosphere?.getState();
+    const hazerAuto = atmosState?.hazerAuto ?? false;
+    const hasHazer = (atmosState?.hazerFixtureCount ?? 0) > 0;
     const buttons =
       this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
     for (const btn of buttons) {
-      if (btn.dataset.hazePreset) {
-        btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+      if (btn.dataset.hazeAuto) {
+        btn.style.display = hasHazer || hazerAuto ? '' : 'none';
+        btn.classList.toggle('active', hazerAuto);
+      } else if (btn.dataset.hazePreset) {
+        btn.classList.toggle(
+          'active',
+          !hazerAuto && btn.dataset.hazePreset === this.hazePreset
+        );
       } else if (btn.dataset.action === 'aim') {
         btn.classList.toggle('active', this.aimMode);
+      } else if (btn.dataset.action === 'crowd') {
+        const labelMap: Record<CrowdDensityPreset, string> = {
+          off: 'Crowd: Off',
+          light: 'Crowd: Light',
+          medium: 'Crowd: Med',
+          packed: 'Crowd: Full',
+        };
+        btn.textContent = labelMap[this.crowdDensityPreset];
+        btn.classList.toggle('active', this.crowdDensityPreset !== 'off');
+      } else if (btn.dataset.fxKey && atmosState) {
+        const key = btn.dataset.fxKey as 'lowFog' | 'co2' | 'sparkulars' | 'lasers';
+        btn.classList.toggle('active', atmosState[key] > 0.05);
       }
     }
   }
@@ -1714,11 +2134,12 @@ class VizApp {
       this.hazeBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
     }
     if (this.mediaBarEl) {
-      this.mediaBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
+      this.mediaBarEl.style.display =
+        !hide && this.showMediaBar ? 'flex' : 'none';
     }
     if (this.pathPopoverEl) {
       this.pathPopoverEl.style.display =
-        !hide && this.showHazeBar && this.pathPopoverOpen ? 'flex' : 'none';
+        !hide && this.showMediaBar && this.pathPopoverOpen ? 'flex' : 'none';
     }
     if (this.hudEl) {
       this.hudEl.style.display =
@@ -1726,6 +2147,12 @@ class VizApp {
     }
     if (this.labelsEl) {
       this.labelsEl.style.display = hide ? 'none' : 'block';
+    }
+    if (this.statusPillEl) {
+      this.statusPillEl.style.display =
+        !hide && this.hostMode === 'window' && this.statusText.length > 0
+          ? 'flex'
+          : 'none';
     }
     if (this.aimReadoutEl) {
       if (hide) {
@@ -1780,10 +2207,55 @@ class VizApp {
     this.updateMediaBarUi(clock);
   }
 
+  private updateStatusPill(
+    state:
+      | 'disconnected'
+      | 'connecting'
+      | 'connected'
+      | 'idle'
+      | 'live'
+      | 'patchMismatch'
+      | 'outputLost',
+    source?: string,
+    message?: string
+  ): void {
+    if (this.hostMode !== 'window') return;
+    if (state === 'live') {
+      const label = message && message.trim().length > 0 ? message : source ?? 'SX Player';
+      this.statusText = `Live: ${label}`;
+      this.statusTone = 'live';
+    } else if (state === 'idle') {
+      this.statusText = message && message.trim().length > 0 ? message : 'Idle';
+      this.statusTone = 'neutral';
+    } else if (state === 'connecting') {
+      this.statusText = 'Connecting to live stream...';
+      this.statusTone = 'neutral';
+    } else if (state === 'connected') {
+      this.statusText = 'Connected';
+      this.statusTone = 'live';
+    } else if (state === 'patchMismatch' || state === 'outputLost') {
+      this.statusText = message && message.trim().length > 0 ? message : state;
+      this.statusTone = 'warn';
+    } else {
+      this.statusText = 'Stream disconnected';
+      this.statusTone = 'warn';
+    }
+
+    if (this.statusPillEl) {
+      this.statusPillEl.textContent = this.statusText;
+      this.statusPillEl.classList.toggle('live', this.statusTone === 'live');
+      this.statusPillEl.classList.toggle('warn', this.statusTone === 'warn');
+      this.statusPillEl.style.display =
+        !this.presentationMode && !this.contextLost && this.statusText.length > 0
+          ? 'flex'
+          : 'none';
+    }
+  }
+
   private buildMediaBar(): void {
     const bar = this.mediaBarEl;
     if (!bar) return;
-    if (!this.showHazeBar) {
+    if (!this.showMediaBar) {
       bar.style.display = 'none';
       return;
     }

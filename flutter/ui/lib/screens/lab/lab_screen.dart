@@ -7,10 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
+import '../../page_store.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../cues/hotkeys.dart';
+import '../viz/live_viz_dock.dart';
 import 'compare_card.dart';
 import 'hand_later.dart';
 import 'lab_board.dart';
@@ -98,6 +100,10 @@ class _LabScreenState extends State<LabScreen> {
   var _test = false;
   var _arranging = false;
   var _gigHelp = false;
+  static const _dockPreference = 'sxh_live_show_3d';
+  PageStore? _pageStore;
+  var _show3d = false;
+  var _dockPreferenceChanged = false;
   String? _busy;
 
   Timer? _poll;
@@ -121,6 +127,7 @@ class _LabScreenState extends State<LabScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadDockPreference());
     HardwareKeyboard.instance.addHandler(_onKey);
     final f = widget.fixture;
     if (f != null) {
@@ -135,6 +142,28 @@ class _LabScreenState extends State<LabScreen> {
     _made = _app.madeScenes.length;
     _app.addListener(_onApp);
     _onApp();
+  }
+
+  Future<void> _loadDockPreference() async {
+    final PageStore store;
+    try {
+      store = await openPageStore();
+    } on Exception {
+      return;
+    }
+    if (!mounted) return;
+    _pageStore = store;
+    if (_dockPreferenceChanged) {
+      store.set(_dockPreference, _show3d ? '1' : '0');
+    } else if (store.get(_dockPreference) == '1') {
+      setState(() => _show3d = true);
+    }
+  }
+
+  void _toggleDock() {
+    setState(() => _show3d = !_show3d);
+    _dockPreferenceChanged = true;
+    _pageStore?.set(_dockPreference, _show3d ? '1' : '0');
   }
 
   @override
@@ -944,48 +973,74 @@ class _LabScreenState extends State<LabScreen> {
   // ---- building
 
   @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      // The board is cut into rows of tiles, so it needs its width before
-      // [ScreenBody] lays it out.
-      LayoutBuilder(
-        builder: (context, box) => ScreenBody(
-          children: [
-            _top(),
-            if (_running && _board != null) ...[
-              SxCard(
-                child: BpmCard(live: _live, input: _bpmInput, focus: _bpmFocus, onTap: _tap, onSet: _setBpm, onSync: () => _cmd(LabCmd.sync, quiet: true)),
-              ),
-              SxCard(
-                child: FadersCard(live: _live, faders: _board!.faders, onMove: _moveFader),
-              ),
-            ],
-            if (_board != null && !_arranging) const HotkeysCard(tab: 'lab'),
-            if (_arranging) _arrangeBar(),
-            _boardCard(_boardWidth(context, box.maxWidth)),
-            const CompareCard(),
-          ],
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final docked = _show3d && app.tab == 'lab' && !app.vizPoppedOut;
+    return Stack(
+      children: [
+        // The board is cut into rows of tiles, so it needs its width before
+        // [ScreenBody] lays it out.
+        LayoutBuilder(
+          builder: (context, box) {
+            final width = box.maxWidth - 2 * sxSide(context);
+            final beside = docked && width >= 940;
+            final boardWidth = beside ? (width - 16) * .6 : width;
+            final board = _boardCard(boardWidth - 40);
+            final scene = app.vizScene;
+            final dock = docked
+                ? SizedBox(
+                    key: const ValueKey('live-viz-dock'),
+                    height: beside ? 460 : (width * .75).clamp(240.0, 430.0),
+                    child: LiveVizDock(key: ValueKey(scene), client: app.client, venueId: scene.venueId, rigId: scene.rigId),
+                  )
+                : null;
+            return ScreenBody(
+              children: [
+                _top(),
+                if (_running && _board != null) ...[
+                  SxCard(
+                    child: BpmCard(live: _live, input: _bpmInput, focus: _bpmFocus, onTap: _tap, onSet: _setBpm, onSync: () => _cmd(LabCmd.sync, quiet: true)),
+                  ),
+                  SxCard(
+                    child: FadersCard(live: _live, faders: _board!.faders, onMove: _moveFader),
+                  ),
+                ],
+                if (_board != null && !_arranging) const HotkeysCard(tab: 'lab'),
+                if (_arranging) _arrangeBar(),
+                if (beside && dock != null)
+                  SliverCrossAxisGroup(
+                    slivers: [
+                      SliverCrossAxisExpanded(flex: 3, sliver: board is SxListCard ? board : SliverToBoxAdapter(child: board)),
+                      const SliverConstrainedCrossAxis(maxExtent: 16, sliver: SliverToBoxAdapter()),
+                      SliverCrossAxisExpanded(
+                        flex: 2,
+                        sliver: SliverToBoxAdapter(child: RepaintBoundary(child: dock)),
+                      ),
+                    ],
+                  )
+                else ...[
+                  board,
+                  ?dock,
+                ],
+                const CompareCard(),
+              ],
+            );
+          },
         ),
-      ),
-      // The old page's busy veil, without its spinner.
-      if (_busy != null)
-        Positioned.fill(
-          child: ColoredBox(
-            color: Sx.bg.withValues(alpha: .7),
-            child: Center(
-              child: SxCard(
-                child: Text(_busy!, style: TextStyle(fontSize: 15, color: Sx.text)),
+        // The old page's busy veil, without its spinner.
+        if (_busy != null)
+          Positioned.fill(
+            child: ColoredBox(
+              color: Sx.bg.withValues(alpha: .7),
+              child: Center(
+                child: SxCard(
+                  child: Text(_busy!, style: TextStyle(fontSize: 15, color: Sx.text)),
+                ),
               ),
             ),
           ),
-        ),
-    ],
-  );
-
-  /// The width inside the board card on a screen [screen] wide, worked out
-  /// the way [ScreenBody] places its cards.
-  static double _boardWidth(BuildContext context, double screen) {
-    return screen - 2 * sxSide(context) - 40;
+      ],
+    );
   }
 
   Widget _top() => SxCard(
@@ -1035,6 +1090,8 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ),
         const SizedBox(height: 14),
+        MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock),
+        const SizedBox(height: 12),
         _controls(),
         _messages(),
       ],

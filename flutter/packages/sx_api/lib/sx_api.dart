@@ -2,6 +2,7 @@
 library;
 
 export 'src/viz.dart';
+export 'src/viz_paperwork.dart';
 
 export 'src/auto.dart';
 export 'src/apc.dart';
@@ -37,3 +38,4 @@ export 'src/effects.dart';
 export 'src/cues.dart';
 export 'src/fixture_library.dart';
 export 'src/viz_window.dart';
+export 'src/viz_exchange.dart';

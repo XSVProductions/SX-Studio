@@ -29,9 +29,15 @@ const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
 const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
 const qualityMod = await loadTsModule('src/quality.ts');
+const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
+
+const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
+
+const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1352,6 +1358,458 @@ runTest('I1b integration: V1 sACN/Art-Net/player source names and Codex aim.dart
     globalThis.window = prevWindow;
     globalThis.WebSocket = prevWS;
   }
+});
+
+runTest('host=window ticket parsing, mock isolation, URL scrubbing, and host=dock lower auto tier', () => {
+  // 1. Pop-out window with one-time ticket runs live stream, never MockShowAnimator
+  const winTicket = configMod.parseVizQueryConfig(
+    '?host=window&tier=ultra&ticket=0123456789abcdef01234567'
+  );
+  assert.equal(winTicket.host, 'window');
+  assert.equal(winTicket.mock, false);
+  assert.equal(winTicket.requestedTier, 'ultra');
+  assert.equal(
+    winTicket.initialStreamPath,
+    '/api/viz/stream?ticket=0123456789abcdef01234567'
+  );
+  assert.equal(winTicket.standaloneHud, false);
+  assert.equal(winTicket.showMediaBar, true);
+
+  // 2. Pop-out window with encoded streamPath works and rejects cross-origin paths
+  const winStreamPath = configMod.parseVizQueryConfig(
+    '?host=window&streamPath=%2Fapi%2Fviz%2Fstream%3Fticket%3Ddeadbeefcafe'
+  );
+  assert.equal(winStreamPath.mock, false);
+  assert.equal(winStreamPath.initialStreamPath, '/api/viz/stream?ticket=deadbeefcafe');
+
+  const evilPath = configMod.parseVizQueryConfig(
+    '?host=window&streamPath=https://evil.example/api/viz/stream?ticket=abc1234567'
+  );
+  assert.equal(evilPath.initialStreamPath, null);
+  assert.equal(evilPath.mock, false);
+
+  const protoRel = configMod.parseVizQueryConfig('?host=window&streamPath=//evil.example/ws');
+  assert.equal(protoRel.initialStreamPath, null);
+
+  // 3. Explicit mock=1 and standalone keep mock; host=window without mock never runs demo
+  assert.equal(configMod.parseVizQueryConfig('?host=window').mock, false);
+  assert.equal(configMod.parseVizQueryConfig('?host=window&mock=1').mock, true);
+  assert.equal(configMod.parseVizQueryConfig('').mock, true);
+  assert.equal(configMod.parseVizQueryConfig('?ticket=0123456789abcdef').mock, false);
+
+  // 4. Ticket scrubbing preserves non-secret params
+  const scrubbed = configMod.stripTicketFromUrl(
+    'http://127.0.0.1:47351/viz/index.html?host=window&tier=ultra&ticket=0123456789abcdef'
+  );
+  assert.equal(scrubbed.includes('ticket'), false);
+  assert.equal(scrubbed.includes('host=window'), true);
+  assert.equal(scrubbed.includes('tier=ultra'), true);
+
+  // 5. host=dock compact config (no side panels, no media bar, no mock)
+  const dockCfg = configMod.parseVizQueryConfig('?host=dock');
+  assert.equal(dockCfg.host, 'dock');
+  assert.equal(dockCfg.mock, false);
+  assert.equal(dockCfg.standaloneHud, false);
+  assert.equal(dockCfg.showHazeBar, true);
+  assert.equal(dockCfg.showMediaBar, false);
+
+  // 6. host=dock lowers Auto tier (never Ultra; Balanced on medium/wide dock, Lite on small dock)
+  const strongCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (AMD, AMD Radeon Pro 5500M, D3D11)',
+    maxTextureUnits: 32,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      host: 'window',
+    }),
+    'ultra'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 640,
+      viewportHeight: 700,
+      host: 'dock',
+    }),
+    'balanced'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(strongCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 520,
+      viewportHeight: 380,
+      host: 'dock',
+    }),
+    'lite'
+  );
+});
+
+runTest('G5 venue objects: ref resolution, scene.objects adaptation, crowd Lite cap, and mirror ball beam hits', () => {
+  // 1. Built-in bare IDs, builtin: prefix, upload/ and file: external refs
+  const dj = venueObjectsMod.resolveVenueObjectRef('dj_booth');
+  assert.deepEqual(dj, {
+    kind: 'builtin',
+    builtinId: 'dj_booth',
+    glbUrl: './assets/models/dj_booth.glb',
+  });
+  const ball = venueObjectsMod.resolveVenueObjectRef('mirror_ball');
+  assert.deepEqual(ball, {
+    kind: 'builtin',
+    builtinId: 'mirror_ball',
+    glbUrl: null,
+  });
+  const prefixed = venueObjectsMod.resolveVenueObjectRef('builtin:table_long');
+  assert.deepEqual(prefixed, {
+    kind: 'builtin',
+    builtinId: 'table_long',
+    glbUrl: null,
+  });
+  const upGlb = venueObjectsMod.resolveVenueObjectRef('upload/venue-arch-01.glb');
+  assert.deepEqual(upGlb, {
+    kind: 'external',
+    format: 'gltf',
+    url: '/viz/models/venue-arch-01.glb',
+  });
+  const upObj = venueObjectsMod.resolveVenueObjectRef('upload/custom_stage.obj');
+  assert.deepEqual(upObj, {
+    kind: 'external',
+    format: 'obj',
+    url: '/viz/models/custom_stage.obj',
+  });
+  const fileObj = venueObjectsMod.resolveVenueObjectRef('file:prop_02.obj');
+  assert.deepEqual(fileObj, {
+    kind: 'external',
+    format: 'obj',
+    url: '/api/viz/models/prop_02.obj',
+  });
+
+  // Strict security rejections
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('upload/../secret.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('https://evil.example/x.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('//evil.example/x.glb'), null);
+  assert.equal(venueObjectsMod.resolveVenueObjectRef('upload/bad.exe'), null);
+
+  // 2. Scene envelope adapts scene.objects with canonical modelRef and defaults
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 2,
+    patchRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      models: [],
+      structures: [],
+      crowdDensity: 'medium',
+      objects: [
+        {
+          id: 'obj-ball',
+          name: 'Center Mirror Ball',
+          modelRef: 'mirror_ball',
+          position: [0, 3.6, 0],
+        },
+        {
+          id: 'obj-custom',
+          name: 'Custom Arch',
+          model: 'upload/arch_01.glb',
+          position: [0, 0, 5],
+          scale: [1.2, 1.2, 1.2],
+          color: '#d4af37',
+          visible: true,
+        },
+      ],
+      fixtures: [],
+    },
+  });
+  assert.equal(adapted.crowdDensity, 'medium');
+  assert.equal(adapted.objects?.length, 2);
+  assert.equal(adapted.objects?.[0].modelRef, 'mirror_ball');
+  assert.deepEqual(adapted.objects?.[0].rotation, [0, 0, 0, 1]);
+  assert.deepEqual(adapted.objects?.[0].scale, [1, 1, 1]);
+  assert.equal(adapted.objects?.[0].visible, true);
+  assert.equal(adapted.objects?.[1].modelRef, 'upload/arch_01.glb');
+  assert.equal(adapted.objects?.[1].color, '#d4af37');
+
+  // 3. Crowd density obeys Phone Lite <= 12 guardrail
+  assert.equal(venueObjectsMod.computeCrowdCount('off', 'ultra'), 0);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'lite') <= 12);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'lite') >= 8);
+  assert.ok(venueObjectsMod.computeCrowdCount('packed', 'ultra') >= 30);
+
+  // 4. Mirror ball beam hit detection
+  const ballPos = { x: 0, y: 3.5, z: 0 };
+  const hittingSlot = {
+    intensity: 14,
+    rangeM: 16,
+    lensRadiusM: 0.08,
+    outerAngleRad: 0.22,
+    colorA: [0.2, 0.7, 1.0],
+    fixture: {
+      worldPos: { x: 0, y: 3.5, z: 4.0 },
+      worldDir: { x: 0, y: 0, z: -1 },
+    },
+  };
+  const missingSlot = {
+    intensity: 14,
+    rangeM: 16,
+    lensRadiusM: 0.08,
+    outerAngleRad: 0.12,
+    colorA: [1.0, 0.2, 0.2],
+    fixture: {
+      worldPos: { x: 0, y: 3.5, z: 4.0 },
+      worldDir: { x: 0, y: 0, z: 1 },
+    },
+  };
+  const hitRes = venueObjectsMod.computeMirrorBallBeamHits(ballPos, 0.28, [hittingSlot]);
+  assert.ok(hitRes.totalEnergy > 0.2);
+  assert.equal(hitRes.colors.length, 1);
+  const missRes = venueObjectsMod.computeMirrorBallBeamHits(ballPos, 0.28, [missingSlot]);
+  assert.equal(missRes.totalEnergy, 0);
+  assert.equal(missRes.colors.length, 0);
+
+  // 5. Bridge validates view.options.crowdDensity
+  const crowdPresetMsg = bridge.validateInboundMessage({
+    type: 'view.options',
+    crowdDensity: 'packed',
+  });
+  assert.deepEqual(crowdPresetMsg, { type: 'view.options', crowdDensity: 'packed' });
+  const crowdNumMsg = bridge.validateInboundMessage({
+    type: 'view.options',
+    crowdDensity: 1.5,
+  });
+  assert.deepEqual(crowdNumMsg, { type: 'view.options', crowdDensity: 1 });
+});
+
+runTest('G6 LED walls and screens: media URL validation, pixel-map bounce color, pattern generator, and screen.set bridge', () => {
+  // 1. Media URL security validation
+  assert.equal(ledMod.validateScreenMediaUrl('/viz/media/backdrop.png'), '/viz/media/backdrop.png');
+  assert.equal(ledMod.validateScreenMediaUrl('./assets/backdrop.webp'), './assets/backdrop.webp');
+  assert.equal(ledMod.validateScreenMediaUrl('demo://video'), 'demo://video');
+  assert.equal(
+    ledMod.validateScreenMediaUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+  assert.equal(ledMod.validateScreenMediaUrl('https://evil.example/video.mp4'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('//evil.example/a.png'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('/viz/../secret.png'), null);
+  assert.equal(ledMod.validateScreenMediaUrl('javascript:alert(1)'), null);
+
+  // 2. Average RGB & luminance for room bounce illumination
+  const bounce = ledMod.computeAverageRgb([
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 1, 1],
+  ]);
+  assert.ok(Math.abs(bounce.color[0] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.color[1] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.color[2] - 0.5) < 1e-5);
+  assert.ok(Math.abs(bounce.luminance - 0.5) < 1e-4);
+
+  // 3. Procedural pixel-mapped pattern generator outputs non-zero RGBA bytes + bounce sample
+  const bytes = new Uint8Array(16 * 8 * 4);
+  const patSample = ledMod.generatePatternPixels('spectrum', 16, 8, 1.25, bytes);
+  assert.ok(patSample.luminance > 0.05);
+  assert.equal(bytes[3], 255);
+
+  // 4. SceneEnvelope adapts scene.screens cleanly
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      models: [],
+      structures: [],
+      fixtures: [],
+      screens: [
+        {
+          id: 'main_led',
+          name: 'Main LED Wall',
+          position: [0, 0.5, 9.2],
+          rotation: [0, 0, 0, 1],
+          width: 6.0,
+          height: 3.0,
+          cols: 48,
+          rows: 24,
+          mode: 'pattern',
+          pattern: 'wave',
+          lightRoom: true,
+        },
+      ],
+    },
+  });
+  assert.equal(adapted.screens?.length, 1);
+  assert.equal(adapted.screens?.[0].width, 6.0);
+  assert.equal(adapted.screens?.[0].mode, 'pattern');
+  assert.equal(adapted.screens?.[0].lightRoom, true);
+
+  // 5. Bridge validates screen.set inbound message and drops unsafe external URLs
+  const validMsg = bridge.validateInboundMessage({
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'video',
+    mediaUrl: 'demo://video',
+    brightness: 1.6,
+    lightRoom: true,
+  });
+  assert.deepEqual(validMsg, {
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'video',
+    mediaUrl: 'demo://video',
+    brightness: 1.6,
+    lightRoom: true,
+  });
+  const blockedUrlMsg = bridge.validateInboundMessage({
+    type: 'screen.set',
+    screenId: 'main_led',
+    mode: 'image',
+    mediaUrl: 'https://evil.example/hack.png',
+  });
+  assert.equal(blockedUrlMsg.mediaUrl, undefined);
+});
+
+runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atmosphere.set bridge validation', () => {
+  // 1. Hazer fixture detection reads live DMX dimmer from haze machines only
+  const fixtures = [
+    { fixtureId: 'mh_1', member: 0, name: 'Hybrid Spot 1', modelId: 'spot_1' },
+    { fixtureId: 'fx_hazer', member: 0, name: 'MDG ATMe Hazer', modelId: 'hazer_atme' },
+    { fixtureId: 'fx_fog2', member: 0, name: 'Stage Fogger', modelId: 'antari_z' },
+  ];
+  const states = new Map([
+    ['mh_1:0', { dimmer: 1.0 }],
+    ['fx_hazer:0', { dimmer: 0.78 }],
+    ['fx_fog2:0', { dimmer: 0.35 }],
+  ]);
+  const hazer = atmosMod.detectHazerFixtureOutput(fixtures, states);
+  assert.equal(hazer.found, 2);
+  assert.ok(Math.abs(hazer.output - 0.78) < 1e-5);
+
+  // Non-hazer rig returns found=0
+  const none = atmosMod.detectHazerFixtureOutput([fixtures[0]], states);
+  assert.equal(none.found, 0);
+  assert.equal(none.output, 0);
+
+  // 2. Smooth haze accumulation rises faster than it dissipates
+  let density = 0.1;
+  for (let i = 0; i < 10; i++) {
+    density = atmosMod.stepHazerDensity(density, 1.0, 0.25);
+  }
+  assert.ok(density > 0.5, `expected hazer rise > 0.5, got ${density}`);
+  const afterPump = density;
+  for (let i = 0; i < 10; i++) {
+    density = atmosMod.stepHazerDensity(density, 0.0, 0.25);
+  }
+  assert.ok(density < afterPump && density > 0.3, `expected gentle dissipation, got ${density}`);
+
+  // 3. Bridge validates atmosphere.set inbound message
+  const msg = bridge.validateInboundMessage({
+    type: 'atmosphere.set',
+    hazerAuto: true,
+    hazerOutput: 1.4,
+    lowFog: true,
+    co2: 0.85,
+    sparkulars: true,
+    lasers: 0.9,
+    laserPattern: 'tunnel',
+    laserColor: [0.1, 1.2, -0.2],
+  });
+  assert.deepEqual(msg, {
+    type: 'atmosphere.set',
+    hazerAuto: true,
+    hazerOutput: 1,
+    lowFog: 1,
+    co2: 0.85,
+    sparkulars: 1,
+    lasers: 0.9,
+    laserPattern: 'tunnel',
+    laserColor: [0.1, 1, 0],
+  });
+  const badPat = bridge.validateInboundMessage({
+    type: 'atmosphere.set',
+    laserPattern: 'invalid',
+  });
+  assert.equal(badPat.laserPattern, undefined);
+
+  // 4. Manual haze override sticks even when a live haze machine fixture is active,
+  //    and explicitly re-enabling auto hands control back cleanly
+  let ctrl = {
+    hazerAuto: false,
+    hazerManualOverride: false,
+    hazerOutput: 0,
+    hazerDensity: 0.1,
+  };
+  const liveHazer = { found: 1, output: 0.85 };
+  // Initial auto pickup when live hazer fixture is detected
+  ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 0.25);
+  assert.equal(ctrl.hazerAuto, true);
+  assert.equal(ctrl.hazerManualOverride, false);
+  assert.ok(ctrl.hazerDensity > 0.1);
+
+  // User clicks Haze Off -> explicit manual override disables hazerAuto
+  ctrl = {
+    ...ctrl,
+    hazerAuto: false,
+    hazerManualOverride: true,
+    hazerDensity: 0.0,
+  };
+  for (let i = 0; i < 60; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 1 / 30);
+    assert.equal(ctrl.hazerAuto, false);
+    assert.equal(ctrl.hazerManualOverride, true);
+    assert.equal(ctrl.hazerDensity, 0.0);
+    assert.equal(ctrl.hazeDriven, false);
+  }
+  assert.equal(ctrl.hazerFixtureCount, 1);
+  assert.equal(ctrl.hazerOutput, 0.85);
+
+  // User clicks Auto -> clears manual override and live hazer resumes driving haze
+  ctrl = {
+    ...ctrl,
+    hazerAuto: true,
+    hazerManualOverride: false,
+  };
+  for (let i = 0; i < 12; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, liveHazer, 0.25);
+  }
+  assert.equal(ctrl.hazerAuto, true);
+  assert.ok(ctrl.hazerDensity > 0.4, `expected auto haze resume > 0.4, got ${ctrl.hazerDensity}`);
+});
+
+runTest('Merged venue scene keeps MVR model origins and promotes placed LED walls', () => {
+  const scene = protocol.adaptSceneEnvelope({
+    type: 'scene', version: 1, generation: 1, patchRevision: 1, sceneRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      structures: [], models: [], fixtures: [],
+      objects: [
+        { id: 'prop', modelRef: 'upload/abc.obj', position: [1, 0, 2], scale: [0.001, 0.1, 0.1], preserveModelOrigin: true },
+        { id: 'wall', modelRef: 'led_wall', position: [0, 1, 9], rotation: [0, 0, 0, 1], scale: [1.5, 1.2, 1] },
+      ],
+    },
+  });
+  const content = ledMod.resolveVenueScreens(scene.objects, scene.screens);
+  assert.deepEqual(content.objects.map((obj) => obj.id), ['prop']);
+  assert.equal(content.objects[0].preserveModelOrigin, true);
+  assert.equal(content.objects[0].scale[0], 0.001);
+  assert.equal(content.screens.length, 1);
+  assert.equal(content.screens[0].objectId, 'wall');
+  assert.deepEqual(content.screens[0].position, [0, 1, 9]);
+  assert.equal(content.screens[0].width, 6);
+  assert.equal(content.screens[0].height, 2.25 * 1.2);
+  const explicit = { ...content.screens[0], mode: 'image', mediaUrl: '/viz/assets/slide.webp' };
+  assert.deepEqual(ledMod.resolveVenueScreens(scene.objects, [explicit]).screens, [explicit]);
+  const hidden = scene.objects.map((obj) => obj.id === 'wall' ? { ...obj, visible: false } : obj);
+  assert.equal(ledMod.resolveVenueScreens(hidden, [explicit]).screens[0].visible, false);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -17,6 +18,7 @@ import '../sx/default_sx_app.dart';
 import '../sx/live_hold.dart';
 import '../sx/sx_app.dart';
 import '../ps_compat.dart';
+import '../viz/model_store.dart';
 import '../viz/stream.dart';
 import 'api.dart';
 import 'lifetime.dart';
@@ -232,16 +234,29 @@ class Engine {
   /// A phone's page carries its key back when it showed the current one.
   Handler _withWeb(Handler api, {required bool fromPhone}) {
     final web = config.webDir;
-    if (web == null || !Directory(web).existsSync()) return api;
-    final files = createStaticHandler(web, defaultDocument: 'index.html');
-    return (req) {
+    final files = web == null || !Directory(web).existsSync() ? null : createStaticHandler(web, defaultDocument: 'index.html');
+    return (req) async {
       final path = req.url.path;
+      if (find<VizModelStore>() case final models? when path.startsWith(VizModelStore.publicPath)) {
+        return fromPhone && !phones.on ? _text(403, 'Phone access is turned off in SX Studio.') : models.serve(req);
+      }
       // the old server's `switch ($path)` ignored case
       if (path.toLowerCase().startsWith('api/') || psEq(path, _brandPath)) return api(req);
+      if (files == null || web == null) return api(req);
       if (fromPhone && (path == '' || psEq(path, 'index.html')) && req.method == 'GET') {
         return phones.on ? phonePage(web, phones, req) : _text(403, 'Phone access is turned off in SX Studio.');
       }
-      return files(req);
+      final response = await files(req);
+      if (!path.startsWith('viz/') || response.statusCode != 200) return response;
+      final contentType = switch (path.split('.').last) {
+        'glb' => 'model/gltf-binary',
+        'gltf' => 'model/gltf+json',
+        'obj' => 'text/plain; charset=utf-8',
+        'webp' => 'image/webp',
+        'hdr' => 'application/octet-stream',
+        _ => null,
+      };
+      return contentType == null ? response : response.change(headers: {'content-type': contentType, 'cache-control': 'no-cache'});
     };
   }
 
@@ -278,7 +293,11 @@ class Engine {
     if (route == null) return _json({'ok': false, 'error': 'Unknown action.', 'out': ''}, 404);
     // the header, or `?t=` as the old page's `sendBeacon` sent it on leaving
     final key = req.headers['x-sx-token'] ?? '';
-    if (!fromPhone && !sameSecret(key.isEmpty ? req.url.queryParameters['t'] ?? '' : key, config.token)) {
+    final window = switch (path) {
+      '/api/viz/selection' || '/api/viz/selection/set' || '/api/viz/aim' || '/api/viz/aim/release' => find<VizStream>()?.windowSelection(req, phone: fromPhone),
+      _ => null,
+    };
+    if (!fromPhone && window == null && !sameSecret(key.isEmpty ? req.url.queryParameters['t'] ?? '' : key, config.token)) {
       return _json({'ok': false, 'error': 'Open SX Studio from its icon.', 'out': ''}, 403);
     }
     lifetime.touch();
@@ -287,7 +306,26 @@ class Engine {
 
     var body = const <String, Object?>{};
     if (req.method == 'POST') {
-      final text = await req.readAsString();
+      final String text;
+      final requestLimit = switch (route.path) {
+        VizModelStore.importPath => VizModelStore.maxRequestBytes,
+        '/api/viz/gdtf/import' || '/api/viz/mvr/import' => ((vizExchangeMaxBytes + 2) ~/ 3) * 4 + 4096,
+        _ => null,
+      };
+      if (requestLimit != null) {
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in req.read()) {
+          if (bytes.length + chunk.length > requestLimit) return _json({'ok': false, 'error': 'The uploaded file is too large.'}, 413);
+          bytes.add(chunk);
+        }
+        try {
+          text = utf8.decode(bytes.takeBytes());
+        } on FormatException {
+          return _json({'ok': false, 'error': 'The request is not valid JSON.'}, 400);
+        }
+      } else {
+        text = await req.readAsString();
+      }
       if (text.trim().isNotEmpty) {
         try {
           final decoded = jsonDecode(text);
@@ -297,6 +335,12 @@ class Engine {
           return _json({'ok': false, 'error': 'The request is not valid JSON.', 'out': ''}, 400);
         }
       }
+    }
+    if (window != null) {
+      if (find<VizStream>()?.windowSelection(req, phone: fromPhone) != window) {
+        return _json({'ok': false, 'error': 'The 3D window is disconnected.'}, 403);
+      }
+      if (path == '/api/viz/aim') body = {...body, 'venueId': window.venueId, 'rigId': window.rigId};
     }
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.

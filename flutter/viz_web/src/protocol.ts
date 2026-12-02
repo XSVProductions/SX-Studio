@@ -543,6 +543,16 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     const flatAddr = f.address > 0 ? f.address : 0;
     const universe = flatAddr > 0 ? Math.floor((flatAddr - 1) / 512) + 1 : 0;
     const channel = flatAddr > 0 ? ((flatAddr - 1) % 512) + 1 : 0;
+    const category = model?.category ?? 'moving_head';
+    const isIdentityQuat =
+      Math.abs(f.rotation[0]) < 1e-4 &&
+      Math.abs(f.rotation[1]) < 1e-4 &&
+      Math.abs(f.rotation[2]) < 1e-4 &&
+      Math.abs(Math.abs(f.rotation[3]) - 1) < 1e-4;
+    const isOverheadDefault =
+      (category === 'moving_head' || category === 'wash') &&
+      isIdentityQuat &&
+      (f.placement === 'approximate' || f.position[1] > s.room.height * 0.45);
     return {
       fixtureId: f.fixtureId,
       member: f.member,
@@ -550,10 +560,10 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       modelId: f.modelId,
       dmxAddress: channel || undefined,
       universe: universe || undefined,
-      category: model?.category ?? 'moving_head',
+      category,
       position: [...f.position] as Vec3,
       rotation: [...f.rotation] as Quaternion,
-      mount: 'world',
+      mount: isOverheadDefault ? 'hung' : 'world',
       panRangeDeg: model?.panRangeDeg ?? 540,
       tiltRangeDeg: model?.tiltRangeDeg ?? 270,
       minBeamDeg: model?.minBeamDeg ?? 6,

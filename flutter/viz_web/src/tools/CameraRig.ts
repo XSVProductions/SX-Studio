@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { CameraPresetName } from '../protocol';
+import type { CameraPresetName, ProtocolCameraSpec } from '../protocol';
 import type { RoomBounds } from '../scene/VenueScene';
 
 interface CameraTransition {
@@ -30,6 +30,7 @@ export class CameraRig {
     maxZ: 12,
   };
   private transition: CameraTransition | null = null;
+  private namedCameras: ProtocolCameraSpec[] = [];
   private readonly tmpBox = new THREE.Box3();
   private readonly tmpCenter = new THREE.Vector3();
   private readonly tmpSize = new THREE.Vector3();
@@ -74,6 +75,42 @@ export class CameraRig {
   public resize(width: number, height: number): void {
     this.camera.aspect = Math.max(0.1, width / Math.max(1, height));
     this.camera.updateProjectionMatrix();
+  }
+
+  public setNamedCameras(cameras: ProtocolCameraSpec[]): void {
+    this.namedCameras = cameras;
+  }
+
+  public applyNamedCamera(idOrName: string, animate = true): boolean {
+    const lower = idOrName.toLowerCase();
+    const found = this.namedCameras.find(
+      (c) => c.id.toLowerCase() === lower || c.name.toLowerCase() === lower
+    );
+    if (!found) return false;
+
+    const endPos = new THREE.Vector3(...found.position);
+    const endTarget = new THREE.Vector3(...found.target);
+    if (found.fovDeg >= 15 && found.fovDeg <= 100) {
+      this.camera.fov = found.fovDeg;
+      this.camera.updateProjectionMatrix();
+    }
+    if (!animate) {
+      this.transition = null;
+      this.camera.position.copy(endPos);
+      this.controls.target.copy(endTarget);
+      this.clampBounds();
+      this.controls.update();
+      return true;
+    }
+    this.transition = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget,
+      elapsed: 0,
+      duration: 0.36,
+    };
+    return true;
   }
 
   public applyPreset(

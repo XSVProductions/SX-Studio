@@ -1,9 +1,17 @@
 import type {
   CameraPresetName,
   FixtureKey,
+  FixturePosePatch,
   InboundMessage,
+  LabelMode,
+  MountKind,
   OutboundMessage,
+  PreviewGhostItem,
   RequestedTier,
+  SceneEnvelope,
+  SetupToolKind,
+  VenueSceneSpec,
+  VizMode,
 } from './protocol';
 
 declare global {
@@ -47,17 +55,85 @@ const VALID_TIERS = new Set<RequestedTier>([
   'ultra',
 ]);
 
+const VALID_LABEL_MODES = new Set<LabelMode>([
+  'off',
+  'name',
+  'id',
+  'address',
+  'selected',
+]);
+
+const VALID_MODES = new Set<VizMode>(['live', 'setup']);
+const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate']);
+const VALID_MOUNTS = new Set<MountKind>([
+  'hung',
+  'upright',
+  'floor',
+  'side',
+  'world',
+]);
+
+function isFiniteTuple3(v: unknown): v is [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    typeof v[0] === 'number' &&
+    typeof v[1] === 'number' &&
+    typeof v[2] === 'number' &&
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2])
+  );
+}
+
+function isFiniteTuple4(v: unknown): v is [number, number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 4 &&
+    typeof v[0] === 'number' &&
+    typeof v[1] === 'number' &&
+    typeof v[2] === 'number' &&
+    typeof v[3] === 'number' &&
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2]) &&
+    Number.isFinite(v[3])
+  );
+}
+
+/**
+ * Validates whether a window 'message' event comes from the trusted same-origin parent iframe.
+ */
+export function isTrustedIframeEvent(
+  eventSource: unknown,
+  eventOrigin: string,
+  selfWindow: unknown,
+  parentWindow: unknown,
+  selfOrigin: string
+): boolean {
+  if (!parentWindow || parentWindow === selfWindow) {
+    return false;
+  }
+  if (eventSource !== parentWindow) {
+    return false;
+  }
+  if (selfOrigin && selfOrigin !== 'null') {
+    return eventOrigin === selfOrigin;
+  }
+  return true;
+}
+
 /**
  * Bidirectional JSON bridge between the 3D renderer page and Flutter host.
  *
- * Outbound priority (per P0_BRIEF.md):
- *   1. window.chrome.webview.postMessage(s)
- *   2. window.webkit.messageHandlers.sx.postMessage(s)
- *   3. window.parent.postMessage(s, '*')
+ * Outbound priority:
+ *   1. window.chrome.webview.postMessage(s) (WebView2)
+ *   2. window.webkit.messageHandlers.sx.postMessage(s) (WKWebView)
+ *   3. window.parent.postMessage(s, targetOrigin) (same-origin iframe)
  *
  * Inbound channels:
- *   - window.sxViz.receive(jsonString)
- *   - window 'message' event (iframe / postMessage)
+ *   - window.sxViz.receive(jsonString) (desktop native WebViews)
+ *   - window 'message' event (restricted to same-origin window.parent)
  */
 export class VizBridge {
   private readonly handlers = new Set<InboundHandler>();
@@ -67,8 +143,15 @@ export class VizBridge {
   constructor() {
     this.onMessageBound = (ev: MessageEvent) => {
       if (this.disposed) return;
-      // Ignore messages originated from this same window in top-level standalone mode
-      if (ev.source === window && window.parent === window) {
+      if (
+        !isTrustedIframeEvent(
+          ev.source,
+          ev.origin,
+          window,
+          window.parent,
+          window.location.origin
+        )
+      ) {
         return;
       }
       this.handleRawInbound(ev.data);
@@ -111,7 +194,11 @@ export class VizBridge {
         typeof window.parent.postMessage === 'function' &&
         window.parent !== window
       ) {
-        window.parent.postMessage(payload, '*');
+        const origin =
+          window.location.origin && window.location.origin !== 'null'
+            ? window.location.origin
+            : '*';
+        window.parent.postMessage(payload, origin);
       }
     } catch (err) {
       console.error('[sxViz] bridge send failed:', err);
@@ -141,7 +228,7 @@ export class VizBridge {
       }
     }
 
-    const msg = this.validateInbound(parsed);
+    const msg = validateInboundMessage(parsed);
     if (!msg) return;
 
     for (const handler of this.handlers) {
@@ -152,76 +239,231 @@ export class VizBridge {
       }
     }
   }
+}
 
-  private validateInbound(value: unknown): InboundMessage | null {
-    if (!value || typeof value !== 'object') return null;
-    const obj = value as Record<string, unknown>;
-    const type = obj.type;
-    if (typeof type !== 'string') return null;
+export function validateInboundMessage(value: unknown): InboundMessage | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  const type = obj.type;
+  if (typeof type !== 'string') return null;
 
-    switch (type) {
-      case 'active.set': {
-        if (typeof obj.active !== 'boolean') return null;
-        return { type: 'active.set', active: obj.active };
-      }
-      case 'view.options': {
-        const out: InboundMessage = { type: 'view.options' };
-        if (
-          typeof obj.tier === 'string' &&
-          VALID_TIERS.has(obj.tier as RequestedTier)
-        ) {
-          out.tier = obj.tier as RequestedTier;
-        }
-        if (typeof obj.fpsCap === 'number' && Number.isFinite(obj.fpsCap)) {
-          out.fpsCap = obj.fpsCap;
-        }
-        if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
-          out.haze = Math.max(0, Math.min(1, obj.haze));
-        }
-        if (typeof obj.ambient === 'number' && Number.isFinite(obj.ambient)) {
-          out.ambient = Math.max(0, Math.min(1, obj.ambient));
-        }
-        if (typeof obj.exposure === 'number' && Number.isFinite(obj.exposure)) {
-          out.exposure = Math.max(0.2, Math.min(3.0, obj.exposure));
-        }
-        if (typeof obj.labels === 'boolean') {
-          out.labels = obj.labels;
-        }
-        if (typeof obj.lineMode === 'boolean') {
-          out.lineMode = obj.lineMode;
-        }
-        return out;
-      }
-      case 'camera.preset': {
-        if (
-          typeof obj.name === 'string' &&
-          VALID_PRESETS.has(obj.name as CameraPresetName)
-        ) {
-          return { type: 'camera.preset', name: obj.name as CameraPresetName };
-        }
-        return null;
-      }
-      case 'select.set': {
-        if (!Array.isArray(obj.ids)) return null;
-        const ids: FixtureKey[] = [];
-        for (const item of obj.ids) {
-          if (
-            item &&
-            typeof item === 'object' &&
-            typeof (item as Record<string, unknown>).fixtureId === 'string'
-          ) {
-            const rec = item as Record<string, unknown>;
-            const member =
-              typeof rec.member === 'number' && Number.isFinite(rec.member)
-                ? Math.max(0, Math.floor(rec.member))
-                : 0;
-            ids.push({ fixtureId: rec.fixtureId as string, member });
-          }
-        }
-        return { type: 'select.set', ids };
-      }
-      default:
-        return null;
+  switch (type) {
+    case 'active.set': {
+      if (typeof obj.active !== 'boolean') return null;
+      return { type: 'active.set', active: obj.active };
     }
+    case 'view.options': {
+      const out: InboundMessage = { type: 'view.options' };
+      if (
+        typeof obj.tier === 'string' &&
+        VALID_TIERS.has(obj.tier as RequestedTier)
+      ) {
+        out.tier = obj.tier as RequestedTier;
+      }
+      if (typeof obj.fpsCap === 'number' && Number.isFinite(obj.fpsCap)) {
+        out.fpsCap = Math.max(0, Math.min(120, obj.fpsCap));
+      }
+      if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
+        out.haze = Math.max(0, Math.min(1, obj.haze));
+      }
+      if (typeof obj.ambient === 'number' && Number.isFinite(obj.ambient)) {
+        out.ambient = Math.max(0, Math.min(1, obj.ambient));
+      }
+      if (typeof obj.exposure === 'number' && Number.isFinite(obj.exposure)) {
+        out.exposure = Math.max(0.2, Math.min(3.0, obj.exposure));
+      }
+      if (typeof obj.labels === 'boolean') {
+        out.labels = obj.labels;
+      }
+      if (
+        typeof obj.labelMode === 'string' &&
+        VALID_LABEL_MODES.has(obj.labelMode as LabelMode)
+      ) {
+        out.labelMode = obj.labelMode as LabelMode;
+      }
+      if (typeof obj.lineMode === 'boolean') {
+        out.lineMode = obj.lineMode;
+      }
+      return out;
+    }
+    case 'camera.preset': {
+      if (typeof obj.name === 'string') {
+        const trimmed = obj.name.trim();
+        if (
+          VALID_PRESETS.has(trimmed as CameraPresetName) ||
+          (trimmed.length > 0 && trimmed.length <= 64 && /^[a-zA-Z0-9 _-]+$/.test(trimmed))
+        ) {
+          return { type: 'camera.preset', name: trimmed };
+        }
+      }
+      return null;
+    }
+    case 'select.set': {
+      if (!Array.isArray(obj.ids)) return null;
+      const ids: FixtureKey[] = [];
+      for (const item of obj.ids) {
+        if (
+          item &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).fixtureId === 'string'
+        ) {
+          const rec = item as Record<string, unknown>;
+          const member =
+            typeof rec.member === 'number' && Number.isFinite(rec.member)
+              ? Math.max(0, Math.floor(rec.member))
+              : 0;
+          ids.push({ fixtureId: rec.fixtureId as string, member });
+        }
+      }
+      return { type: 'select.set', ids };
+    }
+    case 'mode.set': {
+      if (
+        typeof obj.mode === 'string' &&
+        VALID_MODES.has(obj.mode as VizMode)
+      ) {
+        return { type: 'mode.set', mode: obj.mode as VizMode };
+      }
+      return null;
+    }
+    case 'tool.set': {
+      if (
+        typeof obj.tool === 'string' &&
+        VALID_TOOLS.has(obj.tool as SetupToolKind)
+      ) {
+        return { type: 'tool.set', tool: obj.tool as SetupToolKind };
+      }
+      return null;
+    }
+    case 'scene': {
+      // Accepts a PROTOCOL.md SceneEnvelope pushed directly over the bridge
+      if (obj.version === 1 && obj.scene && typeof obj.scene === 'object') {
+        return {
+          type: 'scene.load',
+          envelope: obj as unknown as SceneEnvelope,
+        };
+      }
+      return null;
+    }
+    case 'scene.load': {
+      if (obj.envelope && typeof obj.envelope === 'object') {
+        return {
+          type: 'scene.load',
+          envelope: obj.envelope as SceneEnvelope,
+        };
+      }
+      if (obj.scene && typeof obj.scene === 'object') {
+        const sc = obj.scene as Record<string, unknown>;
+        if (sc.type === 'scene' && sc.version === 1 && sc.scene) {
+          return {
+            type: 'scene.load',
+            envelope: sc as unknown as SceneEnvelope,
+          };
+        }
+        if (sc.room && Array.isArray(sc.fixtures)) {
+          return {
+            type: 'scene.load',
+            scene: obj.scene as VenueSceneSpec,
+            revision: typeof obj.revision === 'number' ? obj.revision : undefined,
+            patchRevision:
+              typeof obj.patchRevision === 'number'
+                ? obj.patchRevision
+                : undefined,
+          };
+        }
+      }
+      return null;
+    }
+    case 'scene.patch': {
+      const patches: FixturePosePatch[] = [];
+      if (Array.isArray(obj.fixtures)) {
+        for (const item of obj.fixtures) {
+          if (!item || typeof item !== 'object') continue;
+          const r = item as Record<string, unknown>;
+          if (typeof r.fixtureId !== 'string') continue;
+          const patch: FixturePosePatch = {
+            fixtureId: r.fixtureId,
+            member:
+              typeof r.member === 'number' && Number.isFinite(r.member)
+                ? Math.max(0, Math.floor(r.member))
+                : 0,
+          };
+          if (isFiniteTuple3(r.position)) patch.position = r.position;
+          if (isFiniteTuple4(r.rotation)) patch.rotation = r.rotation;
+          if (
+            typeof r.mount === 'string' &&
+            VALID_MOUNTS.has(r.mount as MountKind)
+          ) {
+            patch.mount = r.mount as MountKind;
+          }
+          if (typeof r.parentId === 'string' || r.parentId === null) {
+            patch.parentId = r.parentId;
+          }
+          if (
+            typeof r.distanceAlongM === 'number' &&
+            Number.isFinite(r.distanceAlongM)
+          ) {
+            patch.distanceAlongM = r.distanceAlongM;
+          }
+          if (typeof r.hiddenByRig === 'boolean') {
+            patch.hiddenByRig = r.hiddenByRig;
+          }
+          if (typeof r.throwsLight === 'boolean') {
+            patch.throwsLight = r.throwsLight;
+          }
+          if (typeof r.locked === 'boolean') {
+            patch.locked = r.locked;
+          }
+          patches.push(patch);
+        }
+      }
+      return {
+        type: 'scene.patch',
+        revision: typeof obj.revision === 'number' ? obj.revision : undefined,
+        room:
+          obj.room && typeof obj.room === 'object'
+            ? (obj.room as Partial<VenueSceneSpec['room']>)
+            : undefined,
+        fixtures: patches,
+      };
+    }
+    case 'preview.ghost': {
+      if (!Array.isArray(obj.items)) return null;
+      const items: PreviewGhostItem[] = [];
+      for (const raw of obj.items) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        if (!isFiniteTuple3(r.position) || !isFiniteTuple4(r.rotation)) {
+          continue;
+        }
+        const mount: MountKind =
+          typeof r.mount === 'string' && VALID_MOUNTS.has(r.mount as MountKind)
+            ? (r.mount as MountKind)
+            : 'hung';
+        items.push({
+          label: typeof r.label === 'string' ? r.label : undefined,
+          position: r.position,
+          rotation: r.rotation,
+          mount,
+        });
+      }
+      return { type: 'preview.ghost', items };
+    }
+    case 'stream.open': {
+      if (typeof obj.streamPath !== 'string' || obj.streamPath.length === 0) {
+        return null;
+      }
+      const version = typeof obj.version === 'number' ? obj.version : 1;
+      return {
+        type: 'stream.open',
+        version,
+        streamPath: obj.streamPath,
+      };
+    }
+    case 'stream.close': {
+      return { type: 'stream.close' };
+    }
+    default:
+      return null;
   }
 }

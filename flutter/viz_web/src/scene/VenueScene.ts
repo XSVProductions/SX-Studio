@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { RoomSpec, TrussSpec } from '../protocol';
+import type {
+  FocusPointSpec,
+  RoomSpec,
+  StructurePropSpec,
+  TrussSpec,
+  VenueSceneSpec,
+} from '../protocol';
 
 export interface RoomBounds {
   minX: number;
@@ -11,8 +17,8 @@ export interface RoomBounds {
 }
 
 /**
- * Procedural banquet hall venue, dance floor, box trusses, totems, DJ booth,
- * and scale props.
+ * Data-driven venue builder: room, glossy dance floor, box trusses, totems,
+ * props (DJ booth, tables, stage), focus points, and Setup mode guides.
  *
  * Coordinates: metres, +Y up, +Z towards the front (DJ/stage),
  * origin (0, 0, 0) at dance floor centre on the floor.
@@ -24,27 +30,64 @@ export class VenueScene {
   public sceneVersion = 1;
 
   private room: RoomSpec;
+  private trusses: TrussSpec[] = [];
+  private setupMode = false;
+  private readonly contentGroup = new THREE.Group();
+  private readonly setupGuidesGroup = new THREE.Group();
   private readonly ambientLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.AmbientLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
-  constructor(room: RoomSpec, trusses: TrussSpec[]) {
-    this.room = { ...room };
+  constructor(spec: VenueSceneSpec) {
+    this.room = { ...spec.room };
     this.group.name = 'VenueScene';
+    this.contentGroup.name = 'VenueContent';
+    this.setupGuidesGroup.name = 'VenueSetupGuides';
+    this.setupGuidesGroup.visible = false;
 
     this.ambientLight = new THREE.HemisphereLight(0x8aa4cc, 0x2a241e, 0.35);
-    this.group.add(this.ambientLight);
-
     this.fillLight = new THREE.AmbientLight(0x283040, 0.25);
-    this.group.add(this.fillLight);
+    this.group.add(
+      this.ambientLight,
+      this.fillLight,
+      this.contentGroup,
+      this.setupGuidesGroup
+    );
 
-    this.buildRoom(room);
-    this.buildTrusses(trusses, room.height);
-    this.buildDjBoothAndProps(room);
+    this.rebuild(spec);
+  }
+
+  public rebuild(spec: VenueSceneSpec): void {
+    this.clearContent();
+    this.room = { ...spec.room };
+    this.trusses = spec.trusses.map((t) => ({
+      ...t,
+      position: [...t.position] as [number, number, number],
+    }));
+
+    this.buildRoom(this.room);
+    this.buildTrusses(this.trusses, this.room.height);
+    if (spec.props && spec.props.length > 0) {
+      this.buildCustomProps(spec.props);
+    } else {
+      this.buildDefaultBanquetProps(this.room);
+    }
+    this.buildSetupGuides(this.room, this.trusses, spec.focusPoints ?? []);
+    this.setupGuidesGroup.visible = this.setupMode;
+    this.sceneVersion++;
+  }
+
+  public setSetupMode(enabled: boolean): void {
+    this.setupMode = enabled;
+    this.setupGuidesGroup.visible = enabled;
   }
 
   public getRoom(): RoomSpec {
     return this.room;
+  }
+
+  public getTrusses(): TrussSpec[] {
+    return this.trusses;
   }
 
   public getRoomBounds(): RoomBounds {
@@ -65,6 +108,14 @@ export class VenueScene {
   }
 
   public dispose(): void {
+    this.clearContent();
+    this.ambientLight.dispose();
+    this.fillLight.dispose();
+  }
+
+  private clearContent(): void {
+    this.contentGroup.clear();
+    this.setupGuidesGroup.clear();
     for (const item of this.disposables) {
       item.dispose();
     }
@@ -134,10 +185,12 @@ export class VenueScene {
 
   private buildRoom(room: RoomSpec): void {
     const { width, length, height, danceFloorWidth, danceFloorLength } = room;
+    const dfOffX = room.danceFloorOffsetX ?? 0;
+    const dfOffZ = room.danceFloorOffsetZ ?? 0;
 
-    // Main banquet hall floor
+    // Main venue floor
     const floorTex = this.createFloorTexture('#22242a', '#16181e', 4);
-    floorTex.repeat.set(width / 2, length / 2);
+    floorTex.repeat.set(Math.max(1, width / 2), Math.max(1, length / 2));
     const floorMat = this.createStageMaterial({
       color: 0xffffff,
       map: floorTex,
@@ -148,51 +201,75 @@ export class VenueScene {
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.rotation.x = -Math.PI * 0.5;
     floorMesh.name = 'BanquetFloor';
-    this.group.add(floorMesh);
+    this.contentGroup.add(floorMesh);
 
-    // Glossy dance floor centred at origin (0, 0, 0)
-    const danceTex = this.createFloorTexture('#2b2d34', '#1d1f26', 4);
-    danceTex.repeat.set(danceFloorWidth / 2, danceFloorLength / 2);
-    const danceMat = this.createStageMaterial({
-      color: 0xffffff,
-      map: danceTex,
-      roughness: 0.18,
-      metalness: 0.14,
-    });
-    const danceGeo = this.track(
-      new THREE.PlaneGeometry(danceFloorWidth, danceFloorLength)
-    );
-    const danceMesh = new THREE.Mesh(danceGeo, danceMat);
-    danceMesh.rotation.x = -Math.PI * 0.5;
-    danceMesh.position.y = 0.005;
-    danceMesh.name = 'DanceFloor';
-    this.group.add(danceMesh);
+    // Glossy dance floor
+    if (danceFloorWidth > 0.2 && danceFloorLength > 0.2) {
+      const danceTex = this.createFloorTexture('#2b2d34', '#1d1f26', 4);
+      danceTex.repeat.set(
+        Math.max(1, danceFloorWidth / 2),
+        Math.max(1, danceFloorLength / 2)
+      );
+      const danceMat = this.createStageMaterial({
+        color: 0xffffff,
+        map: danceTex,
+        roughness: 0.18,
+        metalness: 0.14,
+      });
+      const danceGeo = this.track(
+        new THREE.PlaneGeometry(danceFloorWidth, danceFloorLength)
+      );
+      const danceMesh = new THREE.Mesh(danceGeo, danceMat);
+      danceMesh.rotation.x = -Math.PI * 0.5;
+      danceMesh.position.set(dfOffX, 0.005, dfOffZ);
+      danceMesh.name = 'DanceFloor';
+      this.contentGroup.add(danceMesh);
 
-    // Subtle brass trim around dance floor
-    const borderMat = this.createStageMaterial({
-      color: 0x5c5346,
-      roughness: 0.35,
-      metalness: 0.65,
-    });
-    const borderThick = 0.08;
-    const borderH = 0.012;
-    const bxGeo = this.track(
-      new THREE.BoxGeometry(danceFloorWidth + borderThick * 2, borderH, borderThick)
-    );
-    const bzGeo = this.track(
-      new THREE.BoxGeometry(borderThick, borderH, danceFloorLength)
-    );
-    const bFront = new THREE.Mesh(bxGeo, borderMat);
-    bFront.position.set(0, borderH * 0.5, danceFloorLength * 0.5 + borderThick * 0.5);
-    const bBack = new THREE.Mesh(bxGeo, borderMat);
-    bBack.position.set(0, borderH * 0.5, -(danceFloorLength * 0.5 + borderThick * 0.5));
-    const bLeft = new THREE.Mesh(bzGeo, borderMat);
-    bLeft.position.set(-(danceFloorWidth * 0.5 + borderThick * 0.5), borderH * 0.5, 0);
-    const bRight = new THREE.Mesh(bzGeo, borderMat);
-    bRight.position.set(danceFloorWidth * 0.5 + borderThick * 0.5, borderH * 0.5, 0);
-    this.group.add(bFront, bBack, bLeft, bRight);
+      const borderMat = this.createStageMaterial({
+        color: 0x5c5346,
+        roughness: 0.35,
+        metalness: 0.65,
+      });
+      const borderThick = 0.08;
+      const borderH = 0.012;
+      const bxGeo = this.track(
+        new THREE.BoxGeometry(
+          danceFloorWidth + borderThick * 2,
+          borderH,
+          borderThick
+        )
+      );
+      const bzGeo = this.track(
+        new THREE.BoxGeometry(borderThick, borderH, danceFloorLength)
+      );
+      const bFront = new THREE.Mesh(bxGeo, borderMat);
+      bFront.position.set(
+        dfOffX,
+        borderH * 0.5,
+        dfOffZ + danceFloorLength * 0.5 + borderThick * 0.5
+      );
+      const bBack = new THREE.Mesh(bxGeo, borderMat);
+      bBack.position.set(
+        dfOffX,
+        borderH * 0.5,
+        dfOffZ - (danceFloorLength * 0.5 + borderThick * 0.5)
+      );
+      const bLeft = new THREE.Mesh(bzGeo, borderMat);
+      bLeft.position.set(
+        dfOffX - (danceFloorWidth * 0.5 + borderThick * 0.5),
+        borderH * 0.5,
+        dfOffZ
+      );
+      const bRight = new THREE.Mesh(bzGeo, borderMat);
+      bRight.position.set(
+        dfOffX + danceFloorWidth * 0.5 + borderThick * 0.5,
+        borderH * 0.5,
+        dfOffZ
+      );
+      this.contentGroup.add(bFront, bBack, bLeft, bRight);
+    }
 
-    // Walls (facing inward so camera sees room interior cleanly)
+    // Walls (facing inward so single-sided walls cull cleanly from outside views)
     const wallMat = this.createStageMaterial({
       color: 0x3b3d44,
       roughness: 0.78,
@@ -220,23 +297,24 @@ export class VenueScene {
     rightWall.rotation.y = -Math.PI * 0.5;
     rightWall.name = 'RightWall';
 
-    this.group.add(frontWall, backWall, leftWall, rightWall);
+    this.contentGroup.add(frontWall, backWall, leftWall, rightWall);
 
-    // Architectural wall pilasters along left and right walls (catches uplights nicely)
+    // Architectural pilasters along side walls
     const pilasterMat = this.createStageMaterial({
       color: 0x464952,
       roughness: 0.72,
       metalness: 0.04,
     });
     const pilasterGeo = this.track(new THREE.BoxGeometry(0.18, height, 0.34));
-    const pilasterCount = 5;
+    const pilasterCount = Math.max(2, Math.min(8, Math.round(length / 4.8)));
     for (let i = 0; i < pilasterCount; i++) {
-      const z = -length * 0.4 + (i / (pilasterCount - 1)) * (length * 0.8);
+      const t = pilasterCount === 1 ? 0.5 : i / (pilasterCount - 1);
+      const z = -length * 0.4 + t * (length * 0.8);
       const pL = new THREE.Mesh(pilasterGeo, pilasterMat);
       pL.position.set(-width * 0.5 + 0.09, height * 0.5, z);
       const pR = new THREE.Mesh(pilasterGeo, pilasterMat);
       pR.position.set(width * 0.5 - 0.09, height * 0.5, z);
-      this.group.add(pL, pR);
+      this.contentGroup.add(pL, pR);
       this.shadowCasters.push(pL, pR);
     }
 
@@ -251,7 +329,7 @@ export class VenueScene {
     ceilMesh.position.y = height;
     ceilMesh.rotation.x = Math.PI * 0.5;
     ceilMesh.name = 'Ceiling';
-    this.group.add(ceilMesh);
+    this.contentGroup.add(ceilMesh);
   }
 
   private buildTrusses(trusses: TrussSpec[], roomHeight: number): void {
@@ -267,9 +345,14 @@ export class VenueScene {
     });
 
     for (const spec of trusses) {
-      const trussGroup = this.createBoxTrussMesh(spec, trussMat, steelMat, roomHeight);
+      const trussGroup = this.createBoxTrussMesh(
+        spec,
+        trussMat,
+        steelMat,
+        roomHeight
+      );
       trussGroup.name = spec.name;
-      this.group.add(trussGroup);
+      this.contentGroup.add(trussGroup);
       this.shadowCasters.push(trussGroup);
     }
   }
@@ -282,13 +365,20 @@ export class VenueScene {
   ): THREE.Group {
     const g = new THREE.Group();
     g.position.set(spec.position[0], spec.position[1], spec.position[2]);
+    if (spec.rotation) {
+      g.quaternion.set(
+        spec.rotation[0],
+        spec.rotation[1],
+        spec.rotation[2],
+        spec.rotation[3]
+      );
+    }
 
     const half = spec.size * 0.5;
     const chordR = 0.022;
     const braceR = 0.011;
-    const len = spec.length;
+    const len = Math.max(0.5, spec.length);
 
-    // Build truss along local X, then rotate if Z or vertical
     const localGroup = new THREE.Group();
     const chordGeo = this.track(
       new THREE.CylinderGeometry(chordR, chordR, len, 6, 1)
@@ -307,7 +397,6 @@ export class VenueScene {
       localGroup.add(chord);
     }
 
-    // Diagonal lacing + end squares via InstancedMesh for minimal draw calls
     const bays = Math.max(4, Math.round(len / (spec.size * 1.15)));
     const bayLen = len / bays;
     const diagLen = Math.hypot(bayLen, spec.size);
@@ -332,22 +421,18 @@ export class VenueScene {
       const flip = i % 2 === 0;
 
       const pairs: Array<[THREE.Vector3, THREE.Vector3]> = [
-        // Top face
         [
           pA.set(x0, half, flip ? -half : half).clone(),
           pB.set(x1, half, flip ? half : -half).clone(),
         ],
-        // Bottom face
         [
           pA.set(x0, -half, flip ? half : -half).clone(),
           pB.set(x1, -half, flip ? -half : half).clone(),
         ],
-        // Front face
         [
           pA.set(x0, flip ? -half : half, half).clone(),
           pB.set(x1, flip ? half : -half, half).clone(),
         ],
-        // Back face
         [
           pA.set(x0, flip ? half : -half, -half).clone(),
           pB.set(x1, flip ? -half : half, -half).clone(),
@@ -372,7 +457,6 @@ export class VenueScene {
       localGroup.rotation.y = Math.PI * 0.5;
     } else if (spec.orientation === 'vertical') {
       localGroup.rotation.z = Math.PI * 0.5;
-      // Heavy steel baseplate + top plate for totems
       const baseGeo = this.track(new THREE.BoxGeometry(0.68, 0.03, 0.68));
       const basePlate = new THREE.Mesh(baseGeo, steelMat);
       basePlate.position.set(0, -len * 0.5 + 0.015, 0);
@@ -381,7 +465,6 @@ export class VenueScene {
       topPlate.position.set(0, len * 0.5 + 0.01, 0);
       g.add(basePlate, topPlate);
     } else {
-      // Rigging cables from horizontal truss up to ceiling
       const dropH = Math.max(0.1, roomHeight - (spec.position[1] + half));
       const cableGeo = this.track(
         new THREE.CylinderGeometry(0.01, 0.01, dropH, 5, 1)
@@ -398,10 +481,60 @@ export class VenueScene {
     return g;
   }
 
-  private buildDjBoothAndProps(room: RoomSpec): void {
+  private buildCustomProps(props: StructurePropSpec[]): void {
+    const darkMat = this.createStageMaterial({
+      color: 0x1d2028,
+      roughness: 0.48,
+      metalness: 0.15,
+    });
+    const linenMat = this.createStageMaterial({
+      color: 0xb8bcc4,
+      roughness: 0.86,
+      metalness: 0.02,
+    });
+    const stageMat = this.createStageMaterial({
+      color: 0x262932,
+      roughness: 0.62,
+      metalness: 0.08,
+    });
+
+    for (const prop of props) {
+      let mesh: THREE.Mesh;
+      if (prop.kind === 'table_round') {
+        const radius = prop.width * 0.5;
+        const geo = this.track(
+          new THREE.CylinderGeometry(radius, radius * 1.04, prop.height, 18, 1)
+        );
+        mesh = new THREE.Mesh(geo, linenMat);
+      } else {
+        const geo = this.track(
+          new THREE.BoxGeometry(prop.width, prop.height, prop.depth)
+        );
+        const mat =
+          prop.kind === 'table_rect'
+            ? linenMat
+            : prop.kind === 'stage'
+              ? stageMat
+              : darkMat;
+        mesh = new THREE.Mesh(geo, mat);
+      }
+      mesh.position.set(
+        prop.position[0],
+        prop.position[1] + prop.height * 0.5,
+        prop.position[2]
+      );
+      if (prop.rotationY) {
+        mesh.rotation.y = prop.rotationY;
+      }
+      mesh.name = prop.name;
+      this.contentGroup.add(mesh);
+      this.shadowCasters.push(mesh);
+    }
+  }
+
+  private buildDefaultBanquetProps(room: RoomSpec): void {
     const frontZ = room.length * 0.5;
 
-    // DJ Booth at front (+Z) facing the dance floor (-Z)
     const boothGroup = new THREE.Group();
     boothGroup.name = 'DjBooth';
     const boothZ = frontZ - 2.3;
@@ -433,13 +566,11 @@ export class VenueScene {
     counter.position.y = 1.15;
     boothGroup.add(counter);
 
-    // Subtle metallic trim bar along DJ facade
     const trimGeo = this.track(new THREE.BoxGeometry(2.8, 0.04, 0.03));
     const trim = new THREE.Mesh(trimGeo, trimMat);
     trim.position.set(0, 0.95, -0.48);
     boothGroup.add(trim);
 
-    // Two PA speaker cabinets flanking DJ booth
     const spkGeo = this.track(new THREE.BoxGeometry(0.46, 1.35, 0.48));
     const spkL = new THREE.Mesh(spkGeo, facadeMat);
     spkL.position.set(-2.25, 0.675, 0.05);
@@ -447,10 +578,9 @@ export class VenueScene {
     spkR.position.set(2.25, 0.675, 0.05);
     boothGroup.add(spkL, spkR);
 
-    this.group.add(boothGroup);
+    this.contentGroup.add(boothGroup);
     this.shadowCasters.push(boothGroup);
 
-    // Round banquet tables on left & right wings for realistic shadows & scale
     const linenMat = this.createStageMaterial({
       color: 0xb8bcc4,
       roughness: 0.86,
@@ -459,24 +589,92 @@ export class VenueScene {
     const tableGeo = this.track(
       new THREE.CylinderGeometry(0.88, 0.92, 0.76, 18, 1)
     );
+    const sideX = Math.max(3.5, room.width * 0.35);
     const tablePositions: Array<[number, number]> = [
-      [-6.3, -4.5],
-      [-6.3, 1.5],
-      [6.3, -4.5],
-      [6.3, 1.5],
+      [-sideX, -4.5],
+      [-sideX, 1.5],
+      [sideX, -4.5],
+      [sideX, 1.5],
     ];
     for (const [tx, tz] of tablePositions) {
+      if (Math.abs(tx) > room.width * 0.5 - 1.1 || Math.abs(tz) > room.length * 0.5 - 1.5) {
+        continue;
+      }
       const table = new THREE.Mesh(tableGeo, linenMat);
       table.position.set(tx, 0.38, tz);
-      this.group.add(table);
+      this.contentGroup.add(table);
       this.shadowCasters.push(table);
     }
 
-    // Sweetheart table at the back edge of the dance floor (-Z)
-    const shGeo = this.track(new THREE.BoxGeometry(2.0, 0.78, 0.82));
-    const shTable = new THREE.Mesh(shGeo, linenMat);
-    shTable.position.set(0, 0.39, -7.8);
-    this.group.add(shTable);
-    this.shadowCasters.push(shTable);
+    if (room.length >= 16) {
+      const shGeo = this.track(new THREE.BoxGeometry(2.0, 0.78, 0.82));
+      const shTable = new THREE.Mesh(shGeo, linenMat);
+      shTable.position.set(0, 0.39, -Math.min(7.8, room.length * 0.35));
+      this.contentGroup.add(shTable);
+      this.shadowCasters.push(shTable);
+    }
+  }
+
+  private buildSetupGuides(
+    room: RoomSpec,
+    trusses: TrussSpec[],
+    focusPoints: FocusPointSpec[]
+  ): void {
+    // Subtle 1 m floor coordinate grid
+    const gridSpan = Math.ceil(Math.max(room.width, room.length));
+    const grid = new THREE.GridHelper(gridSpan, gridSpan, 0x3b82f6, 0x263248);
+    grid.position.y = 0.014;
+    this.setupGuidesGroup.add(grid);
+
+    // Origin + Front (+Z) arrow on dance floor centre
+    const arrowMat = this.track(
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    );
+    const shaftGeo = this.track(new THREE.PlaneGeometry(0.14, 1.6));
+    const shaft = new THREE.Mesh(shaftGeo, arrowMat);
+    shaft.rotation.x = -Math.PI * 0.5;
+    shaft.position.set(0, 0.02, 0.8);
+    const headGeo = this.track(new THREE.ConeGeometry(0.28, 0.55, 3));
+    headGeo.rotateX(Math.PI * 0.5);
+    const head = new THREE.Mesh(headGeo, arrowMat);
+    head.position.set(0, 0.025, 1.85);
+    this.setupGuidesGroup.add(shaft, head);
+
+    // Highlighted truss snap rails
+    const railMat = this.track(
+      new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.75 })
+    );
+    for (const t of trusses) {
+      if (t.orientation === 'vertical') continue;
+      const pts: THREE.Vector3[] = [];
+      const y = t.position[1] - t.size * 0.5;
+      if (t.orientation === 'x') {
+        pts.push(
+          new THREE.Vector3(t.position[0] - t.length * 0.5, y, t.position[2]),
+          new THREE.Vector3(t.position[0] + t.length * 0.5, y, t.position[2])
+        );
+      } else {
+        pts.push(
+          new THREE.Vector3(t.position[0], y, t.position[2] - t.length * 0.5),
+          new THREE.Vector3(t.position[0], y, t.position[2] + t.length * 0.5)
+        );
+      }
+      const railGeo = this.track(new THREE.BufferGeometry().setFromPoints(pts));
+      this.setupGuidesGroup.add(new THREE.Line(railGeo, railMat));
+    }
+
+    // Named focus point crosshairs
+    if (focusPoints.length > 0) {
+      const fpGeo = this.track(new THREE.RingGeometry(0.18, 0.24, 18));
+      const fpMat = this.track(
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+      );
+      for (const fp of focusPoints) {
+        const ring = new THREE.Mesh(fpGeo, fpMat);
+        ring.rotation.x = -Math.PI * 0.5;
+        ring.position.set(fp.position[0], fp.position[1] + 0.02, fp.position[2]);
+        this.setupGuidesGroup.add(ring);
+      }
+    }
   }
 }

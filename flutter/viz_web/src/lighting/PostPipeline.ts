@@ -249,6 +249,12 @@ export class PostPipeline {
     }
   }
 
+  public forceRebuild(width: number, height: number): void {
+    this.width = Math.max(2, Math.floor(width));
+    this.height = Math.max(2, Math.floor(height));
+    this.rebuildTargets();
+  }
+
   public resize(width: number, height: number): void {
     const w = Math.max(2, Math.floor(width));
     const h = Math.max(2, Math.floor(height));

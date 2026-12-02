@@ -22,6 +22,8 @@ class VizProfile {
     this.channels,
     this.category,
     this.fixtureType,
+    this.weightKg,
+    this.powerWatts,
     this.panRange,
     this.tiltRange,
     this.minBeam,
@@ -94,6 +96,11 @@ class VizProfile {
         : segmented || viewType == 'view_type_color_tube' || types.contains('Pixel Bar')
         ? 'pixel_bar'
         : 'wash';
+    double? rating(String key) {
+      final n = double.tryParse(attributes[key] ?? '');
+      return n != null && n.isFinite && n > 0 ? n : null;
+    }
+
     final fixtureType = switch (category) {
       'moving_head' when lower.contains('hybrid') => 'hybrid',
       'moving_head' when lower.contains('wash') || viewType == 'view_type_head_wash' => 'moving_wash',
@@ -121,6 +128,8 @@ class VizProfile {
       channels,
       category,
       fixtureType,
+      rating('weightkg') ?? rating('viewweightkg') ?? physical?.weightKg,
+      rating('powerwatts') ?? rating('viewpowerwatts') ?? physical?.powerWatts,
       physical?.panAngle ?? angle('viewanglepan', 540, 1440),
       physical?.tiltAngle ?? angle('viewangletilt', 270, 720),
       minBeam,
@@ -139,6 +148,7 @@ class VizProfile {
   final String? fixtureType;
   final List<VizChannel> channels;
   final double panRange, tiltRange, minBeam, maxBeam;
+  final double? weightKg, powerWatts;
   final bool _reversePan, _reverseTilt;
   final List<_Wheel> _wheels;
   late final List<_Prism> _prisms;

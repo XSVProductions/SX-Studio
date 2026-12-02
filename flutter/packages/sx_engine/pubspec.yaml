@@ -20,6 +20,7 @@ dependencies:
     path: ../sx_api
   sx_release:
     path: ../sx_release
+  tiny_pdf: ^0.0.2
   web_socket_channel: ^3.0.3
   xml: ^6.5.0
 

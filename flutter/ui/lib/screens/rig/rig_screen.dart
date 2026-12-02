@@ -7,6 +7,7 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'hover.dart';
 import 'rig_widgets.dart';
+import 'room_grid.dart';
 
 /// Tonight's Rig: which movers are hung tonight, and which heads SX Studio
 /// reverses. Both are saved together.
@@ -27,6 +28,14 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   /// Reversed axes per head, saved or not. Always the full list.
   final _flip = <String, Flip>{};
 
+  /// Where each mover is on the Room layout grid, as saved.
+  var _places = <String, RigPlace>{};
+  var _placesError = '';
+
+  /// Heads moved or raised on the grid, not saved yet.
+  final _moved = <String, RigPlace>{};
+  String? _sel;
+
   @override
   String get tabId => 'rig';
 
@@ -41,9 +50,18 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     final app = AppScope.read(context);
     try {
       final d = await app.client.rig();
+      var places = <String, RigPlace>{};
+      var placesError = '';
+      try {
+        places = {for (final p in await app.client.rigPlaces()) p.id: p};
+      } on ApiException catch (e) {
+        placesError = e.message;
+      }
       if (!mounted) return;
       setState(() {
         _data = d;
+        _places = places;
+        _placesError = placesError;
         _error = '';
         _reset(d);
       });
@@ -67,7 +85,10 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     _flip
       ..clear()
       ..addAll({for (final h in d.heads) h.id: (pan: h.rp, tilt: h.rt)});
+    _moved.clear();
   }
+
+  RigPlace? _place(String id) => _moved[id] ?? _places[id];
 
   bool _flipChanged(RigHead h) {
     final f = _flip[h.id];
@@ -78,7 +99,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   bool get _flipDirty => _data != null && _data!.heads.any(_flipChanged);
 
   @override
-  bool get dirty => _hungDirty || _flipDirty;
+  bool get dirty => _hungDirty || _flipDirty || _moved.isNotEmpty;
 
   void _edit(VoidCallback f) {
     setState(f);
@@ -89,10 +110,14 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
 
   Future<void> _save() => runSave(
     context,
-    () => AppScope.read(context).client.rigApply([
-      for (final h in _data!.heads)
-        if (_hung.contains(h.id)) h.id,
-    ], _flip),
+    () => AppScope.read(context).client.rigApply(
+      [
+        for (final h in _data!.heads)
+          if (_hung.contains(h.id)) h.id,
+      ],
+      _flip,
+      places: _moved.values.toList(),
+    ),
     what: 'rig',
     busy: "Saving tonight's rig.",
     after: () async {
@@ -108,7 +133,9 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     if (!dirty) return 'The show already matches these heads.';
     return [
       if (_flipDirty) 'Reversed heads: every scene and movement flips for those heads.',
-      if (_hungDirty) 'Chase scenes change for the hung heads, and the BEAT scenes follow where they hang in the 2D view. The full scenes are kept, so ticking every head puts them back.',
+      if (_moved.isNotEmpty) 'Moved heads: the 2D and 3D views and the BEAT scenes follow the room layout.',
+      if (_hungDirty)
+        'Chase scenes change for the hung heads, and the BEAT scenes follow where they hang in the 2D view. The full scenes are kept, so ticking every head puts them back.',
     ].join(' ');
   }
 
@@ -178,7 +205,97 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
               ..._flipGroup(d, false),
             ],
           ),
+          SxCard(child: _room(d)),
           SxListCard(stretch: true, children: _scenes(d, b)),
+        ],
+      ],
+    );
+  }
+
+  /// The Room layout card: the hung heads on a grid of the room, to drag where
+  /// they really hang (towers, the stage, a video wall), each with a height.
+  Widget _room(RigPreview d) {
+    final hung = [
+      for (final h in d.heads)
+        if (_hung.contains(h.id)) h,
+    ];
+    final on = <GridHead>[];
+    final off = <RigHead>[];
+    for (final h in hung) {
+      final p = _place(h.id);
+      if (p?.x case final x?) {
+        on.add((id: h.id, label: '${h.num}', x: x, y: p!.y ?? 0, h: p.h));
+      } else {
+        off.add(h);
+      }
+    }
+    final sel = _sel != null && _hung.contains(_sel) ? _place(_sel!) : null;
+    final selNum = sel == null ? 0 : d.heads.firstWhere((h) => h.id == sel.id).num;
+    void move(String id, {int? x, int? y, double? h}) => _edit(() {
+      final was = _places[id];
+      final p = (_place(id) ?? RigPlace(id: id, label: id)).copyWith(x: x, y: y, h: h);
+      if (was != null && was.x == p.x && was.y == p.y && was.h == p.h) {
+        _moved.remove(id);
+      } else {
+        _moved[id] = p;
+      }
+    });
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Room layout', style: Sx.title),
+        const SizedBox(height: 4),
+        Text(
+          'Where the hung heads really are, as in the 2D view (the top of the grid is the top of the 2D view). Drag a head, or tap it and then tap its new spot. Pick a height for heads on a tower, the stage or a video wall. Saving moves them in the 2D and 3D views and makes the BEAT scenes and the left and right sides again from here.',
+          style: Sx.sub,
+        ),
+        const SizedBox(height: 12),
+        if (_placesError.isNotEmpty)
+          ErrorBox(_placesError)
+        else ...[
+          RoomGrid(
+            heads: on,
+            selected: sel?.id,
+            onSelect: (id) => setState(() => _sel = id),
+            onMove: (id, x, y) => move(id, x: x, y: y),
+          ),
+          if (off.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Not on the grid yet:', style: Sx.sub),
+                for (final h in off)
+                  MiniButton(
+                    '#${h.num}',
+                    onPressed: () {
+                      move(h.id, x: roomW ~/ 2, y: roomD ~/ 2);
+                      setState(() => _sel = h.id);
+                    },
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (sel == null)
+            Text('Tap a head to set its height.', style: Sx.sub)
+          else
+            Row(
+              children: [
+                Text('#$selNum height', style: Sx.title),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 180,
+                  child: SxMenu<double>(
+                    items: roomHeights(sel.h),
+                    value: sel.h,
+                    onPick: (h) => move(sel.id, h: h),
+                  ),
+                ),
+              ],
+            ),
         ],
       ],
     );

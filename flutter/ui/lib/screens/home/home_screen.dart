@@ -361,7 +361,7 @@ class _TileState extends State<_Tile> {
                   color: switch (def.kind) {
                     _Kind.step => Sx.accent,
                     _Kind.live => Sx.green,
-                    _Kind.tool => Sx.mute,
+                    _Kind.tool => Sx.accent,
                   },
                 ),
               ),

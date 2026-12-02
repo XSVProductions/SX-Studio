@@ -31,6 +31,14 @@ void registerRigRoutes(Engine e) {
     return skipApply(e.show(), ids);
   });
 
+  e.api.get(
+    '/api/rig/places',
+    (req) => {
+      'ok': true,
+      'heads': [for (final p in rigPlaces(e.show())) p.toJson()],
+    },
+  );
+
   e.api.post('/api/rig/apply', queue: const Queueable("Tonight's Rig"), (req) {
     final ids = bodyTexts(req.body['heads']);
     if (ids.any((i) => !_digits.hasMatch(i)) || ids.isEmpty) throw ToolError('Tick at least one head.');
@@ -54,7 +62,7 @@ void registerRigRoutes(Engine e) {
       }
       if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
     }
-    final layout = _layout(env, ids);
+    final layout = _layout(env, ids, _places(req.body['places']));
     final String out;
     try {
       out = rigApply(env, ids, leave: layout.scenes);
@@ -113,9 +121,9 @@ void registerRigRoutes(Engine e) {
 /// reported, not thrown, so the rest of the save still goes ahead.
 ///
 /// New in the Flutter app.
-({String out, Set<String> scenes}) _layout(ShowEnv env, List<String> heads) {
+({String out, Set<String> scenes}) _layout(ShowEnv env, List<String> heads, [List<HeadPlace>? places]) {
   try {
-    final r = rigLayoutApply(env, heads);
+    final r = rigLayoutApply(env, heads, places: places);
     return (out: '\n\n  Beat scenes and views (from where the heads are in the 2D view):\n${r.out}', scenes: r.scenes);
   } on ToolError catch (x) {
     return (out: '\n\n  Beat scenes and views NOT updated: ${x.message}', scenes: <String>{});
@@ -147,3 +155,22 @@ Map<String, Object?> _properties(Object? v) => switch (v) {
   List _ => const {'Length': null},
   _ => const {},
 };
+
+/// The Room layout grid's places from a save, or null when it sent none.
+/// New in the Flutter app.
+List<HeadPlace>? _places(Object? body) {
+  if (body is! List) return null;
+  return [
+    for (final p in body)
+      if (p case {'id': final Object id, 'x': final num x, 'y': final num y})
+        (
+          id: '$id',
+          x: x.round(),
+          y: y.round(),
+          h: switch (p['h']) {
+            final num h => h.toDouble(),
+            _ => defaultHeight,
+          },
+        ),
+  ].where((p) => _digits.hasMatch(p.id)).toList();
+}

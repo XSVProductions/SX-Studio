@@ -199,12 +199,12 @@ export class ShadowAtlas {
 
       const fovDeg = THREE.MathUtils.clamp(
         THREE.MathUtils.radToDeg(entry.fovRad) * 1.15,
-        8,
+        10,
         130
       );
       this.shadowCamera.fov = fovDeg;
       this.shadowCamera.aspect = 1;
-      this.shadowCamera.near = 0.25;
+      this.shadowCamera.near = 0.18;
       this.shadowCamera.far = Math.max(4, entry.rangeM + 1.0);
       this.shadowCamera.position.copy(entry.position);
 

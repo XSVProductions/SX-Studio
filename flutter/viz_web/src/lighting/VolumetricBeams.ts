@@ -105,6 +105,7 @@ attribute vec4 aRightEndR;
 attribute vec4 aColorA;
 attribute vec4 aColorB;
 attribute vec4 aParams;
+attribute vec4 aOptics;
 
 varying vec4 vWorldPosAlong;
 varying vec4 vWorldNormAngle;
@@ -113,6 +114,7 @@ varying vec4 vDirLens;
 varying vec4 vColorA;
 varying vec4 vColorB;
 varying vec4 vParamsEndR;
+varying vec4 vOptics;
 varying float vCollimation;
 
 void main() {
@@ -139,6 +141,7 @@ void main() {
   vColorA = aColorA;
   vColorB = aColorB;
   vParamsEndR = vec4( aParams.x, aParams.y, aParams.z, endR );
+  vOptics = aOptics;
   vCollimation = aParams.w;
 
   gl_Position = projectionMatrix * viewMatrix * vec4( worldPos, 1.0 );
@@ -152,6 +155,9 @@ uniform float uUseNoise;
 uniform float uTierGain;
 uniform vec3 uRoomMin;
 uniform vec3 uRoomMax;
+uniform sampler2D uShadowAtlas;
+uniform mat4 uShadowMatrices[${MAX_SHADOW_TILES}];
+uniform float uShadowsEnabled;
 
 varying vec4 vWorldPosAlong;
 varying vec4 vWorldNormAngle;
@@ -160,6 +166,7 @@ varying vec4 vDirLens;
 varying vec4 vColorA;
 varying vec4 vColorB;
 varying vec4 vParamsEndR;
+varying vec4 vOptics;
 varying float vCollimation;
 
 float hash31( vec3 p ) {
@@ -189,6 +196,26 @@ float noise3( vec3 p ) {
   return mix( nxy0, nxy1, f.z );
 }
 
+mat4 selectShadowMatrix( int tileIndex ) {
+  for ( int idx = 0; idx < ${MAX_SHADOW_TILES}; idx++ ) {
+    if ( idx == tileIndex ) return uShadowMatrices[idx];
+  }
+  return mat4( 1.0 );
+}
+
+float evalShaftShadowPoint( mat4 shMat, vec2 tileOrigin, vec3 worldPos ) {
+  vec4 clip = shMat * vec4( worldPos, 1.0 );
+  if ( clip.w <= 0.001 ) return 1.0;
+  vec3 ndc = clip.xyz / clip.w;
+  vec2 tileUv = ndc.xy * 0.5 + 0.5;
+  float depth = ndc.z * 0.5 + 0.5;
+  if ( tileUv.x <= 0.01 || tileUv.x >= 0.99 || tileUv.y <= 0.01 || tileUv.y >= 0.99 || depth >= 1.0 ) {
+    return 1.0;
+  }
+  vec2 atlasUv = ( tileOrigin + tileUv ) * 0.25;
+  return ( depth - 0.0014 <= texture2D( uShadowAtlas, atlasUv ).r ) ? 1.0 : 0.0;
+}
+
 void main() {
   vec3 worldPos = vWorldPosAlong.xyz;
   float along = vWorldPosAlong.w;
@@ -202,6 +229,8 @@ void main() {
   float corePower = vParamsEndR.x;
   float goboStreak = vParamsEndR.y;
   float goboRot = vParamsEndR.z;
+  int shadowTile = int( floor( vOptics.x + 0.5 ) );
+  float edgeSoftness = clamp( vOptics.y, 0.0, 1.0 );
 
   // Clip cleanly at room interior walls, floor and ceiling with a tight 8 cm feather
   // so beams meet their dance-floor light spots without floating gaps.
@@ -238,20 +267,43 @@ void main() {
   float ndotv = abs( dot( normalize( worldNormal ), -rd ) );
   float chord = mix( clamp( ndotv, 0.0, 1.0 ), chordAnalytical, endOnBlend );
 
-  // Solid optical beam cross-section: crisp cylindrical boundary + incandescent axial core
-  float crispEdge = smoothstep( 1.0, 0.78, normR );
-  float solidWall = mix( pow( chord, 0.55 ), crispEdge, 0.55 );
-  float axialCore = pow( chord, max( 2.4, corePower * 1.15 ) );
+  // Balanced-tier volumetric beam occlusion via 7-tap ShadowAtlas chord sampling
+  // (Lite skips completely: uShadowsEnabled == 0.0).
+  float shadowVis = 1.0;
+  if ( uShadowsEnabled > 0.5 && shadowTile >= 0 && shadowTile < ${MAX_SHADOW_TILES} ) {
+    mat4 shMat = selectShadowMatrix( shadowTile );
+    float colIdx = float( shadowTile - ( shadowTile / 4 ) * 4 );
+    float rowIdx = float( shadowTile / 4 );
+    vec2 tileOrigin = vec2( colIdx, rowIdx );
+    float r2 = max( 0.0, localR * localR - radialDist * radialDist );
+    float halfChord = min( sqrt( r2 ) / sqrt( sinSq ), max( localR * 1.35, 0.35 ) );
+    vec3 chordCenter = mix( worldPos, pRay, endOnBlend );
+    float jitter = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+    float visSum = 0.0;
+    for ( int k = 0; k < 7; k++ ) {
+      float u = ( ( float( k ) + jitter ) / 7.0 ) * 2.0 - 1.0;
+      vec3 sp = chordCenter + rd * ( u * halfChord * 0.92 );
+      visSum += evalShaftShadowPoint( shMat, tileOrigin, sp );
+    }
+    shadowVis = visSum / 7.0;
+    if ( shadowVis <= 0.01 ) discard;
+  }
 
-  // Physical beam core brightness falloff along the throw length (hot near lens, smooth taper)
-  float lengthCoreFalloff = 1.0 / ( 0.30 + 0.32 * zEval + 0.022 * zEval * zEval );
-  float profile = solidWall * 0.62 + axialCore * ( 0.58 + 0.72 * lengthCoreFalloff );
+  // Hard optical beam boundary vs soft/frosted wash plume driven by edgeSoftness
+  float edgeInner = mix( 0.92, 0.22, edgeSoftness );
+  float crispEdge = smoothstep( 1.0, edgeInner, normR );
+  float solidWall = mix( pow( chord, mix( 0.42, 1.28, edgeSoftness ) ), crispEdge, mix( 0.72, 0.24, edgeSoftness ) );
+  float axialCore = pow( chord, max( 1.9, corePower * mix( 1.02, 1.52, edgeSoftness ) ) );
 
-  // Conservation of flux along the shaft: brightness falls smoothly as beam widens
+  // Calibrated inverse-square photometric falloff along throw length (hot near lens, true 1/d^2 taper)
+  float lengthCoreFalloff = 1.0 / ( 0.48 + 0.22 * zEval + 0.045 * zEval * zEval );
+  float profile = solidWall * mix( 0.68, 0.56, edgeSoftness ) + axialCore * ( 0.48 + 0.85 * lengthCoreFalloff );
+
+  // Conservation of flux along the shaft: brightness falls smoothly as beam cross-section expands
   float widthRatio = clamp( lensR / max( localR, lensR ), 0.0, 1.0 );
-  float widthFalloff = pow( widthRatio, 0.48 );
+  float widthFalloff = pow( widthRatio, 0.52 );
   float tipFade = smoothstep( 0.0, 0.03, zEval );
-  float rangeFade = pow( clamp( 1.0 - zFrac, 0.0, 1.0 ), 0.95 );
+  float rangeFade = pow( clamp( 1.0 - zFrac * zFrac, 0.0, 1.0 ), 0.85 );
   float camNearFade = smoothstep( 0.22, 1.05, fragDist );
 
   // Henyey-Greenstein forward scattering in haze (looking toward rig brightens shafts)
@@ -281,11 +333,11 @@ void main() {
   vec3 baseCol = mix( vColorA.rgb, vColorB.rgb, split );
 
   // White-hot discharge-lamp core near the lens transitioning to saturated beam color down the shaft
-  float hotCore = pow( chord, 4.2 ) * clamp( lengthCoreFalloff * 0.55, 0.0, 0.78 ) * clamp( 0.6 + vCollimation * 0.25, 0.5, 1.2 );
+  float hotCore = pow( chord, 4.0 ) * clamp( lengthCoreFalloff * 0.62, 0.0, 0.82 ) * clamp( 0.6 + vCollimation * 0.25, 0.5, 1.2 ) * mix( 1.0, 0.55, edgeSoftness );
   vec3 col = mix( baseCol, vec3( 1.0 ), clamp( hotCore * 0.62, 0.0, 0.68 ) ) + baseCol * ( hotCore * 0.28 );
 
   float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 1.12 );
-  float alpha = vColorB.w * hazeCurve * uTierGain * profile * widthFalloff * tipFade * rangeFade * roomFade * camNearFade * scatter * modFactor;
+  float alpha = vColorB.w * hazeCurve * uTierGain * profile * widthFalloff * tipFade * rangeFade * roomFade * camNearFade * scatter * modFactor * shadowVis;
   if ( alpha <= 0.0005 ) discard;
 
   gl_FragColor = vec4( col * alpha, 1.0 );
@@ -448,7 +500,7 @@ float sampleShadow( int tileIndex, vec3 worldPos ) {
   float col = float( tileIndex - ( tileIndex / 4 ) * 4 );
   float row = float( tileIndex / 4 );
   vec2 atlasUv = ( vec2( col, row ) + tileUv ) * 0.25;
-  return ( depth - 0.002 <= texture( uShadowAtlas, atlasUv ).r ) ? 1.0 : 0.0;
+  return ( depth - 0.0014 <= texture( uShadowAtlas, atlasUv ).r ) ? 1.0 : 0.0;
 }
 
 float sampleGobo( vec2 localProj, float tanOuter, vec4 goboRect, float goboRot, float focusLod ) {
@@ -604,8 +656,10 @@ void main() {
 
   float effectiveOuterTan = prismFacets > 1.5 ? tanOuter * 0.80 : tanOuter;
   float lensR = prismFacets > 1.5 ? uLensRadius * 0.68 : uLensRadius;
-  float frost = t7.z;
-  float edgeSharpness = mix( 0.84, 0.36, frost );
+  float edgeSoftness = clamp( t7.z, 0.0, 1.0 );
+  // Hard optical edge holds razor-crisp boundary (0.93); soft/frost feathers deeply (0.20)
+  float edgeSharpness = mix( 0.93, 0.20, edgeSoftness );
+  float coreExp = mix( 1.9, 3.4, edgeSoftness );
 
   vec3 accum = vec3( 0.0 );
   for ( int s = 0; s < STEPS; s++ ) {
@@ -645,8 +699,8 @@ void main() {
           vec2 fpAngle = fpXY / max( zAxis, 0.05 );
           float gVal = mix( 0.56, 1.0, sampleGobo( fpAngle, effectiveOuterTan, t5, t6.x, focusLod ) );
           float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
-          float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), 2.6 );
-          mask += spot * ( 0.72 + 0.68 * axialCore ) * gVal * gain;
+          float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
+          mask += spot * ( mix( 0.82, 0.56, edgeSoftness ) + mix( 0.58, 0.82, edgeSoftness ) * axialCore ) * gVal * gain;
           coreEnergy += axialCore * spot * gain;
         }
       }
@@ -656,8 +710,8 @@ void main() {
       if ( spot > 0.005 ) {
         float gVal = mix( 0.56, 1.0, sampleGobo( localProj, effectiveOuterTan, t5, t6.x, focusLod ) );
         float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
-        float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), 2.4 );
-        mask = spot * ( 0.70 + 0.78 * axialCore ) * gVal;
+        float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
+        mask = spot * ( mix( 0.82, 0.52, edgeSoftness ) + mix( 0.62, 0.92, edgeSoftness ) * axialCore ) * gVal;
         coreEnergy = axialCore * spot;
       }
     }
@@ -668,10 +722,11 @@ void main() {
 
     float dist = sqrt( distSq );
     float rangeRatio = clamp( dist / rangeM, 0.0, 1.0 );
-    // Physical beam core brightness falloff along length: intense near lens, natural taper across room
-    float crossWidth = max( localOuterR, 0.055 );
-    float lengthCoreFalloff = 1.0 / ( 0.24 + 0.30 * zAxis + 0.022 * zAxis * zAxis );
-    float atten = ( 1.0 - rangeRatio * rangeRatio ) * ( 0.42 + 0.85 * lengthCoreFalloff ) / ( 0.14 + crossWidth * crossWidth * 2.2 + 0.016 * dist );
+    float rSq = rangeRatio * rangeRatio;
+    // Calibrated inverse-square photometric falloff along the beam + cross-sectional area conservation
+    float crossWidth = max( localOuterR, 0.045 );
+    float lengthCoreFalloff = 1.0 / ( 0.42 + 0.22 * zAxis + 0.044 * zAxis * zAxis );
+    float atten = clamp( 1.0 - rSq * rSq, 0.0, 1.0 ) * ( 0.35 + 1.05 * lengthCoreFalloff ) / ( 0.12 + crossWidth * crossWidth * 2.4 + 0.018 * dist );
 
     // Multi-octave slow drifting volumetric haze clouds
     vec3 np1 = p * 0.28 + vec3( uTime * 0.045, uTime * 0.022, -uTime * 0.032 );
@@ -728,6 +783,7 @@ export class VolumetricBeams {
   private readonly attrColorA: THREE.InstancedBufferAttribute;
   private readonly attrColorB: THREE.InstancedBufferAttribute;
   private readonly attrParams: THREE.InstancedBufferAttribute;
+  private readonly attrOptics: THREE.InstancedBufferAttribute;
 
   private readonly flareGeo: THREE.InstancedBufferGeometry;
   private readonly flareMat: THREE.ShaderMaterial;
@@ -793,6 +849,10 @@ export class VolumetricBeams {
       new Float32Array(MAX_INSTANCED_SHAFTS * 4),
       4
     );
+    this.attrOptics = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_INSTANCED_SHAFTS * 4),
+      4
+    );
 
     this.attrOriginLen.setUsage(THREE.DynamicDrawUsage);
     this.attrDirLens.setUsage(THREE.DynamicDrawUsage);
@@ -800,6 +860,7 @@ export class VolumetricBeams {
     this.attrColorA.setUsage(THREE.DynamicDrawUsage);
     this.attrColorB.setUsage(THREE.DynamicDrawUsage);
     this.attrParams.setUsage(THREE.DynamicDrawUsage);
+    this.attrOptics.setUsage(THREE.DynamicDrawUsage);
 
     this.shaftGeo.setAttribute('aOriginLen', this.attrOriginLen);
     this.shaftGeo.setAttribute('aDirLens', this.attrDirLens);
@@ -807,6 +868,7 @@ export class VolumetricBeams {
     this.shaftGeo.setAttribute('aColorA', this.attrColorA);
     this.shaftGeo.setAttribute('aColorB', this.attrColorB);
     this.shaftGeo.setAttribute('aParams', this.attrParams);
+    this.shaftGeo.setAttribute('aOptics', this.attrOptics);
 
     this.shaftMat = new THREE.ShaderMaterial({
       vertexShader: SHAFT_VERT,
@@ -818,6 +880,9 @@ export class VolumetricBeams {
         uTierGain: { value: 1 },
         uRoomMin: { value: this.roomMin },
         uRoomMax: { value: this.roomMax },
+        uShadowAtlas: lightSystem.uniforms.uShadowAtlas,
+        uShadowMatrices: lightSystem.uniforms.uShadowMatrices,
+        uShadowsEnabled: lightSystem.uniforms.uShadowsEnabled,
       },
       transparent: true,
       blending: THREE.AdditiveBlending,
@@ -995,6 +1060,7 @@ export class VolumetricBeams {
     const colorAArr = this.attrColorA.array as Float32Array;
     const colorBArr = this.attrColorB.array as Float32Array;
     const paramsArr = this.attrParams.array as Float32Array;
+    const opticsArr = this.attrOptics.array as Float32Array;
     const flarePosArr = this.attrFlarePosScale.array as Float32Array;
     const flareColArr = this.attrFlareColorAlpha.array as Float32Array;
     const flareDirArr = this.attrFlareDirAngle.array as Float32Array;
@@ -1140,6 +1206,11 @@ export class VolumetricBeams {
           paramsArr[off + 2] = slot.goboAngle;
           paramsArr[off + 3] = slot.collimationGain;
 
+          opticsArr[off + 0] = slot.shadowTile;
+          opticsArr[off + 1] = slot.edgeSoftness;
+          opticsArr[off + 2] = slot.frost;
+          opticsArr[off + 3] = slot.iris;
+
           shaftCount++;
         }
       }
@@ -1215,6 +1286,7 @@ export class VolumetricBeams {
       this.attrColorA.needsUpdate = true;
       this.attrColorB.needsUpdate = true;
       this.attrParams.needsUpdate = true;
+      this.attrOptics.needsUpdate = true;
 
       this.shaftMat.uniforms.uHaze.value = this.haze;
       this.shaftMat.uniforms.uTime.value = elapsedSec;

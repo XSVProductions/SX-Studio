@@ -15,6 +15,17 @@ import {
 export const MAX_STAGE_LIGHTS = 64;
 const TEXELS_PER_LIGHT = 8;
 
+export interface PhotometricBeamOptics {
+  outerHalfRad: number;
+  innerHalfRad: number;
+  edgeSoftness: number;
+  effectiveLensRadiusM: number;
+  collimationGain: number;
+  surfaceIntensity: number;
+  beamIntensity: number;
+  focusLod: number;
+}
+
 /**
  * Optical flux concentration factor from zoom half-angle.
  * Narrower zoom concentrates the same lamp flux into a denser, brighter shaft
@@ -25,6 +36,80 @@ export function computeBeamCollimationGain(outerHalfRad: number): number {
   const clampedHalf = Math.max(0.013, Math.min(1.25, outerHalfRad));
   const ratio = refHalf / clampedHalf;
   return THREE.MathUtils.clamp(Math.pow(ratio, 0.72), 0.42, 3.2);
+}
+
+/**
+ * Calibrated photometric beam optics combining zoom solid-angle concentration,
+ * mechanical iris aperture stopping, frost scatter widening, and hard/soft edge.
+ */
+export function computePhotometricBeamOptics(
+  halfZoomRad: number,
+  iris: number,
+  frost: number,
+  beamEdge: number,
+  focus: number,
+  lensRadiusM: number,
+  rawFlux: number
+): PhotometricBeamOptics {
+  const clampedZoom = THREE.MathUtils.clamp(halfZoomRad, 0.013, 1.25);
+  const clampedIris = THREE.MathUtils.clamp(iris, 0.12, 1.0);
+  const clampedFrost = THREE.MathUtils.clamp(frost, 0.0, 1.0);
+  const clampedEdge = THREE.MathUtils.clamp(beamEdge, 0.0, 1.0);
+  const clampedFocus = THREE.MathUtils.clamp(focus, 0.0, 1.0);
+
+  // Mechanical iris narrows beam cone and exit aperture while cutting total lumen flux
+  const irisHalf = Math.max(0.012, clampedZoom * (0.18 + 0.82 * clampedIris));
+  const effectiveLensRadiusM = Math.max(
+    0.016,
+    lensRadiusM * (0.36 + 0.64 * clampedIris)
+  );
+  const irisFluxFactor = 0.35 + 0.65 * clampedIris;
+
+  // Frost widens scatter envelope and softens both shaft wall and gobo projection
+  const outerHalfRad = Math.min(1.36, irisHalf + clampedFrost * 0.22);
+  const edgeSoftness = THREE.MathUtils.clamp(
+    Math.max(clampedEdge, clampedFrost * 0.94),
+    0.0,
+    1.0
+  );
+  const innerRatio = THREE.MathUtils.lerp(0.94, 0.18, edgeSoftness);
+  const innerHalfRad = outerHalfRad * innerRatio;
+
+  // True solid-angle photometric concentration from optical zoom (reference = 18 deg beam)
+  const omegaRef = 2 * Math.PI * (1 - Math.cos(0.15707963));
+  const omegaZoom = Math.max(1e-4, 2 * Math.PI * (1 - Math.cos(clampedZoom)));
+  const frostSpreadLoss = 1.0 / (1.0 + clampedFrost * 0.52);
+
+  const collimationGain = THREE.MathUtils.clamp(
+    Math.pow(omegaRef / omegaZoom, 0.38) * frostSpreadLoss,
+    0.38,
+    3.3
+  );
+  const beamIntensity = rawFlux * irisFluxFactor;
+  const surfaceIntensity =
+    rawFlux *
+    irisFluxFactor *
+    THREE.MathUtils.clamp(
+      Math.pow(omegaRef / omegaZoom, 0.42) * frostSpreadLoss,
+      0.52,
+      4.2
+    );
+  const focusLod = THREE.MathUtils.clamp(
+    clampedFocus * 3.8 + clampedFrost * 4.2 + edgeSoftness * 0.85,
+    0.0,
+    5.5
+  );
+
+  return {
+    outerHalfRad,
+    innerHalfRad,
+    edgeSoftness,
+    effectiveLensRadiusM,
+    collimationGain,
+    surfaceIntensity,
+    beamIntensity,
+    focusLod,
+  };
 }
 
 export interface ActiveBeamSlot {
@@ -47,6 +132,9 @@ export interface ActiveBeamSlot {
   prismLinear: boolean;
   shadowTile: number;
   frost: number;
+  iris: number;
+  beamEdge: number;
+  edgeSoftness: number;
   focusLod: number;
 }
 
@@ -131,15 +219,15 @@ export class StageLightSystem {
     this.activeSlots.length = 0;
     this.shadowEntries.length = 0;
 
-    // Prioritize lit fixtures so venues with >64 fixtures still light all active emitters
-    const ordered =
-      fixtures.length > MAX_STAGE_LIGHTS
-        ? fixtures.slice().sort((a, b) => {
-            const da = a.currentState.strobeOn ? a.currentState.dimmer : 0;
-            const db = b.currentState.strobeOn ? b.currentState.dimmer : 0;
-            return db - da;
-          })
-        : fixtures;
+    // Prioritize lit fixtures and active shadow casters so active beams always get shadow tiles
+    const ordered = fixtures.slice().sort((a, b) => {
+      const da = a.currentState.strobeOn ? a.currentState.dimmer : 0;
+      const db = b.currentState.strobeOn ? b.currentState.dimmer : 0;
+      const sa = da > 0.005 && a.spec.castsShadow && a.spec.throwsLight ? 1 : 0;
+      const sb = db > 0.005 && b.spec.castsShadow && b.spec.throwsLight ? 1 : 0;
+      if (sa !== sb) return sb - sa;
+      return db - da;
+    });
 
     // Sort shadow casters into tiles 0..15, unshadowed fixtures after
     let nextShadowTile = 0;
@@ -150,26 +238,29 @@ export class StageLightSystem {
       const st = fx.currentState;
       const effDim = st.strobeOn ? st.dimmer : 0;
 
-      const halfZoom = THREE.MathUtils.clamp(st.zoomRad * 0.5, 0.013, 1.25);
-      // Frost widens outer cone slightly and softens inner edge
-      const outerHalf = Math.min(1.32, halfZoom + st.frost * 0.18);
-      // Tight beam zooms hold a crisper edge than wide washes
-      const tightFactor = THREE.MathUtils.clamp((0.14 - halfZoom) / 0.12, 0, 1);
-      const baseInnerRatio = THREE.MathUtils.lerp(0.76, 0.86, tightFactor);
-      const innerHalf = outerHalf * THREE.MathUtils.lerp(baseInnerRatio, 0.28, st.frost);
+      const iris = st.iris !== undefined ? st.iris : 1.0;
+      const beamEdge =
+        st.beamEdge !== undefined
+          ? st.beamEdge
+          : fx.spec.category === 'wash' || fx.spec.category === 'uplight'
+            ? 0.72
+            : 0.14;
+      const optics = computePhotometricBeamOptics(
+        st.zoomRad * 0.5,
+        iris,
+        st.frost,
+        beamEdge,
+        st.focus,
+        fx.lensRadiusM,
+        effDim * fx.spec.maxFlux
+      );
+      const outerHalf = optics.outerHalfRad;
+      const innerHalf = optics.innerHalfRad;
       const cosOuter = Math.cos(outerHalf);
       const cosInner = Math.cos(innerHalf);
-      const collimationGain = computeBeamCollimationGain(outerHalf);
-
-      const intensity = effDim * fx.spec.maxFlux;
-      // Physical lux concentration: narrow beams concentrate lamp flux into a much brighter surface spot
-      const surfaceIntensity =
-        intensity *
-        THREE.MathUtils.clamp(
-          Math.pow(0.15707963 / Math.max(outerHalf, 0.016), 0.72),
-          0.65,
-          3.8
-        );
+      const collimationGain = optics.collimationGain;
+      const intensity = optics.beamIntensity;
+      const surfaceIntensity = optics.surfaceIntensity;
       let shadowTile = -1;
       if (fx.spec.castsShadow && nextShadowTile < MAX_SHADOW_TILES) {
         shadowTile = nextShadowTile++;
@@ -186,12 +277,7 @@ export class StageLightSystem {
       }
 
       const goboRect = this.goboAtlas.getSlotRect(st.goboSlot);
-      // Focus + frost drive hardware mipmap LOD (0..5) for free optical blur
-      const focusLod = THREE.MathUtils.clamp(
-        st.focus * 3.8 + st.frost * 3.2,
-        0,
-        5.5
-      );
+      const focusLod = optics.focusLod;
 
       let flags = 0;
       if (fx.spec.throwsLight) flags |= 1;
@@ -263,10 +349,10 @@ export class StageLightSystem {
       d[base + 26] = st.prismSpread;
       d[base + 27] = st.prismAngle;
 
-      // Texel 7: shadowTile, rangeM, frost, flags
+      // Texel 7: shadowTile, rangeM, edgeSoftness (combines frost & beamEdge), flags
       d[base + 28] = shadowTile;
       d[base + 29] = fx.spec.rangeM;
-      d[base + 30] = st.frost;
+      d[base + 30] = optics.edgeSoftness;
       d[base + 31] = flags;
 
       if (effDim > 0.005) {
@@ -275,7 +361,7 @@ export class StageLightSystem {
           fixture: fx,
           intensity,
           collimationGain,
-          lensRadiusM: fx.lensRadiusM,
+          lensRadiusM: optics.effectiveLensRadiusM,
           outerAngleRad: outerHalf,
           innerAngleRad: innerHalf,
           colorA: [rA, gA, bA],
@@ -290,6 +376,9 @@ export class StageLightSystem {
           prismLinear: Boolean(st.prismLinear),
           shadowTile,
           frost: st.frost,
+          iris,
+          beamEdge,
+          edgeSoftness: optics.edgeSoftness,
           focusLod,
         });
       }

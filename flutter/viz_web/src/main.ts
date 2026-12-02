@@ -660,6 +660,9 @@ class VizApp {
           this.lineMode = msg.lineMode;
           this.beams?.setLineMode(this.lineMode);
         }
+        if (msg.showPeople !== undefined) {
+          this.venue?.setShowPeople(msg.showPeople);
+        }
         this.updateHudActiveButtons();
         break;
       }
@@ -970,6 +973,7 @@ class VizApp {
       const hideDuringShadow: THREE.Object3D[] = [
         this.beams.group,
         this.rig.group,
+        this.venue.getSetupGuidesGroup(),
       ];
       if (this.floorReflector) {
         hideDuringShadow.push(this.floorReflector.mesh);

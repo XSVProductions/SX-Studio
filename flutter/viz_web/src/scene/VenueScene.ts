@@ -6,6 +6,7 @@ import type {
   TrussSpec,
   VenueSceneSpec,
 } from '../protocol';
+import { buildStylizedPersonGeometry } from './PeopleProps';
 
 export interface RoomBounds {
   minX: number;
@@ -94,7 +95,9 @@ export class VenueScene {
   private room: RoomSpec;
   private trusses: TrussSpec[] = [];
   private setupMode = false;
+  private showPeople = true;
   private readonly contentGroup = new THREE.Group();
+  private readonly peopleGroup = new THREE.Group();
   private readonly ceilingRiggingGroup = new THREE.Group();
   private readonly setupGuidesGroup = new THREE.Group();
   private readonly ambientLight: THREE.HemisphereLight;
@@ -108,6 +111,7 @@ export class VenueScene {
     this.room = { ...spec.room };
     this.group.name = 'VenueScene';
     this.contentGroup.name = 'VenueContent';
+    this.peopleGroup.name = 'VenuePeople';
     this.ceilingRiggingGroup.name = 'VenueCeilingRigging';
     this.setupGuidesGroup.name = 'VenueSetupGuides';
     this.setupGuidesGroup.visible = false;
@@ -132,6 +136,7 @@ export class VenueScene {
       this.rimLight,
       this.ceilingBounceLight,
       this.contentGroup,
+      this.peopleGroup,
       this.ceilingRiggingGroup,
       this.setupGuidesGroup
     );
@@ -162,8 +167,17 @@ export class VenueScene {
     } else {
       this.buildDefaultBanquetProps(this.room);
     }
+    this.buildDefaultPeople(spec);
+    this.peopleGroup.visible = this.showPeople;
     this.buildSetupGuides(this.room, this.trusses, spec.focusPoints ?? []);
     this.setupGuidesGroup.visible = this.setupMode;
+    this.sceneVersion++;
+  }
+
+  public setShowPeople(visible: boolean): void {
+    if (this.showPeople === visible) return;
+    this.showPeople = visible;
+    this.peopleGroup.visible = visible;
     this.sceneVersion++;
   }
 
@@ -225,6 +239,7 @@ export class VenueScene {
 
   private clearContent(): void {
     this.contentGroup.clear();
+    this.peopleGroup.clear();
     this.ceilingRiggingGroup.clear();
     this.setupGuidesGroup.clear();
     for (const item of this.disposables) {
@@ -1419,6 +1434,18 @@ export class VenueScene {
           linenTopMat
         );
         obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
+      } else if (prop.kind === 'person') {
+        const personMat = this.createStageMaterial({
+          color: 0x363e4f,
+          roughness: 0.72,
+          metalness: 0.08,
+        });
+        const geo = this.track(
+          buildStylizedPersonGeometry('standing', prop.height > 0.6 ? prop.height : 1.75)
+        );
+        const mesh = new THREE.Mesh(geo, personMat);
+        mesh.position.set(prop.position[0], prop.position[1], prop.position[2]);
+        obj = mesh;
       } else {
         const geo = this.track(
           new THREE.BoxGeometry(prop.width, prop.height, prop.depth)
@@ -1436,8 +1463,106 @@ export class VenueScene {
         obj.rotation.y = prop.rotationY;
       }
       obj.name = prop.name;
-      this.contentGroup.add(obj);
+      if (prop.kind === 'person') {
+        this.peopleGroup.add(obj);
+      } else {
+        this.contentGroup.add(obj);
+      }
       this.shadowCasters.push(obj);
+    }
+  }
+
+  private buildDefaultPeople(spec: VenueSceneSpec): void {
+    const hasCustomPeople = (spec.props ?? []).some((p) => p.kind === 'person');
+    if (hasCustomPeople) return;
+    const room = spec.room;
+    if (room.width < 5 || room.length < 6) return;
+
+    const figureMat = this.createStageMaterial({
+      color: 0x353d4e,
+      roughness: 0.68,
+      metalness: 0.08,
+    });
+    const djGeo = this.track(buildStylizedPersonGeometry('dj', 1.78));
+    const perfGeo = this.track(buildStylizedPersonGeometry('performer', 1.74));
+    const standGeo = this.track(buildStylizedPersonGeometry('standing', 1.72));
+
+    // Locate DJ booth height & Z from custom props or default banquet stage
+    const customBooth = (spec.props ?? []).find((p) => p.kind === 'dj_booth');
+    const stageH = room.stageHeight ?? 0.36;
+    const stageD = room.stageLength ?? Math.min(3.4, Math.max(2.0, room.length * 0.14));
+    const stageZ =
+      room.stageOffsetZ ?? room.length * 0.5 - stageD * 0.5 - 0.18;
+
+    const djX = customBooth ? customBooth.position[0] : 0;
+    const djY = customBooth
+      ? customBooth.position[1]
+      : room.length >= 10 && room.width >= 6
+        ? stageH
+        : 0;
+    const djZ = customBooth
+      ? customBooth.position[2] + Math.max(0.55, customBooth.depth * 0.55)
+      : stageZ + 0.52;
+
+    if (djZ < room.length * 0.5 - 0.35) {
+      const dj = new THREE.Mesh(djGeo, figureMat);
+      dj.name = 'PersonDJ';
+      dj.position.set(djX, djY, djZ);
+      dj.rotation.y = Math.PI; // Faces -Z toward dance floor
+      this.peopleGroup.add(dj);
+      this.shadowCasters.push(dj);
+    }
+
+    // Tasteful dance floor & stage-edge scale figures for realistic human shadows & beam occlusion
+    const dfOffX = room.danceFloorOffsetX ?? 0;
+    const dfOffZ = room.danceFloorOffsetZ ?? 0;
+    const placements: Array<{
+      name: string;
+      geo: THREE.BufferGeometry;
+      x: number;
+      y: number;
+      z: number;
+      rotY: number;
+    }> = [
+      {
+        name: 'PersonPerformer',
+        geo: perfGeo,
+        x: dfOffX - 1.35,
+        y: 0,
+        z: dfOffZ + 1.45,
+        rotY: -0.35,
+      },
+      {
+        name: 'PersonGuestL',
+        geo: standGeo,
+        x: dfOffX + 1.55,
+        y: 0,
+        z: dfOffZ + 0.75,
+        rotY: 0.45,
+      },
+      {
+        name: 'PersonGuestC',
+        geo: standGeo,
+        x: dfOffX - 0.25,
+        y: 0,
+        z: dfOffZ - 1.15,
+        rotY: 0.15,
+      },
+    ];
+
+    for (const p of placements) {
+      if (
+        Math.abs(p.x) > room.width * 0.5 - 0.8 ||
+        Math.abs(p.z) > room.length * 0.5 - 0.8
+      ) {
+        continue;
+      }
+      const mesh = new THREE.Mesh(p.geo, figureMat);
+      mesh.name = p.name;
+      mesh.position.set(p.x, p.y, p.z);
+      mesh.rotation.y = p.rotY;
+      this.peopleGroup.add(mesh);
+      this.shadowCasters.push(mesh);
     }
   }
 

@@ -165,6 +165,7 @@ export interface ViewOptionsPayload {
   labels?: boolean;
   labelMode?: LabelMode;
   lineMode?: boolean;
+  showPeople?: boolean;
 }
 
 export interface ViewOptionsMessage extends ViewOptionsPayload {
@@ -374,7 +375,7 @@ export interface TrussSpec {
 export interface StructurePropSpec {
   id: string;
   name: string;
-  kind: 'dj_booth' | 'table_round' | 'table_rect' | 'stage' | 'speaker';
+  kind: 'dj_booth' | 'table_round' | 'table_rect' | 'stage' | 'speaker' | 'person';
   position: Vec3;
   rotationY?: number;
   width: number;
@@ -441,6 +442,8 @@ export interface FixtureDynamicState {
   zoomRad: number;
   focus: number;
   frost: number;
+  iris?: number;
+  beamEdge?: number;
   strobeHz: number;
   strobeOn: boolean;
   shutterMode?: number;
@@ -485,6 +488,8 @@ export function createDefaultFixtureState(): FixtureDynamicState {
     zoomRad: (16 * Math.PI) / 180,
     focus: 0,
     frost: 0,
+    iris: 1.0,
+    beamEdge: 0.14,
     strobeHz: 0,
     strobeOn: true,
   };
@@ -653,6 +658,15 @@ export const FLAG_APPROX_OPTICS = 1 << 1;
 export const FLAG_HIDDEN_BY_RIG = 1 << 2;
 export const FLAG_HAS_SHUTTER = 1 << 3;
 export const FLAG_HAS_DIMMER = 1 << 4;
+/**
+ * Optional backward-compatible V3 optics bitfield in flags high 24 bits:
+ * - bit 5 (FLAG_HAS_OPTICS): 1 when iris/frost/beamEdge bytes are populated.
+ * - bits 8..15: irisByte (0..255 -> iris 0.12..1.0, 255 = full open)
+ * - bits 16..23: frostByte (0..255 -> frost 0.0..1.0)
+ * - bits 24..31: edgeByte (0..255 -> beamEdge 0.0 hard..1.0 soft)
+ * Legacy v1 streams leave bits 5..31 as 0 and preserve viz_golden byte-for-byte.
+ */
+export const FLAG_HAS_OPTICS = 1 << 5;
 
 export interface BinaryFrameHeader {
   version: number;
@@ -688,6 +702,9 @@ export interface BinaryFixtureRecord {
   prismLinear?: boolean;
   prismSpreadDeg?: number;
   prismRpm?: number;
+  iris?: number;
+  frost?: number;
+  beamEdge?: number;
 }
 
 export interface DecodedBinarySnapshot {
@@ -763,10 +780,17 @@ export function decodeBinarySnapshot(
             : 10
         : 0;
     const prismRpm = prismFacets >= 2 ? view.getInt8(off + 51) : 0;
+    const rawFlags = view.getUint32(off + 0, true);
+    const hasOptics = (rawFlags & FLAG_HAS_OPTICS) !== 0;
+    const iris = hasOptics
+      ? 0.12 + (((rawFlags >>> 8) & 0xff) / 255) * 0.88
+      : undefined;
+    const frost = hasOptics ? ((rawFlags >>> 16) & 0xff) / 255 : undefined;
+    const beamEdge = hasOptics ? ((rawFlags >>> 24) & 0xff) / 255 : undefined;
 
     records[i] = {
       slotIndex: i,
-      flags: view.getUint32(off + 0, true),
+      flags: rawFlags,
       panDeg: view.getFloat32(off + 4, true),
       tiltDeg: view.getFloat32(off + 8, true),
       dimmer: view.getFloat32(off + 12, true),
@@ -787,6 +811,7 @@ export function decodeBinarySnapshot(
       prismLinear,
       prismSpreadDeg,
       prismRpm,
+      ...(hasOptics ? { iris, frost, beamEdge } : {}),
     };
   }
 
@@ -814,7 +839,25 @@ export function encodeBinarySnapshot(
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
-    view.setUint32(off + 0, r.flags, true);
+    let packedFlags = r.flags >>> 0;
+    const hasOpticsFields =
+      r.iris !== undefined ||
+      r.frost !== undefined ||
+      r.beamEdge !== undefined;
+    if (hasOpticsFields) {
+      const irisNorm = clamp01(((r.iris ?? 1.0) - 0.12) / 0.88);
+      const irisByte = Math.round(irisNorm * 255) & 0xff;
+      const frostByte = Math.round(clamp01(r.frost ?? 0) * 255) & 0xff;
+      const edgeByte = Math.round(clamp01(r.beamEdge ?? 0.14) * 255) & 0xff;
+      packedFlags =
+        ((packedFlags & 0xdf) |
+          FLAG_HAS_OPTICS |
+          (irisByte << 8) |
+          (frostByte << 16) |
+          (edgeByte << 24)) >>>
+        0;
+    }
+    view.setUint32(off + 0, packedFlags, true);
     view.setFloat32(off + 4, r.panDeg, true);
     view.setFloat32(off + 8, r.tiltDeg, true);
     view.setFloat32(off + 12, r.dimmer, true);
@@ -957,6 +1000,14 @@ export function resolveFixtureRecordToState(
       ? ((clockMs * 0.001) * ((prismRpm * Math.PI * 2) / 60)) % (Math.PI * 2)
       : 0;
 
+  const defaultEdge =
+    model?.category === 'wash' || model?.category === 'uplight' ? 0.72 : 0.14;
+  const iris =
+    rec.iris !== undefined ? Math.max(0.12, Math.min(1, rec.iris)) : 1.0;
+  const frost = rec.frost !== undefined ? clamp01(rec.frost) : 0;
+  const beamEdge =
+    rec.beamEdge !== undefined ? clamp01(rec.beamEdge) : defaultEdge;
+
   return {
     panRad: (rec.panDeg * Math.PI) / 180,
     tiltRad: (rec.tiltDeg * Math.PI) / 180,
@@ -974,7 +1025,9 @@ export function resolveFixtureRecordToState(
     prismLinear,
     zoomRad: (Math.max(1.5, Math.min(140, beamDeg)) * Math.PI) / 180,
     focus: 0,
-    frost: 0,
+    frost,
+    iris,
+    beamEdge,
     strobeHz: rec.shutterMode === 2 ? rec.strobeRateHz : 0,
     strobeOn,
     shutterMode: rec.shutterMode,

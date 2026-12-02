@@ -1045,6 +1045,99 @@ runTest('bridge validates haze density presets (off, light, medium, heavy) and n
   assert.equal(protocol.hazeValueToPreset(0.96), 'heavy');
 });
 
+runTest('V3 photometric optics: iris, frost, hard vs soft edge, and FLAG_HAS_OPTICS binary codec', () => {
+  const halfZoom = (16 * Math.PI) / 180 / 2;
+  const hardOpen = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.0, 0.0, 0.0, 0.08, 16.0);
+  const irisClosed = stageLightMod.computePhotometricBeamOptics(halfZoom, 0.25, 0.0, 0.0, 0.0, 0.08, 16.0);
+  const frosted = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.85, 0.1, 0.0, 0.08, 16.0);
+  const softEdge = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.0, 0.95, 0.0, 0.08, 16.0);
+
+  // Iris shrinks both outer cone and exit lens radius while reducing flux cleanly
+  assert.ok(irisClosed.outerHalfRad < hardOpen.outerHalfRad * 0.55);
+  assert.ok(irisClosed.effectiveLensRadiusM < hardOpen.effectiveLensRadiusM * 0.65);
+  assert.ok(irisClosed.beamIntensity < hardOpen.beamIntensity);
+
+  // Frost widens scatter cone, boosts edgeSoftness and focusLod, and reduces collimation gain
+  assert.ok(frosted.outerHalfRad > hardOpen.outerHalfRad + 0.12);
+  assert.ok(frosted.edgeSoftness > 0.75);
+  assert.ok(frosted.focusLod > hardOpen.focusLod + 2.5);
+  assert.ok(frosted.collimationGain < hardOpen.collimationGain);
+
+  // Hard edge holds crisp inner/outer ratio (>0.9), soft edge feathers deeply (<0.3)
+  assert.ok(hardOpen.innerHalfRad / hardOpen.outerHalfRad > 0.9);
+  assert.ok(softEdge.innerHalfRad / softEdge.outerHalfRad < 0.3);
+
+  // Binary round-trip with FLAG_HAS_OPTICS vs legacy v1 zero-default
+  const buf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 11, clockMs: 1200, generation: 2, patchRevision: 3 },
+    [
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER,
+        panDeg: 0,
+        tiltDeg: 10,
+        dimmer: 1,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 18,
+        wheel1Id: 65535,
+        wheel2Id: 65535,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+      },
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER,
+        panDeg: 0,
+        tiltDeg: 10,
+        dimmer: 1,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 18,
+        wheel1Id: 65535,
+        wheel2Id: 65535,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+        iris: 0.35,
+        frost: 0.7,
+        beamEdge: 0.85,
+      },
+    ]
+  );
+
+  const decoded = protocol.decodeBinarySnapshot(buf);
+  assert.ok(decoded && decoded.records.length === 2);
+  // Legacy record has FLAG_HAS_OPTICS unset
+  assert.equal((decoded.records[0].flags & protocol.FLAG_HAS_OPTICS), 0);
+  assert.equal(decoded.records[0].iris, undefined);
+  // Extended optics record round-trips accurately
+  assert.notEqual((decoded.records[1].flags & protocol.FLAG_HAS_OPTICS), 0);
+  assert.ok(Math.abs(decoded.records[1].iris - 0.35) < 0.01);
+  assert.ok(Math.abs(decoded.records[1].frost - 0.7) < 0.01);
+  assert.ok(Math.abs(decoded.records[1].beamEdge - 0.85) < 0.01);
+
+  const resolved = protocol.resolveFixtureRecordToState(decoded.records[1], undefined, 1200);
+  assert.ok(Math.abs(resolved.iris - 0.35) < 0.01);
+  assert.ok(Math.abs(resolved.frost - 0.7) < 0.01);
+  assert.ok(Math.abs(resolved.beamEdge - 0.85) < 0.01);
+
+  const peopleOpt = bridge.validateInboundMessage({
+    type: 'view.options',
+    showPeople: false,
+  });
+  assert.deepEqual(peopleOpt, { type: 'view.options', showPeople: false });
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

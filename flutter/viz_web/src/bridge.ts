@@ -316,6 +316,9 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       if (typeof obj.lineMode === 'boolean') {
         out.lineMode = obj.lineMode;
       }
+      if (typeof obj.showPeople === 'boolean') {
+        out.showPeople = obj.showPeople;
+      }
       return out;
     }
     case 'camera.preset': {

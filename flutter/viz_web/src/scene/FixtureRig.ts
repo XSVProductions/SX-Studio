@@ -7,7 +7,6 @@ import {
   type FixturePosePatch,
   type FixtureSpec,
   type LabelMode,
-  type MountKind,
 } from '../protocol';
 
 export interface FixtureInstance {
@@ -38,20 +37,18 @@ const TILT_SPEED_RAD_S = 6.0;
 const EPS_POS = 1e-4;
 const EPS_DIR = 5e-4;
 
-function applyMountOrientation(mountGroup: THREE.Group, mount: MountKind): void {
-  mountGroup.rotation.set(0, 0, 0);
-  if (mount === 'hung') {
-    mountGroup.rotation.z = Math.PI;
-  } else if (mount === 'side') {
-    mountGroup.rotation.z = -Math.PI * 0.5;
-  }
-}
-
 /**
  * Manages all 3D fixtures keyed by (fixtureId, member).
- * Real kinematic hierarchy: root -> mount -> base -> yoke (pan) -> head (tilt) -> lens + beamAnchor.
- * Supports OFL/GDTF physical dimensions, 4 mount kinds, Setup front arrows,
- * Tonight's Rig visibility, and configurable label modes.
+ *
+ * Canonical HUNG orientation (GDTF/MVR, per PROTOCOL.md addendum):
+ *   - Identity rotation [0,0,0,1] with pan = tilt = 0: base up at y = 0,
+ *     body hangs down along local -Y, beam straight DOWN (local -Y),
+ *     fixture front = local +Z.
+ *   - Pan turns yokeGroup about local Y (+panRad).
+ *   - Tilt turns headGroup about yoke's local X (-tiltRad so positive tilt
+ *     swings the beam toward local +Z front).
+ *   - Floor/totem fixtures carry a 180-deg turn about local X in spec.rotation.
+ *   - Renderer applies spec.rotation only and never infers orientation from mount kind.
  */
 export class FixtureRig {
   public readonly group = new THREE.Group();
@@ -151,13 +148,6 @@ export class FixtureRig {
       }
       if (patch.mount && patch.mount !== fx.spec.mount) {
         fx.spec.mount = patch.mount;
-        if (
-          fx.spec.category === 'moving_head' ||
-          fx.spec.category === 'wash'
-        ) {
-          applyMountOrientation(fx.mountGroup, patch.mount);
-        }
-        anyChanged = true;
       }
       if (patch.parentId !== undefined) {
         fx.spec.parentId = patch.parentId;
@@ -327,7 +317,8 @@ export class FixtureRig {
         fx.spec.category === 'wash'
       ) {
         fx.yokeGroup.rotation.y = cur.panRad;
-        fx.headGroup.rotation.x = cur.tiltRad;
+        // Negative X rotation swings local -Y beam toward local +Z (front)
+        fx.headGroup.rotation.x = -cur.tiltRad;
       }
 
       const effDim = cur.strobeOn ? cur.dimmer : 0;
@@ -501,8 +492,7 @@ export class FixtureRig {
 
     if (spec.category === 'moving_head' || spec.category === 'wash') {
       const isWash = spec.category === 'wash';
-      applyMountOrientation(mountGroup, spec.mount);
-
+      // Canonical HUNG local frame: clamp/base at y=0, yoke & head hang down (-Y)
       const baseW = phys?.widthM ?? (isWash ? 0.24 : 0.28);
       const baseD = phys?.depthM ?? (isWash ? 0.22 : 0.26);
       const totalH = phys?.heightM ?? (isWash ? 0.36 : 0.45);
@@ -510,32 +500,32 @@ export class FixtureRig {
 
       const clampGeo = this.trackGeo(new THREE.BoxGeometry(0.14, 0.04, 0.14));
       const clamp = new THREE.Mesh(clampGeo, this.clampMat);
-      clamp.position.y = 0.02;
+      clamp.position.y = -0.02;
       mountGroup.add(clamp);
 
       const baseGeo = this.trackGeo(new THREE.BoxGeometry(baseW, baseH, baseD));
       const baseMesh = new THREE.Mesh(baseGeo, this.chassisMat);
-      baseMesh.position.y = 0.04 + baseH * 0.5;
+      baseMesh.position.y = -(0.04 + baseH * 0.5);
       baseGroup.add(baseMesh);
 
-      yokeGroup.position.y = 0.04 + baseH;
+      yokeGroup.position.y = -(0.04 + baseH);
       const armH = totalH * 0.6;
       const armSpread = baseW * 0.5;
       const crossbarGeo = this.trackGeo(
         new THREE.BoxGeometry(armSpread * 2 + 0.04, 0.04, 0.08)
       );
       const crossbar = new THREE.Mesh(crossbarGeo, this.accentMat);
-      crossbar.position.y = 0.02;
+      crossbar.position.y = -0.02;
       yokeGroup.add(crossbar);
 
       const armGeo = this.trackGeo(new THREE.BoxGeometry(0.045, armH, 0.08));
       const armL = new THREE.Mesh(armGeo, this.chassisMat);
-      armL.position.set(-armSpread, armH * 0.5 + 0.02, 0);
+      armL.position.set(-armSpread, -(armH * 0.5 + 0.02), 0);
       const armR = new THREE.Mesh(armGeo, this.chassisMat);
-      armR.position.set(armSpread, armH * 0.5 + 0.02, 0);
+      armR.position.set(armSpread, -(armH * 0.5 + 0.02), 0);
       yokeGroup.add(armL, armR);
 
-      headGroup.position.y = armH - 0.01;
+      headGroup.position.y = -(armH - 0.01);
       const headLen = isWash ? totalH * 0.52 : totalH * 0.66;
       const headRadius =
         phys?.lensRadiusM
@@ -545,8 +535,8 @@ export class FixtureRig {
             : 0.09;
       const headGeo = this.trackGeo(
         new THREE.CylinderGeometry(
-          headRadius * 0.92,
           headRadius,
+          headRadius * 0.92,
           headLen,
           12,
           1
@@ -557,72 +547,84 @@ export class FixtureRig {
 
       const bezelGeo = this.trackGeo(
         new THREE.CylinderGeometry(
-          headRadius * 0.98,
           headRadius * 0.95,
+          headRadius * 0.98,
           0.03,
           12,
           1
         )
       );
       const bezel = new THREE.Mesh(bezelGeo, this.accentMat);
-      bezel.position.y = headLen * 0.5;
+      bezel.position.y = -headLen * 0.5;
       headGroup.add(bezel);
 
+      // Emissive lens at head -Y face (beam straight down at neutral)
       const lensR = phys?.lensRadiusM ?? headRadius * 0.78;
       const lensGeo = this.trackGeo(new THREE.CircleGeometry(lensR, 16));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = headLen * 0.5 + 0.017;
-      lensMesh.rotation.x = -Math.PI * 0.5;
+      lensMesh.position.y = -(headLen * 0.5 + 0.017);
+      lensMesh.rotation.x = Math.PI * 0.5;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, headLen * 0.5 + 0.02, 0);
-      beamAnchor.rotation.x = -Math.PI * 0.5;
+      // beamAnchor local +Z points straight DOWN (local -Y of headGroup)
+      beamAnchor.position.set(0, -(headLen * 0.5 + 0.02), 0);
+      beamAnchor.rotation.x = Math.PI * 0.5;
     } else if (spec.category === 'uplight') {
+      // Canonical HUNG frame: base at y=0, body extends -Y, beam points local -Y.
+      // Standing floor uplights carry a 180-deg X turn in spec.rotation -> beam points world +Y.
       const r = phys?.widthM ? phys.widthM * 0.5 : 0.11;
       const h = phys?.heightM ?? 0.16;
       const canGeo = this.trackGeo(
-        new THREE.CylinderGeometry(r, r * 0.92, h, 12, 1)
+        new THREE.CylinderGeometry(r * 0.92, r, h, 12, 1)
       );
       const can = new THREE.Mesh(canGeo, this.chassisMat);
-      can.position.y = h * 0.5 + 0.01;
+      can.position.y = -(h * 0.5 + 0.01);
       headGroup.add(can);
 
       const lensGeo = this.trackGeo(
         new THREE.CircleGeometry(phys?.lensRadiusM ?? r * 0.8, 14)
       );
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = h + 0.012;
-      lensMesh.rotation.x = -Math.PI * 0.5;
+      lensMesh.position.y = -(h + 0.012);
+      lensMesh.rotation.x = Math.PI * 0.5;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, h + 0.015, 0);
-      beamAnchor.rotation.x = -Math.PI * 0.5;
+      beamAnchor.position.set(0, -(h + 0.015), 0);
+      beamAnchor.rotation.x = Math.PI * 0.5;
     } else if (spec.category === 'strobe') {
+      // Canonical HUNG frame: beam points local -Y; rotation aims it anywhere in room
       const w = phys?.widthM ?? 0.46;
-      const h = phys?.heightM ?? 0.14;
-      const d = phys?.depthM ?? 0.13;
+      const h = phys?.depthM ?? 0.13;
+      const d = phys?.heightM ?? 0.14;
       const bodyGeo = this.trackGeo(new THREE.BoxGeometry(w, h, d));
       const body = new THREE.Mesh(bodyGeo, this.chassisMat);
+      body.position.y = -h * 0.5;
       headGroup.add(body);
 
-      const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.89, h * 0.68));
+      const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.89, d * 0.68));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.z = d * 0.5 + 0.002;
+      lensMesh.position.y = -(h + 0.002);
+      lensMesh.rotation.x = Math.PI * 0.5;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, 0, d * 0.5 + 0.005);
+      beamAnchor.position.set(0, -(h + 0.005), 0);
+      beamAnchor.rotation.x = Math.PI * 0.5;
     } else {
+      // Canonical HUNG frame: linear 8-cell pixel bar with beam along local -Y
       const cellCount = spec.pixelCount ?? 8;
       const barLen = phys?.widthM ?? 1.08;
-      const barH = phys?.heightM ?? 0.1;
-      const barD = phys?.depthM ?? 0.1;
-      const barGeo = this.trackGeo(new THREE.BoxGeometry(barLen, barH, barD));
+      const barThick = phys?.depthM ?? 0.1;
+      const barDepth = phys?.heightM ?? 0.1;
+      const barGeo = this.trackGeo(
+        new THREE.BoxGeometry(barLen, barThick, barDepth)
+      );
       const bar = new THREE.Mesh(barGeo, this.chassisMat);
+      bar.position.y = -barThick * 0.5;
       headGroup.add(bar);
 
       const cellW = (barLen - 0.08) / cellCount;
       const cellGeo = this.trackGeo(
-        new THREE.PlaneGeometry(cellW * 0.84, barH * 0.68)
+        new THREE.PlaneGeometry(cellW * 0.84, barDepth * 0.68)
       );
       for (let i = 0; i < cellCount; i++) {
         const pm = new THREE.MeshBasicMaterial({
@@ -632,7 +634,8 @@ export class FixtureRig {
         pixelMaterials.push(pm);
         const cell = new THREE.Mesh(cellGeo, pm);
         const cx = -barLen * 0.5 + 0.04 + (i + 0.5) * cellW;
-        cell.position.set(cx, 0, barD * 0.5 + 0.002);
+        cell.position.set(cx, -(barThick + 0.002), 0);
+        cell.rotation.x = Math.PI * 0.5;
         headGroup.add(cell);
       }
 
@@ -641,14 +644,15 @@ export class FixtureRig {
       lensMesh.visible = false;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, 0, barD * 0.5 + 0.01);
+      beamAnchor.position.set(0, -(barThick + 0.01), 0);
+      beamAnchor.rotation.x = Math.PI * 0.5;
     }
 
-    // Bright front arrow indicator (shown in Setup mode so fixtures cannot face backwards)
+    // Bright front arrow indicator along local +Z (shown in Setup mode)
     const arrowGeo = this.trackGeo(new THREE.ConeGeometry(0.065, 0.2, 3));
     arrowGeo.rotateX(Math.PI * 0.5);
     const frontArrow = new THREE.Mesh(arrowGeo, this.frontArrowMat);
-    frontArrow.position.set(0, spec.mount === 'hung' ? -0.1 : 0.1, 0.28);
+    frontArrow.position.set(0, -0.1, 0.28);
     frontArrow.visible = false;
     root.add(frontArrow);
 
@@ -656,7 +660,7 @@ export class FixtureRig {
     const ringGeo = this.trackGeo(new THREE.RingGeometry(0.24, 0.29, 24));
     const selectionRing = new THREE.Mesh(ringGeo, this.selectMat);
     selectionRing.rotation.x = -Math.PI * 0.5;
-    selectionRing.position.y = spec.mount === 'hung' ? -0.25 : 0.15;
+    selectionRing.position.y = -0.22;
     selectionRing.visible = false;
     selectionRing.renderOrder = 999;
     root.add(selectionRing);

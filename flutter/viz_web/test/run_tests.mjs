@@ -25,6 +25,7 @@ const protocol = await loadTsModule('src/protocol.ts');
 const bridge = await loadTsModule('src/bridge.ts');
 const setup = await loadTsModule('src/tools/SetupTools.ts');
 const streamMod = await loadTsModule('src/stream.ts');
+const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 
 let passed = 0;
 let failed = 0;
@@ -587,6 +588,77 @@ runTest('CMY mixer, wheel2 filter, and shutter modes 0-4 resolve deterministical
     300
   );
   assert.equal(typeof randSt.strobeOn, 'boolean');
+});
+
+runTest('FixtureRig obeys canonical HUNG orientation (rotation-only, never infers from mount)', () => {
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures([
+    {
+      fixtureId: 'hung_head',
+      member: 0,
+      name: 'Hung Head',
+      category: 'moving_head',
+      position: [0, 3.5, 0],
+      rotation: [0, 0, 0, 1], // identity -> beam straight DOWN (-Y)
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 8,
+      maxBeamDeg: 28,
+      maxFlux: 14,
+      rangeM: 16,
+      castsShadow: true,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'floor_up',
+      member: 0,
+      name: 'Floor Uplight',
+      category: 'uplight',
+      position: [0, 0, 0],
+      rotation: [1, 0, 0, 0], // 180 deg turn about local X -> beam straight UP (+Y)
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 38,
+      maxBeamDeg: 38,
+      maxFlux: 8,
+      rangeM: 6,
+      castsShadow: false,
+      throwsLight: true,
+    },
+  ]);
+
+  const hung = rig.byKey.get('hung_head:0');
+  const floor = rig.byKey.get('floor_up:0');
+  assert.ok(hung && floor);
+
+  // Neutral pan=0, tilt=0: hung beam points (0, -1, 0); floor rotX(PI) beam points (0, +1, 0)
+  assert.ok(Math.abs(hung.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.y - -1) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.z) < 1e-4);
+
+  assert.ok(Math.abs(floor.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(floor.worldDir.y - 1) < 1e-4);
+  assert.ok(Math.abs(floor.worldDir.z) < 1e-4);
+
+  // Positive tilt (+90 deg) swings hung beam toward local +Z (front)
+  const states = new Map([
+    [
+      'hung_head:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        panRad: 0,
+        tiltRad: Math.PI * 0.5,
+      },
+    ],
+  ]);
+  rig.update(0, states, true);
+  assert.ok(Math.abs(hung.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.y) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.z - 1) < 1e-4);
+
+  rig.dispose();
 });
 
 // Automatically validate Codex's shared golden files when present in repo or sibling worktree

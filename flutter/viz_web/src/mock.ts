@@ -154,7 +154,8 @@ export function createMockVenueSpec(): VenueSceneSpec {
     });
   }
 
-  // 2 moving heads on totems (upright at y = 2.22 m)
+  // 2 moving heads on totems (upright at y = 2.22 m -> 180 deg turn about local X)
+  const uprightQ: [number, number, number, number] = quatFromEuler(Math.PI, 0, 0);
   fixtures.push(
     {
       fixtureId: 'totem_mh_1',
@@ -162,7 +163,7 @@ export function createMockVenueSpec(): VenueSceneSpec {
       name: 'Totem Head L',
       category: 'moving_head',
       position: [-4.1, 2.22, 6.4],
-      rotation: identityQ,
+      rotation: uprightQ,
       mount: 'upright',
       panRangeDeg: 540,
       tiltRangeDeg: 270,
@@ -179,7 +180,7 @@ export function createMockVenueSpec(): VenueSceneSpec {
       name: 'Totem Head R',
       category: 'moving_head',
       position: [4.1, 2.22, 6.4],
-      rotation: identityQ,
+      rotation: uprightQ,
       mount: 'upright',
       panRangeDeg: 540,
       tiltRangeDeg: 270,
@@ -192,8 +193,9 @@ export function createMockVenueSpec(): VenueSceneSpec {
     }
   );
 
-  // 2 strobes on Front truss angled down towards dance floor (-Z, -Y)
-  const strobeQuat = quatFromEuler(0.68, Math.PI, 0);
+  // 2 strobes on Front truss angled down-and-back towards dance floor (-Z, -Y)
+  // Canonical HUNG beam is local -Y; +X rotation tilts -Y toward -Z
+  const strobeQuat = quatFromEuler(0.75, 0, 0);
   fixtures.push(
     {
       fixtureId: 'strobe_1',
@@ -232,7 +234,8 @@ export function createMockVenueSpec(): VenueSceneSpec {
   );
 
   // 1 RGBW pixel bar (8 cells) mounted on top edge of DJ booth facing dance floor (-Z)
-  const barQuat = quatFromEuler(-0.18, Math.PI, 0);
+  // Rotate local -Y by +PI/2 around X to point along -Z (with slight upward angle)
+  const barQuat = quatFromEuler(Math.PI * 0.5 + 0.14, 0, 0);
   fixtures.push({
     fixtureId: 'pixel_bar_1',
     member: 0,
@@ -253,16 +256,16 @@ export function createMockVenueSpec(): VenueSceneSpec {
   });
 
   // 8 RGBW wall uplights sharing permanent fixtureId 'uplight_wall' with member 0..7
+  // Standing floor uplights: 180 deg about local X (beam points +Y) with slight tilt toward walls
   const uplightZs = [-7.2, -2.4, 2.4, 7.2];
   for (let i = 0; i < 4; i++) {
-    // Left wall (slightly tilted toward wall)
     fixtures.push({
       fixtureId: 'uplight_wall',
       member: i,
       name: `Uplight L${i + 1}`,
       category: 'uplight',
       position: [-8.65, 0.01, uplightZs[i]],
-      rotation: quatFromEuler(0, 0, 0.14),
+      rotation: quatFromEuler(Math.PI, 0, 0.14),
       mount: 'floor',
       panRangeDeg: 0,
       tiltRangeDeg: 0,
@@ -275,14 +278,13 @@ export function createMockVenueSpec(): VenueSceneSpec {
     });
   }
   for (let i = 0; i < 4; i++) {
-    // Right wall
     fixtures.push({
       fixtureId: 'uplight_wall',
       member: i + 4,
       name: `Uplight R${i + 1}`,
       category: 'uplight',
       position: [8.65, 0.01, uplightZs[i]],
-      rotation: quatFromEuler(0, 0, -0.14),
+      rotation: quatFromEuler(Math.PI, 0, -0.14),
       mount: 'floor',
       panRangeDeg: 0,
       tiltRangeDeg: 0,

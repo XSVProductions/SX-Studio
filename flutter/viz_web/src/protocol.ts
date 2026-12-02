@@ -460,9 +460,13 @@ export function createDefaultFixtureState(): FixtureDynamicState {
   };
 }
 
-function normalizeModelFlux(rawFlux: number): number {
+/**
+ * Single normalization function converting physical lumens (maxFlux from OFL/GDTF
+ * or engine fallback estimates) into shader radiance units.
+ * P3 can replace this with calibrated exposure-based photometry in one place.
+ */
+export function normalizeModelFlux(rawFlux: number): number {
   if (!Number.isFinite(rawFlux) || rawFlux <= 0) return 12;
-  // Physical lumens (>100 lm, e.g. 3000..40000 lm) map smoothly into shader radiance units
   if (rawFlux > 100) {
     return Math.min(32, Math.pow(rawFlux / 1000, 0.72) * 1.45);
   }
@@ -471,8 +475,8 @@ function normalizeModelFlux(rawFlux: number): number {
 
 /**
  * Adapts a PROTOCOL.md v1 SceneEnvelope into our renderer's VenueSceneSpec.
- * Engine-resolved world quaternions are preserved via mount: 'world' so no mount
- * flip is ever applied twice.
+ * Follows the HUNG convention addendum: rotation is passed through verbatim
+ * and orientation is never inferred from mount kind.
  */
 export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
   const s = envelope.scene;
@@ -544,15 +548,6 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     const universe = flatAddr > 0 ? Math.floor((flatAddr - 1) / 512) + 1 : 0;
     const channel = flatAddr > 0 ? ((flatAddr - 1) % 512) + 1 : 0;
     const category = model?.category ?? 'moving_head';
-    const isIdentityQuat =
-      Math.abs(f.rotation[0]) < 1e-4 &&
-      Math.abs(f.rotation[1]) < 1e-4 &&
-      Math.abs(f.rotation[2]) < 1e-4 &&
-      Math.abs(Math.abs(f.rotation[3]) - 1) < 1e-4;
-    const isOverheadDefault =
-      (category === 'moving_head' || category === 'wash') &&
-      isIdentityQuat &&
-      (f.placement === 'approximate' || f.position[1] > s.room.height * 0.45);
     return {
       fixtureId: f.fixtureId,
       member: f.member,
@@ -563,7 +558,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       category,
       position: [...f.position] as Vec3,
       rotation: [...f.rotation] as Quaternion,
-      mount: isOverheadDefault ? 'hung' : 'world',
+      mount: 'world',
       panRangeDeg: model?.panRangeDeg ?? 540,
       tiltRangeDeg: model?.tiltRangeDeg ?? 270,
       minBeamDeg: model?.minBeamDeg ?? 6,

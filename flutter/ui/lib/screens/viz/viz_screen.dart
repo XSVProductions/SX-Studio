@@ -11,7 +11,6 @@ import 'viz_fields.dart';
 import 'viz_host.dart';
 import 'viz_input.dart';
 import 'viz_media_save.dart';
-import 'viz_popout.dart';
 import 'viz_stream.dart';
 import 'viz_units.dart';
 import 'viz_venue_edit.dart';
@@ -59,7 +58,7 @@ class _VizScreenState extends State<VizScreen> {
 
   var _shownTab = false;
   var _appVisible = true;
-  var _poppedOut = false;
+  var _windowBusy = false;
 
   /// What the page said when it started, null until it has.
   Map<String, Object?>? _ready;
@@ -147,7 +146,9 @@ class _VizScreenState extends State<VizScreen> {
     super.dispose();
   }
 
-  SxClient get _client => AppScope.read(context).client;
+  late final AppState _app = AppScope.read(context);
+  SxClient get _client => _app.client;
+  bool get _poppedOut => _app.vizPoppedOut;
 
   /// The page draws only while someone can see it here: this tab on show, the
   /// window not minimised, and the view not popped out into its own window.
@@ -205,6 +206,7 @@ class _VizScreenState extends State<VizScreen> {
         _loading = '';
         _picked.removeWhere((p) => scene.fixture(p) == null);
       });
+      _app.setVizScene(venueId: scene.venueId, rigId: scene.rigId);
       if (_dirty) _previewSoon();
       await _readSelection();
     } on Object catch (e) {
@@ -343,31 +345,42 @@ class _VizScreenState extends State<VizScreen> {
   }
 
   Future<void> _popOut() async {
-    var ok = false;
-    var why = "Couldn't open a new window. Your browser may have blocked it.";
-    if (kIsWeb) {
-      ok = await openVizWindow(_pageUrl(host: 'window'));
-    } else {
-      try {
-        final r = await _client.vizWindow(_tier);
-        ok = r.ok;
-        if (!ok && r.error.isNotEmpty) why = r.error;
-      } on ApiException catch (e) {
-        why = e.message;
-      }
-    }
-    if (!mounted) return;
-    if (!ok) {
-      setState(() => _error = why);
-      return;
-    }
-    setState(() => _poppedOut = true);
+    if (_windowBusy || _poppedOut) return;
+    setState(() {
+      _windowBusy = true;
+      _error = '';
+    });
+    _app.setVizPoppedOut(true);
     _pushActive();
+    try {
+      await _selectionWrite;
+      final venue = _saved;
+      final r = await _client.vizWindow(_tier, venueId: venue?.id, rigId: venue == null ? null : vizRig(venue)?.id);
+      if (!r.ok) throw ApiException(r.error.isEmpty ? 'Could not open the 3D window.' : r.error);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      _app.setVizPoppedOut(false);
+      _pushActive();
+      setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _windowBusy = false);
+    }
   }
 
-  void _bringBack() {
-    setState(() => _poppedOut = false);
-    _pushActive();
+  Future<void> _bringBack() async {
+    setState(() => _windowBusy = true);
+    try {
+      final r = await _client.closeVizWindow();
+      if (!mounted) return;
+      if (!r.ok) throw ApiException(r.error.isEmpty ? 'Could not disconnect the 3D window.' : r.error);
+      _app.setVizPoppedOut(false);
+      _pushActive();
+      unawaited(_readSelection());
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _windowBusy = false);
+    }
   }
 
   // ---------------------------------------------------------------- edits
@@ -792,7 +805,10 @@ class _VizScreenState extends State<VizScreen> {
         if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
         if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
-        if (_poppedOut) MiniButton('Bring back', onPressed: _bringBack) else MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _popOut),
+        if (_poppedOut)
+          MiniButton('Bring back', onPressed: _windowBusy ? null : _bringBack)
+        else if (!kIsWeb)
+          MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _windowBusy ? null : _popOut),
         MiniButton('Viz input', onPressed: _editInput),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),

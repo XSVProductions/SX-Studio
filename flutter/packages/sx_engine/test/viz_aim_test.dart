@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -81,6 +83,8 @@ quantity = 2
       EngineConfig(port: 0, token: 'aim-test', showPath: root.path, dmx: const FakeDmxSpec()),
       sx: sx,
     );
+    final opener = _Opener();
+    engine.provide<Opener>(opener);
     await engine.start();
     final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'aim-test');
     final other = SxClient(client.base, token: 'aim-test');
@@ -140,6 +144,58 @@ quantity = 2
     expect(await output(), current);
     await other.releaseVizAim();
     expect(await output(), current);
+
+    expect((await client.vizWindow('balanced', venueId: _venue, rigId: 'main')).ok, true);
+    final query = Uri.parse(opener.url).queryParameters;
+    final socket = await WebSocket.connect(
+      client.base.replace(scheme: 'ws', path: '/api/viz/stream', queryParameters: {'ticket': query['ticket']}).toString(),
+      headers: {'Origin': client.base.origin},
+    );
+    final messages = StreamIterator<Object?>(socket);
+    addTearDown(() async {
+      await messages.cancel();
+      await socket.close();
+    });
+    expect(await messages.moveNext(), true);
+    expect(await messages.moveNext(), true);
+    final scene = (jsonDecode(messages.current! as String) as Map).cast<String, Object?>();
+    expect(scene.obj('scene').str('venueId'), _venue);
+    expect(scene.obj('scene').str('rigId'), 'main');
+    socket.add(jsonEncode({'type': 'scene.ack', 'generation': scene['generation'], 'patchRevision': scene['patchRevision']}));
+    final headers = {'Origin': client.base.origin, 'X-Sx-Viz-Window': query['ticket']!, 'Content-Type': 'application/json'};
+    final http = HttpClient();
+    addTearDown(() => http.close(force: true));
+    Future<Json> windowPost(String route, Json body) async {
+      final request = await http.postUrl(client.base.resolve(route));
+      headers.forEach(request.headers.set);
+      request.write(jsonEncode(body));
+      final response = await request.close();
+      expect(response.statusCode, 200);
+      return (jsonDecode(await utf8.decoder.bind(response).join()) as Map).cast<String, Object?>();
+    }
+
+    expect(
+      (await windowPost('/api/viz/selection/set', {
+        'fixtures': [vizMemberJson(_other)],
+      }))['ok'],
+      true,
+    );
+    expect((await client.vizSelection()).list('fixtures', vizMemberId), [_other]);
+    final windowAim = await windowPost('/api/viz/aim', {
+      'version': 1,
+      'venueId': 'ignored',
+      'rigId': 'ignored',
+      'target': vizVectorJson(_target),
+      'fixtures': [vizMemberJson(_a)],
+      'commit': true,
+    });
+    expect(windowAim['applied'], true);
+    expect(await output(), programmed);
+    expect((await windowPost('/api/viz/aim/release', {}))['ok'], true);
+    expect(await output(), current);
+    expect((await client.closeVizWindow()).ok, true);
+    await client.setVizSelection([_a]);
+
     for (final MapEntry(:key, :value) in showFiles.entries) {
       expect(File(key).readAsBytesSync(), value);
     }
@@ -153,6 +209,13 @@ quantity = 2
 }
 
 Matcher _errorContaining(String text) => isA<ApiException>().having((error) => error.message, 'message', contains(text));
+
+class _Opener implements Opener {
+  late String url;
+
+  @override
+  Future<void> open(String target) async => url = target;
+}
 
 class _TestSx implements SxApp {
   @override

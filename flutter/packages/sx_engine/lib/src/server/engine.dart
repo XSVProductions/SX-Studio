@@ -278,7 +278,11 @@ class Engine {
     if (route == null) return _json({'ok': false, 'error': 'Unknown action.', 'out': ''}, 404);
     // the header, or `?t=` as the old page's `sendBeacon` sent it on leaving
     final key = req.headers['x-sx-token'] ?? '';
-    if (!fromPhone && !sameSecret(key.isEmpty ? req.url.queryParameters['t'] ?? '' : key, config.token)) {
+    final window = switch (path) {
+      '/api/viz/selection' || '/api/viz/selection/set' || '/api/viz/aim' || '/api/viz/aim/release' => find<VizStream>()?.windowSelection(req, phone: fromPhone),
+      _ => null,
+    };
+    if (!fromPhone && window == null && !sameSecret(key.isEmpty ? req.url.queryParameters['t'] ?? '' : key, config.token)) {
       return _json({'ok': false, 'error': 'Open SX Studio from its icon.', 'out': ''}, 403);
     }
     lifetime.touch();
@@ -297,6 +301,12 @@ class Engine {
           return _json({'ok': false, 'error': 'The request is not valid JSON.', 'out': ''}, 400);
         }
       }
+    }
+    if (window != null) {
+      if (find<VizStream>()?.windowSelection(req, phone: fromPhone) != window) {
+        return _json({'ok': false, 'error': 'The 3D window is disconnected.'}, 403);
+      }
+      if (path == '/api/viz/aim') body = {...body, 'venueId': window.venueId, 'rigId': window.rigId};
     }
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.

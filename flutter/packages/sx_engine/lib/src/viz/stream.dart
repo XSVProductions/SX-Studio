@@ -21,7 +21,7 @@ import 'venue_store.dart';
 /// A saved scene selection, or the built-in sample room.
 typedef VizSelection = ({String? venueId, String? rigId});
 
-typedef _Ticket = ({VizSelection selection, bool phone, int expiresAt});
+typedef _Ticket = ({VizSelection selection, bool phone, bool window, int expiresAt});
 typedef _Snapshot = ({int sequence, Uint8List bytes});
 typedef _Status = ({String state, String message});
 
@@ -138,14 +138,44 @@ class VizStream {
 
   /// Creates a short-lived single-use token scoped to this listener.
   Json mint(VizSelection selection, {required bool phone}) {
+    final key = _mint(selection, phone: phone, window: false);
+    return {'ok': true, 'version': vizProtocolVersion, 'streamPath': '$path?ticket=$key', 'expiresInMs': _ticketLifetime};
+  }
+
+  /// Opens a fresh ticket for the single laptop pop-out.
+  String mintWindow(VizSelection selection) => _mint(selection, phone: false, window: true);
+
+  String _mint(VizSelection selection, {required bool phone, required bool window}) {
     // Resolve here so an invalid selection does not start a reconnect loop.
     _scene(selection, _patch ?? _readPatch());
+    if (window) closeWindow();
     final now = _clock.elapsedMilliseconds;
     _tickets.removeWhere((_, ticket) => ticket.expiresAt <= now);
     if (_tickets.length >= 128) _tickets.remove(_tickets.keys.first);
     final key = List.generate(24, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
-    _tickets[key] = (selection: selection, phone: phone, expiresAt: now + _ticketLifetime);
-    return {'ok': true, 'version': vizProtocolVersion, 'streamPath': '$path?ticket=$key', 'expiresInMs': _ticketLifetime};
+    _tickets[key] = (selection: selection, phone: phone, window: window, expiresAt: now + _ticketLifetime);
+    return key;
+  }
+
+  /// Invalidates a pending window ticket or disconnects the active pop-out.
+  void closeWindow() {
+    _tickets.removeWhere((_, ticket) => ticket.window);
+    final viewer = _viewers.where((viewer) => viewer.windowKey != null).firstOrNull;
+    if (viewer != null) _remove(viewer, closeCode: _policyClose, reason: 'The 3D window was brought back into SX Studio.');
+  }
+
+  /// Authorizes the pop-out's selection and aim calls for its connected scene.
+  VizSelection? windowSelection(Request request, {required bool phone}) {
+    if (phone || !_windowOrigin(request)) return null;
+    final key = request.headers['x-sx-viz-window'];
+    if (key == null) return null;
+    return _viewers.where((viewer) => viewer.windowKey == key).firstOrNull?.selection;
+  }
+
+  static bool _windowOrigin(Request request) {
+    final uri = request.requestedUri;
+    final origin = request.headers['origin'];
+    return uri.scheme == 'http' && uri.host == '127.0.0.1' && (origin == uri.origin || (origin == null && request.method == 'GET'));
   }
 
   /// Verifies an upgrade and consumes its listener-bound ticket on success.
@@ -155,26 +185,26 @@ class VizStream {
     if (origin == null || origin != request.requestedUri.origin) return _refuse(403, 'Wrong visualiser origin.');
     final key = request.url.queryParameters['ticket'];
     final ticket = _tickets[key];
-    if (ticket == null || ticket.phone != phone || ticket.expiresAt <= _clock.elapsedMilliseconds) {
+    if (ticket == null || ticket.phone != phone || ticket.expiresAt <= _clock.elapsedMilliseconds || (ticket.window && !_windowOrigin(request))) {
       return _refuse(403, 'The visualiser ticket is no longer valid.');
     }
     if (_viewers.length >= 16) return _refuse(503, 'Too many visualiser windows are open.');
     return webSocketHandler((channel, _) {
       // The upgrade callback can run after another attempted upgrade.
-      if (_tickets.remove(key) != ticket || _viewers.length >= 16) {
+      if (_tickets.remove(key) != ticket || ticket.expiresAt <= _clock.elapsedMilliseconds || _viewers.length >= 16) {
         unawaited(channel.sink.close(_policyClose, 'Ticket already used.'));
         return;
       }
-      _connect(channel, ticket);
+      _connect(channel, ticket, windowKey: ticket.window ? key : null);
     }, allowedOrigins: [origin])(request);
   }
 
   static Response _refuse(int code, String reason) =>
       Response(code, body: jsonEncode({'ok': false, 'error': reason}), headers: {'content-type': 'application/json', 'cache-control': 'no-store'});
 
-  void _connect(WebSocketChannel channel, _Ticket ticket) {
+  void _connect(WebSocketChannel channel, _Ticket ticket, {required String? windowKey}) {
     if (network case final input? when _viewers.isEmpty) unawaited(input.listen(_input));
-    final viewer = _Viewer(channel, ticket.phone, ticket.selection, _clock.elapsedMilliseconds);
+    final viewer = _Viewer(channel, ticket.phone, ticket.selection, _clock.elapsedMilliseconds, windowKey);
     _viewers.add(viewer);
     viewer.subscription = channel.stream.listen(
       (Object? message) => _message(viewer, message),
@@ -401,11 +431,12 @@ class VizStream {
 }
 
 class _Viewer {
-  _Viewer(this.channel, this.phone, this.selection, this.lastHeard);
+  _Viewer(this.channel, this.phone, this.selection, this.lastHeard, this.windowKey);
 
   final WebSocketChannel channel;
   final bool phone;
   final VizSelection selection;
+  final String? windowKey;
   late final StreamSubscription<Object?> subscription;
   int lastHeard, awaitingSince = 0;
   VizScene? scene;

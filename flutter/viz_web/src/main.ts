@@ -155,6 +155,11 @@ class VizApp {
   private aimTool: AimTool | null = null;
   private aimMode = false;
   private aimEndpoint: string | null = null;
+  private windowTicket: string | null = null;
+  private windowSelectionTimer: number | null = null;
+  private windowSelectionEdit = 0;
+  private windowSelectionWrite = Promise.resolve();
+  private windowAimBusy = false;
   private readonly aimPreviewOverrides = new Map<
     string,
     { panRad: number; tiltRad: number }
@@ -232,7 +237,10 @@ class VizApp {
     this.fpsCapOverride = config.initialFpsCap;
     this.useMockAnimation = config.mock;
     this.initialStreamPath = config.initialStreamPath;
-    if (config.aimRoute) {
+    if (this.hostMode === 'window' && this.initialStreamPath) {
+      this.windowTicket = new URL(this.initialStreamPath, window.location.origin).searchParams.get('ticket');
+      if (this.windowTicket) this.aimEndpoint = '/api/viz/aim';
+    } else if (config.aimRoute) {
       this.aimEndpoint = config.aimRoute;
     }
 
@@ -296,6 +304,13 @@ class VizApp {
     this.stream = new VizStreamClient({
       onStatus: (state, source, message) => {
         this.updateStatusPill(state, source, message);
+        if (state === 'disconnected' && this.windowTicket) {
+          if (this.windowSelectionTimer !== null) window.clearInterval(this.windowSelectionTimer);
+          this.windowSelectionTimer = null;
+          this.active = false;
+          this.stopLoop();
+          this.picker?.setEnabled(false);
+        }
         this.bridge.send({
           type: 'stream.status',
           state,
@@ -308,6 +323,10 @@ class VizApp {
         this.useMockAnimation = false;
         const adapted = adaptSceneEnvelope(envelope);
         this.loadScene(adapted, true);
+        if (this.windowTicket && this.windowSelectionTimer === null) {
+          void this.readWindowSelection();
+          this.windowSelectionTimer = window.setInterval(() => void this.readWindowSelection(), 2000);
+        }
       },
       onTicketNeeded: () => {
         this.bridge.send({ type: 'stream.ticketNeeded' });
@@ -1022,12 +1041,66 @@ class VizApp {
       } else {
         this.selectedIds = [{ fixtureId, member }];
       }
-      this.rig?.setSelection(this.selectedIds);
-      this.fallback2d.setSelection(this.selectedIds);
-      this.syncSetupAttachment();
+      this.showSelection();
+      this.publishWindowSelection();
       if (this.aimMode) {
         this.aimTool?.setEnabled(true);
       }
+    }
+  }
+
+  private showSelection(): void {
+    this.rig?.setSelection(this.selectedIds);
+    this.fallback2d.setSelection(this.selectedIds);
+    this.syncSetupAttachment();
+  }
+
+  private async windowRequest(path: string, body?: unknown): Promise<Response> {
+    if (!this.windowTicket) throw new Error('The 3D window is disconnected.');
+    return fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sx-Viz-Window': this.windowTicket },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+    });
+  }
+
+  private publishWindowSelection(): void {
+    if (!this.windowTicket || !this.stream.isConnected()) return;
+    const edit = ++this.windowSelectionEdit;
+    const fixtures = this.selectedIds;
+    this.windowSelectionWrite = this.windowSelectionWrite.then(async () => {
+      if (edit !== this.windowSelectionEdit || !this.stream.isConnected()) return;
+      await this.windowRequest('/api/viz/selection/set', { fixtures });
+    }).catch(() => {});
+  }
+
+  private async readWindowSelection(): Promise<void> {
+    const edit = this.windowSelectionEdit;
+    try {
+      await this.windowSelectionWrite;
+      const response = await this.windowRequest('/api/viz/selection');
+      if (!response.ok) return;
+      const selection = await response.json() as { fixtures: FixtureKey[] };
+      if (edit !== this.windowSelectionEdit || !this.stream.isConnected()) return;
+      this.selectedIds = selection.fixtures;
+      this.showSelection();
+    } catch {
+      // Keep the selection while the engine is unavailable.
+    }
+  }
+
+  private async windowAim(path: string, body: unknown, success: string): Promise<void> {
+    if (this.windowAimBusy) return;
+    this.windowAimBusy = true;
+    try {
+      const response = await this.windowRequest(path, body);
+      const result = await response.json() as { ok: boolean; error?: string };
+      this.showTransientToast(response.ok && result.ok ? success : result.error || 'The aim command failed.');
+    } catch {
+      this.showTransientToast('The aim command could not reach SX Studio.');
+    } finally {
+      this.windowAimBusy = false;
     }
   }
 
@@ -1069,23 +1142,23 @@ class VizApp {
     });
 
     // Optional direct same-origin POST to Codex's aim route when configured
-    if (this.aimEndpoint && keys.length > 0) {
-      const body = JSON.stringify(
-        serializeAimRequest(
-          hit.target,
-          keys,
-          commit,
-          this.currentSceneSpec.venueId,
-          this.currentSceneSpec.rigId
-        )
+    if (this.aimEndpoint && keys.length > 0 && (!this.windowTicket || commit)) {
+      const body = serializeAimRequest(
+        hit.target,
+        keys,
+        commit,
+        this.currentSceneSpec.venueId,
+        this.currentSceneSpec.rigId
       );
-      void fetch(this.aimEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-      }).catch(() => {
-        // Non-fatal in offline/mock sessions where no engine aim route is mounted
-      });
+      if (this.windowTicket) {
+        void this.windowAim('/api/viz/aim', body, 'Aim applied.');
+      } else {
+        void fetch(this.aimEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }).catch(() => {});
+      }
     }
 
     // Immediate local aim preview for selected moving heads/washes
@@ -1674,6 +1747,14 @@ class VizApp {
         this.setAimMode(!this.aimMode);
       };
       bar.appendChild(aimBtn);
+      if (this.windowTicket) {
+        const release = document.createElement('button');
+        release.type = 'button';
+        release.className = 'haze-bar-btn';
+        release.textContent = 'Release aim';
+        release.onclick = () => void this.windowAim('/api/viz/aim/release', {}, 'Aim released.');
+        bar.appendChild(release);
+      }
     }
 
     this.updateHazeBarButtons();

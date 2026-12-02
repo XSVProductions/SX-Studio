@@ -38,6 +38,25 @@ class AppState extends ChangeNotifier {
   /// Id of the tab on show.
   String tab;
 
+  /// The saved venue and rig shared by the 3D tab and the Live dock.
+  ({String? venueId, String? rigId}) vizScene = (venueId: null, rigId: null);
+
+  void setVizScene({String? venueId, String? rigId}) {
+    final selection = (venueId: venueId, rigId: rigId);
+    if (vizScene == selection) return;
+    vizScene = selection;
+    notifyListeners();
+  }
+
+  /// While a 3D window is open or starting, both in-app hosts stay paused.
+  bool vizPoppedOut = false;
+
+  void setVizPoppedOut(bool value) {
+    if (vizPoppedOut == value) return;
+    vizPoppedOut = value;
+    notifyListeners();
+  }
+
   /// Tabs with edits that are not saved yet. A screen adds itself while it is
   /// dirty. Screens stay alive when the user switches tabs, so the edits are
   /// still there on the way back. The tab bar marks these tabs.

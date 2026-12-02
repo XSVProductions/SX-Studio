@@ -2,6 +2,7 @@
 library;
 
 export 'src/viz.dart';
+export 'src/viz_paperwork.dart';
 
 export 'src/auto.dart';
 export 'src/apc.dart';

@@ -30,6 +30,7 @@ import 'effects.dart';
 import 'fixture_library.dart';
 import 'viz.dart';
 import 'viz_window.dart';
+import 'viz_paperwork.dart';
 
 /// Every area's routes. One line per area, each in its own file.
 void registerRoutes(Engine e) {
@@ -64,4 +65,5 @@ void registerRoutes(Engine e) {
   registerFixtureLibraryRoutes(e);
   registerVizRoutes(e);
   registerVizWindowRoutes(e);
+  registerVizPaperworkRoutes(e);
 }

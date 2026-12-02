@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -89,6 +91,7 @@ class _Engine {
         return {'ok': true, 'revision': 1, 'fixtures': selected};
       }(),
       '/api/viz/aim/release' => {'ok': true},
+      '/api/viz/paperwork' => {'ok': true, 'filename': 'The room.pdf', 'data': base64Encode(utf8.encode('%PDF-1.4'))},
       _ => {'ok': false, 'error': 'not in this test'},
     };
     return http.Response(jsonEncode(answer), 200);
@@ -221,6 +224,39 @@ void main() {
     await tap(tester, 'Release aim');
     expect(engine.posts.map((post) => post.$1), contains('/api/viz/aim/release'));
     expect(find.text('Aim released.'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('generates paperwork with fixture ratings and saves it through the media picker', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    final output = Directory.systemTemp.createTempSync('sx_pdf_ui_');
+    final target = File('${output.path}/workroom.pdf');
+    addTearDown(() => output.deleteSync(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getSavePath');
+      expect(call.arguments['suggestedName'], 'The room.pdf');
+      return target.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tap(tester, 'Paperwork');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Weight kg'), '12,5');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Power W'), '350');
+    await tap(tester, 'Save PDF');
+    final saved = find.text('Saved ${target.path}');
+    for (var i = 0; i < 50 && saved.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(saved, findsOneWidget);
+    final request = engine.posts.singleWhere((entry) => entry.$1 == '/api/viz/paperwork').$2;
+    expect(request.obj('ratings'), {
+      'hybrid': {'weightKg': 12.5, 'powerWatts': 350.0},
+    });
+    expect(target.readAsStringSync(), '%PDF-1.4');
     await end(tester, app);
   });
 }

@@ -16,6 +16,7 @@ import 'viz_units.dart';
 import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
+part 'viz_paperwork.dart';
 part 'viz_aim_actions.dart';
 
 const _tab = 'viz';
@@ -80,6 +81,7 @@ class _VizScreenState extends State<VizScreen> {
   var _aimBusy = false;
   var _aimApplied = false;
   var _aimStatus = '';
+  var _paperworkBusy = false;
 
   /// The last [_active] sent, so a rebuild does not repeat it.
   bool? _sentActive;
@@ -805,6 +807,7 @@ class _VizScreenState extends State<VizScreen> {
         if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
         if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
+        if (!kIsWeb) MiniButton('Paperwork', onPressed: _paperworkBusy || _dirty || _scene == null ? null : () => unawaited(_paperwork())),
         if (_poppedOut)
           MiniButton('Bring back', onPressed: _windowBusy ? null : _bringBack)
         else if (!kIsWeb)

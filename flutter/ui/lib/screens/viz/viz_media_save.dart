@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 
-/// One finished export from the 3D view: a snapshot or a video.
+/// One finished export from the 3D view.
 typedef VizMediaFile = ({String filename, String mimeType, Uint8List bytes});
 
 /// Puts the 3D view's `media.export` chunks back together. The page sends a
@@ -42,7 +42,10 @@ Future<String?> saveVizMedia(VizMediaFile f) async {
   final at = await getSaveLocation(
     suggestedName: f.filename,
     acceptedTypeGroups: [
-      if (ext.isNotEmpty) XTypeGroup(label: ext.toUpperCase(), extensions: [ext]),
+      if (ext == 'pdf')
+        const XTypeGroup(label: 'PDF', extensions: ['pdf'], mimeTypes: ['application/pdf'], uniformTypeIdentifiers: ['com.adobe.pdf'])
+      else if (ext.isNotEmpty)
+        XTypeGroup(label: ext.toUpperCase(), extensions: [ext]),
     ],
   );
   if (at == null) return null;

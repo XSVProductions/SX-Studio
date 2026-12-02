@@ -87,6 +87,8 @@ class OflFixture {
     this.minBeamAngle,
     this.sizeMm,
     this.lumens,
+    this.weightKg,
+    this.powerWatts,
   });
 
   /// "maker-key/fixture-key", as in OFL's own links.
@@ -109,6 +111,9 @@ class OflFixture {
 
   /// Rated maximum luminous flux, when specified.
   final double? lumens;
+
+  /// Fixture-level weight in kilograms and rated power in watts.
+  final double? weightKg, powerWatts;
 
   /// The first manual link, or ''.
   final String manual;
@@ -219,6 +224,11 @@ class OflFixture {
         ? (x: (dimensions[0] as num).toDouble(), y: (dimensions[1] as num).toDouble(), z: (dimensions[2] as num).toDouble())
         : null;
     final flux = physical.obj('bulb')['lumens'];
+    double? rating(String key) {
+      final value = physical[key];
+      return value is num && value.isFinite && value > 0 ? value.toDouble() : null;
+    }
+
     return OflFixture(
       key: key,
       maker: maker,
@@ -234,6 +244,8 @@ class OflFixture {
       minBeamAngle: beam.isEmpty ? null : beam.reduce((a, b) => a < b ? a : b),
       sizeMm: size,
       lumens: flux is num && flux.isFinite && flux > 0 ? flux.toDouble() : null,
+      weightKg: rating('weight'),
+      powerWatts: rating('power'),
       manual: manuals.isEmpty ? '' : manuals.first,
     );
   }

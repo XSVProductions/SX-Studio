@@ -529,15 +529,19 @@ export function serializeAimRequest(
   venueId?: string | null,
   rigId?: string | null
 ): Record<string, unknown> {
-  return {
+  const payload: Record<string, unknown> = {
     version: 1,
     target: [target[0], target[1], target[2]],
-    fixtures: fixtures.map((f) => ({
-      fixtureId: f.fixtureId,
-      member: f.member,
-    })),
     commit,
     venueId: venueId ?? null,
     rigId: rigId ?? null,
   };
+  // Per PROTOCOL.md & aim.dart: omit fixtures when empty to use shared /api/viz/selection
+  if (fixtures.length > 0) {
+    payload.fixtures = fixtures.map((f) => ({
+      fixtureId: f.fixtureId,
+      member: f.member,
+    }));
+  }
+  return payload;
 }

@@ -235,6 +235,22 @@ export class VizStreamClient {
       const state = parsed.state;
       const message =
         typeof parsed.message === 'string' ? parsed.message : undefined;
+      if (typeof parsed.source === 'string' && parsed.source.length > 0) {
+        this.currentSource = parsed.source;
+      } else if (message) {
+        const lower = message.toLowerCase();
+        if (lower.startsWith('sacn') || lower.includes('waiting for sacn')) {
+          this.currentSource = 'sacn';
+        } else if (
+          lower.startsWith('art-net') ||
+          lower.startsWith('artnet') ||
+          lower.includes('waiting for art-net')
+        ) {
+          this.currentSource = 'artnet';
+        } else if (lower.startsWith('sx player')) {
+          this.currentSource = 'player';
+        }
+      }
       if (
         state === 'idle' ||
         state === 'live' ||

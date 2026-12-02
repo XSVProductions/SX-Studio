@@ -256,6 +256,35 @@ export interface AimSetMessage {
   aimPath?: string;
 }
 
+export interface MediaSnapshotMessage {
+  type: 'media.snapshot';
+}
+
+export interface MediaRecordMessage {
+  type: 'media.record';
+  action: 'start' | 'stop';
+  fps?: number;
+}
+
+export interface CameraPathKeyframeSpec {
+  position: Vec3;
+  target: Vec3;
+  fovDeg?: number;
+  durationSec?: number;
+}
+
+export interface CameraPathMessage {
+  type: 'camera.path';
+  action: 'addKey' | 'clear' | 'play' | 'stop' | 'setKeys';
+  keys?: CameraPathKeyframeSpec[];
+  loop?: boolean;
+}
+
+export interface ViewPresentationMessage {
+  type: 'view.presentation';
+  enabled: boolean;
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
@@ -268,7 +297,11 @@ export type InboundMessage =
   | PreviewGhostMessage
   | StreamOpenMessage
   | StreamCloseMessage
-  | AimSetMessage;
+  | AimSetMessage
+  | MediaSnapshotMessage
+  | MediaRecordMessage
+  | CameraPathMessage
+  | ViewPresentationMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -355,6 +388,36 @@ export interface AimTargetMessage {
   commit: boolean;
 }
 
+export interface MediaExportMessage {
+  type: 'media.export';
+  exportId: string;
+  kind: 'snapshot' | 'video';
+  mimeType: string;
+  filename: string;
+  byteLength: number;
+  chunkIndex: number;
+  chunkCount: number;
+  dataBase64: string;
+}
+
+export interface MediaStatusMessage {
+  type: 'media.status';
+  recording: boolean;
+  elapsedSec: number;
+  mimeType?: string;
+}
+
+export interface CameraPathStateMessage {
+  type: 'camera.pathState';
+  playing: boolean;
+  keyCount: number;
+}
+
+export interface ViewPresentationChangedMessage {
+  type: 'view.presentationChanged';
+  enabled: boolean;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -366,7 +429,11 @@ export type OutboundMessage =
   | StreamTicketNeededMessage
   | StreamStatusMessage
   | ViewHazeMessage
-  | AimTargetMessage;
+  | AimTargetMessage
+  | MediaExportMessage
+  | MediaStatusMessage
+  | CameraPathStateMessage
+  | ViewPresentationChangedMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

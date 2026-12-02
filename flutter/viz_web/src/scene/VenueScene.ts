@@ -207,7 +207,9 @@ export class VenueScene {
   }
 
   public getAimableObjects(): THREE.Object3D[] {
-    return [this.contentGroup];
+    return this.showPeople
+      ? [this.contentGroup, this.peopleGroup]
+      : [this.contentGroup];
   }
 
   public getRoomBounds(): RoomBounds {

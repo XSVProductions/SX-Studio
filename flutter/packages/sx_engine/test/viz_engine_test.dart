@@ -170,7 +170,9 @@ group = Front, Dance floor
     expect(() => store.delete(_venueId, 0), throwsA(isA<VizRevisionConflict>()));
     expect(() => store.read('../other'), throwsFormatException);
     expect(store.generation, 1);
-    store.delete(_venueId, 1);
+    expect(store.save(venue, 1).revision, 2);
+    expect(store.read(_venueId)!.revision, 2);
+    store.delete(_venueId, 2);
     expect(store.read(_venueId), isNull);
     expect(Directory(p.join(root.path, 'viz', 'venues', 'trash')).listSync(recursive: true).whereType<File>().single.path, endsWith('$_venueId.json'));
   });
@@ -225,8 +227,16 @@ group = Front, Dance floor
     expect(player.patch, {'100': 8, '200': 120});
     final running = await _nextJson(messages, 'scene');
     expect(running.integer('generation'), isNot(first.integer('generation')));
+    final afterScene = messages.moveNext();
+    final quiet = Object();
+    expect(
+      await Future.any<Object?>([afterScene.then((more) => more ? messages.current : null), Future.delayed(const Duration(milliseconds: 120), () => quiet)]),
+      same(quiet),
+      reason: 'A new generation must wait for scene.ack.',
+    );
     _sceneAck(ws, running);
-    expect((await _nextJson(messages, 'status')).str('state'), 'live');
+    expect(await afterScene.timeout(const Duration(seconds: 4)), true);
+    expect((jsonDecode(messages.current! as String) as Json).str('state'), 'live');
     final frame = ByteData.sublistView(await _nextFrame(messages));
     expect(frame.getUint16(20, Endian.little), 3);
     expect(frame.getUint32(22, Endian.little), running.integer('generation'));

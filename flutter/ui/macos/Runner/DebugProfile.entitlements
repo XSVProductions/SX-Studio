@@ -10,7 +10,7 @@
 	<true/>
 	<!-- Import settings opens a file the user picks (file_selector). Only
 	     needed if the app is ever sandboxed, harmless until then. -->
-	<key>com.apple.security.files.user-selected.read-only</key>
+	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
 </dict>
 </plist>

@@ -45,6 +45,11 @@ export function isMacWkWebViewHost(): boolean {
   return Boolean(w.webkit?.messageHandlers?.sx?.postMessage);
 }
 
+export function isWindowsWebViewHost(): boolean {
+  const w = window as unknown as { chrome?: { webview?: { postMessage?: unknown } } };
+  return Boolean(w.chrome?.webview?.postMessage);
+}
+
 export function pickSupportedVideoMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
@@ -73,8 +78,9 @@ function extensionForMime(mimeType: string): string {
 }
 
 function triggerBrowserDownload(blob: Blob, filename: string): void {
-  // On Mac WKWebView, <a download> is ignored; Swift handles media.export chunks natively.
-  if (isMacWkWebViewHost()) return;
+  // Inside the SX Studio app (Mac WKWebView or Windows WebView2) the app saves the
+  // media.export chunks itself with a save dialog, so the page does not download too.
+  if (isMacWkWebViewHost() || isWindowsWebViewHost()) return;
   try {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

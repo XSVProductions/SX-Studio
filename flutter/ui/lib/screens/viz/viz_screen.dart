@@ -10,6 +10,7 @@ import '../../widgets/sx_widgets.dart';
 import 'viz_fields.dart';
 import 'viz_host.dart';
 import 'viz_input.dart';
+import 'viz_media_save.dart';
 import 'viz_popout.dart';
 import 'viz_stream.dart';
 import 'viz_units.dart';
@@ -51,6 +52,7 @@ class VizScreen extends StatefulWidget {
 
 class _VizScreenState extends State<VizScreen> {
   final _host = VizHostController();
+  final _media = VizMediaChunks();
   StreamSubscription<Map<String, Object?>>? _sub;
   late final AppLifecycleListener _life;
   late final VizTicketer _ticketer = VizTicketer(fetch: _fetchTicket, open: _openStream, onError: _streamError);
@@ -253,6 +255,20 @@ class _VizScreenState extends State<VizScreen> {
     _ticketer.request();
   }
 
+  /// Saves a snapshot or video from the 3D view where the user picks.
+  Future<void> _saveMedia(VizMediaFile f) async {
+    String text;
+    try {
+      final at = await saveVizMedia(f);
+      if (at == null) return;
+      text = 'Saved $at';
+    } on Object catch (e) {
+      text = 'Could not save ${f.filename}: $e';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
   void _onPage(Map<String, Object?> m) {
     if (!mounted) return;
     switch (m['type']) {
@@ -272,6 +288,8 @@ class _VizScreenState extends State<VizScreen> {
         _pick((fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0), additive: m['additive'] == true);
       case 'aim.target':
         unawaited(_aimTarget(m));
+      case 'media.export':
+        if (_media.add(m) case final f?) unawaited(_saveMedia(f));
       case 'stream.ticketNeeded':
         _ticketer.request();
       case 'stream.status':

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
+import { parseVizQueryConfig, stripTicketFromUrl } from './config';
 import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
 import { StageLightSystem } from './lighting/StageLightSystem';
@@ -62,48 +63,6 @@ const MAX_DPR: Record<QualityTier, number> = {
   ultra: 2.0,
 };
 
-function parseQueryParams(): {
-  mock: boolean;
-  requestedTier: RequestedTier;
-  host: HostMode;
-  standaloneHud: boolean;
-  showHazeBar: boolean;
-  initialFpsCap: number | null;
-} {
-  const params = new URLSearchParams(window.location.search);
-  const hostParam = params.get('host');
-  let host: HostMode = 'standalone';
-  if (
-    hostParam === 'webview' ||
-    hostParam === 'iframe' ||
-    hostParam === 'window'
-  ) {
-    host = hostParam;
-  }
-
-  const tierParam = params.get('tier');
-  const requestedTier: RequestedTier =
-    tierParam === 'lite' ||
-    tierParam === 'balanced' ||
-    tierParam === 'ultra' ||
-    tierParam === 'auto'
-      ? tierParam
-      : 'auto';
-
-  const mock = params.get('mock') === '1' || host === 'standalone';
-  const standaloneHud =
-    params.get('standalone') === '1' ||
-    (host === 'standalone' && params.get('standalone') !== '0');
-  const showHazeBar = params.get('hazeBar') !== '0';
-
-  const fpsCapStr = params.get('fpsCap');
-  const parsedFps = fpsCapStr !== null ? Number(fpsCapStr) : NaN;
-  const initialFpsCap =
-    Number.isFinite(parsedFps) && parsedFps >= 0 ? parsedFps : null;
-
-  return { mock, requestedTier, host, standaloneHud, showHazeBar, initialFpsCap };
-}
-
 function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   let rendererStr = String(gl.getParameter(gl.RENDERER) ?? 'WebGL2');
   const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
@@ -136,7 +95,10 @@ function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   };
 }
 
-function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
+function resolveAutoTierForBrowser(
+  caps: GpuCapabilities,
+  host: HostMode
+): QualityTier {
   const coarsePointer =
     typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches
@@ -148,6 +110,7 @@ function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
     screenWidth: window.screen?.width,
     screenHeight: window.screen?.height,
     coarsePointer,
+    host,
   });
 }
 
@@ -168,6 +131,7 @@ class VizApp {
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
   private readonly aimReadoutEl: HTMLElement | null;
+  private readonly statusPillEl: HTMLElement | null;
   private readonly mediaBarEl: HTMLElement | null;
   private readonly pathPopoverEl: HTMLElement | null;
   private readonly recPillEl: HTMLElement | null;
@@ -240,6 +204,8 @@ class VizApp {
   private readonly hostMode: HostMode;
   private readonly showStandaloneHud: boolean;
   private readonly showHazeBar: boolean;
+  private readonly showMediaBar: boolean;
+  private readonly initialStreamPath: string | null;
   private hudMetaEl: HTMLElement | null = null;
   private hudHazeInput: HTMLInputElement | null = null;
   private sceneFog: THREE.FogExp2 | null = null;
@@ -247,28 +213,57 @@ class VizApp {
   private presentationElapsedSec = 0;
   private pathPopoverOpen = false;
   private toastTimer: number | null = null;
+  private resizeRafId: number | null = null;
+  private postResizeTimer: number | null = null;
+  private lastResizeAtMs = 0;
+  private lastCssW = 0;
+  private lastCssH = 0;
+  private lastDpr = 0;
+  private resizeCount = 0;
+  private statusText = '';
+  private statusTone: 'neutral' | 'live' | 'warn' = 'neutral';
 
   constructor() {
-    const config = parseQueryParams();
+    const config = parseVizQueryConfig(window.location.search);
     this.hostMode = config.host;
     this.showStandaloneHud = config.standaloneHud;
     this.showHazeBar = config.showHazeBar;
+    this.showMediaBar = config.showMediaBar;
     this.fpsCapOverride = config.initialFpsCap;
     this.useMockAnimation = config.mock;
+    this.initialStreamPath = config.initialStreamPath;
+    if (config.aimRoute) {
+      this.aimEndpoint = config.aimRoute;
+    }
+
+    if (this.hostMode === 'dock') {
+      document.body.classList.add('host-dock');
+    } else if (this.hostMode === 'window') {
+      document.body.classList.add('host-window');
+    }
+
+    // Scrub one-time ticket from browser address bar immediately after parsing
+    if (this.initialStreamPath) {
+      try {
+        const cleaned = stripTicketFromUrl(window.location.href);
+        if (cleaned !== window.location.href && window.history?.replaceState) {
+          window.history.replaceState(null, '', cleaned);
+        }
+      } catch {
+        // Ignore history restrictions in sandboxed environments
+      }
+    }
 
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
     this.aimReadoutEl = document.getElementById('viz-aim-readout');
+    this.statusPillEl = document.getElementById('viz-status-pill');
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
     this.recPillEl = document.getElementById('viz-rec-pill');
     this.hudEl = document.getElementById('viz-standalone-hud');
-    const aimRouteParam = new URLSearchParams(window.location.search).get('aimRoute');
-    if (aimRouteParam && aimRouteParam.startsWith('/')) {
-      this.aimEndpoint = aimRouteParam;
-    }
 
     this.recorder = new RecorderTools({
       onExportChunk: (chunk) => {
@@ -300,6 +295,7 @@ class VizApp {
 
     this.stream = new VizStreamClient({
       onStatus: (state, source, message) => {
+        this.updateStatusPill(state, source, message);
         this.bridge.send({
           type: 'stream.status',
           state,
@@ -338,11 +334,17 @@ class VizApp {
     }
 
     window.addEventListener('resize', () => this.onWindowResize());
+    if (typeof ResizeObserver !== 'undefined') {
+      const rootEl = document.getElementById('viz-root') ?? this.canvas3d;
+      const ro = new ResizeObserver(() => this.onWindowResize());
+      ro.observe(rootEl);
+    }
 
     window.sxViz = {
       ...window.sxViz!,
       getLastPerf: () => this.lastPerf,
       getStats: () => ({
+        host: this.hostMode,
         tier: this.tier,
         active: this.active,
         mode: this.mode,
@@ -360,6 +362,9 @@ class VizApp {
         fixtureCount: this.currentSceneSpec.fixtures.length,
         shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
+        useMockAnimation: this.useMockAnimation,
+        hasInitialStream: this.initialStreamPath !== null,
+        resizeCount: this.resizeCount,
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
         recording: this.recorder.isRecording(),
         presentationMode: this.presentationMode,
@@ -449,6 +454,10 @@ class VizApp {
       tier: this.tier,
     });
 
+    if (this.initialStreamPath && !this.useMockAnimation) {
+      this.stream.open(this.initialStreamPath);
+    }
+
     this.startLoop();
   }
 
@@ -473,7 +482,7 @@ class VizApp {
     this.caps = probeCapabilities(gl);
     this.tier =
       requestedTier === 'auto'
-        ? resolveAutoTierForBrowser(this.caps)
+        ? resolveAutoTierForBrowser(this.caps, this.hostMode)
         : requestedTier;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -653,18 +662,28 @@ class VizApp {
     this.bridge.sendError(reason);
   }
 
+  private getEffectiveDpr(tier: QualityTier): number {
+    const raw = window.devicePixelRatio || 1;
+    const cap =
+      this.hostMode === 'dock' ? Math.min(MAX_DPR[tier], 1.25) : MAX_DPR[tier];
+    return Math.min(raw, cap);
+  }
+
   private applyTier(nextTier: QualityTier): void {
     this.tier = nextTier;
     if (!this.renderer || !this.lightSystem || !this.beams || !this.post) {
       return;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[nextTier]);
+    const dpr = this.getEffectiveDpr(nextTier);
     this.renderer.setPixelRatio(dpr);
 
     const rect = this.canvas3d.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || window.innerWidth);
-    const cssH = Math.max(1, rect.height || window.innerHeight);
+    const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+    const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
+    this.lastCssW = cssW;
+    this.lastCssH = cssH;
+    this.lastDpr = dpr;
     this.renderer.setSize(cssW, cssH, false);
 
     const drawW = Math.max(2, Math.floor(cssW * dpr));
@@ -692,7 +711,17 @@ class VizApp {
       this.pendingResize = true;
       return;
     }
-    this.handleResize();
+    if (this.resizeRafId !== null) {
+      return;
+    }
+    this.resizeRafId = window.requestAnimationFrame(() => {
+      this.resizeRafId = null;
+      if (!this.active) {
+        this.pendingResize = true;
+        return;
+      }
+      this.handleResize();
+    });
   }
 
   private handleResize(): void {
@@ -703,14 +732,54 @@ class VizApp {
     if (!this.renderer || !this.cameraRig || !this.post) return;
 
     const rect = this.canvas3d.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || window.innerWidth);
-    const cssH = Math.max(1, rect.height || window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
+    const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+    const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
+    const dpr = this.getEffectiveDpr(this.tier);
+    if (
+      cssW === this.lastCssW &&
+      cssH === this.lastCssH &&
+      Math.abs(dpr - this.lastDpr) < 1e-4
+    ) {
+      return;
+    }
 
+    this.lastCssW = cssW;
+    this.lastCssH = cssH;
+    this.lastDpr = dpr;
+    this.resizeCount++;
+
+    // Fast path: update backbuffer size and projection aspect immediately
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(cssW, cssH, false);
     this.cameraRig.resize(cssW, cssH);
-    this.post.resize(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
+
+    const drawW = Math.max(2, Math.floor(cssW * dpr));
+    const drawH = Math.max(2, Math.floor(cssH * dpr));
+    const now = performance.now();
+    const rapidResize = now - this.lastResizeAtMs < 120;
+    this.lastResizeAtMs = now;
+
+    // During rapid dock splitter dragging, debounce heavy HDR/bloom FBO reallocations
+    if (this.hostMode === 'dock' && rapidResize && this.tier !== 'lite') {
+      if (this.postResizeTimer !== null) {
+        window.clearTimeout(this.postResizeTimer);
+      }
+      this.postResizeTimer = window.setTimeout(() => {
+        this.postResizeTimer = null;
+        if (!this.active || !this.post) return;
+        const d = this.getEffectiveDpr(this.tier);
+        this.post.resize(
+          Math.max(2, Math.floor(this.lastCssW * d)),
+          Math.max(2, Math.floor(this.lastCssH * d))
+        );
+      }, 65);
+    } else {
+      if (this.postResizeTimer !== null) {
+        window.clearTimeout(this.postResizeTimer);
+        this.postResizeTimer = null;
+      }
+      this.post.resize(drawW, drawH);
+    }
   }
 
   private handleInbound(msg: InboundMessage): void {
@@ -735,7 +804,7 @@ class VizApp {
         if (msg.tier !== undefined) {
           const resolved =
             msg.tier === 'auto'
-              ? resolveAutoTierForBrowser(this.caps)
+              ? resolveAutoTierForBrowser(this.caps, this.hostMode)
               : msg.tier;
           this.applyTier(resolved);
         }
@@ -941,7 +1010,7 @@ class VizApp {
     });
     this.lastPickedLabel = `${fixtureId}#${member}`;
 
-    if (this.hostMode === 'standalone') {
+    if (this.hostMode === 'standalone' || this.hostMode === 'window') {
       const clickedKey = `${fixtureId}:${member}`;
       if (additive) {
         const exists = this.selectedIds.some(
@@ -1069,10 +1138,10 @@ class VizApp {
     }
     this.floorReflector?.forceRebuild();
     if (this.renderer && this.post) {
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
+      const dpr = this.getEffectiveDpr(this.tier);
       const rect = this.canvas3d.getBoundingClientRect();
-      const cssW = Math.max(1, rect.width || window.innerWidth);
-      const cssH = Math.max(1, rect.height || window.innerHeight);
+      const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
       this.post.forceRebuild(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
     }
     this.applyTier(this.tier);
@@ -1562,10 +1631,11 @@ class VizApp {
     label.textContent = 'Haze';
     bar.appendChild(label);
 
+    const isDock = this.hostMode === 'dock';
     const presets: Array<{ id: HazePreset; label: string }> = [
       { id: 'off', label: 'Off' },
       { id: 'light', label: 'Light' },
-      { id: 'medium', label: 'Medium' },
+      { id: 'medium', label: isDock ? 'Med' : 'Medium' },
       { id: 'heavy', label: 'Heavy' },
     ];
     for (const p of presets) {
@@ -1584,15 +1654,27 @@ class VizApp {
     sep.className = 'haze-bar-sep';
     bar.appendChild(sep);
 
-    const aimBtn = document.createElement('button');
-    aimBtn.type = 'button';
-    aimBtn.className = 'haze-bar-btn';
-    aimBtn.dataset.action = 'aim';
-    aimBtn.textContent = 'Aim';
-    aimBtn.onclick = () => {
-      this.setAimMode(!this.aimMode);
-    };
-    bar.appendChild(aimBtn);
+    if (isDock) {
+      const homeBtn = document.createElement('button');
+      homeBtn.type = 'button';
+      homeBtn.className = 'haze-bar-btn';
+      homeBtn.dataset.action = 'home';
+      homeBtn.textContent = 'Home';
+      homeBtn.onclick = () => {
+        this.applyCameraPreset('home');
+      };
+      bar.appendChild(homeBtn);
+    } else {
+      const aimBtn = document.createElement('button');
+      aimBtn.type = 'button';
+      aimBtn.className = 'haze-bar-btn';
+      aimBtn.dataset.action = 'aim';
+      aimBtn.textContent = 'Aim';
+      aimBtn.onclick = () => {
+        this.setAimMode(!this.aimMode);
+      };
+      bar.appendChild(aimBtn);
+    }
 
     this.updateHazeBarButtons();
   }
@@ -1714,11 +1796,12 @@ class VizApp {
       this.hazeBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
     }
     if (this.mediaBarEl) {
-      this.mediaBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
+      this.mediaBarEl.style.display =
+        !hide && this.showMediaBar ? 'flex' : 'none';
     }
     if (this.pathPopoverEl) {
       this.pathPopoverEl.style.display =
-        !hide && this.showHazeBar && this.pathPopoverOpen ? 'flex' : 'none';
+        !hide && this.showMediaBar && this.pathPopoverOpen ? 'flex' : 'none';
     }
     if (this.hudEl) {
       this.hudEl.style.display =
@@ -1726,6 +1809,12 @@ class VizApp {
     }
     if (this.labelsEl) {
       this.labelsEl.style.display = hide ? 'none' : 'block';
+    }
+    if (this.statusPillEl) {
+      this.statusPillEl.style.display =
+        !hide && this.hostMode === 'window' && this.statusText.length > 0
+          ? 'flex'
+          : 'none';
     }
     if (this.aimReadoutEl) {
       if (hide) {
@@ -1780,10 +1869,55 @@ class VizApp {
     this.updateMediaBarUi(clock);
   }
 
+  private updateStatusPill(
+    state:
+      | 'disconnected'
+      | 'connecting'
+      | 'connected'
+      | 'idle'
+      | 'live'
+      | 'patchMismatch'
+      | 'outputLost',
+    source?: string,
+    message?: string
+  ): void {
+    if (this.hostMode !== 'window') return;
+    if (state === 'live') {
+      const label = message && message.trim().length > 0 ? message : source ?? 'SX Player';
+      this.statusText = `Live: ${label}`;
+      this.statusTone = 'live';
+    } else if (state === 'idle') {
+      this.statusText = message && message.trim().length > 0 ? message : 'Idle';
+      this.statusTone = 'neutral';
+    } else if (state === 'connecting') {
+      this.statusText = 'Connecting to live stream...';
+      this.statusTone = 'neutral';
+    } else if (state === 'connected') {
+      this.statusText = 'Connected';
+      this.statusTone = 'live';
+    } else if (state === 'patchMismatch' || state === 'outputLost') {
+      this.statusText = message && message.trim().length > 0 ? message : state;
+      this.statusTone = 'warn';
+    } else {
+      this.statusText = 'Stream disconnected';
+      this.statusTone = 'warn';
+    }
+
+    if (this.statusPillEl) {
+      this.statusPillEl.textContent = this.statusText;
+      this.statusPillEl.classList.toggle('live', this.statusTone === 'live');
+      this.statusPillEl.classList.toggle('warn', this.statusTone === 'warn');
+      this.statusPillEl.style.display =
+        !this.presentationMode && !this.contextLost && this.statusText.length > 0
+          ? 'flex'
+          : 'none';
+    }
+  }
+
   private buildMediaBar(): void {
     const bar = this.mediaBarEl;
     if (!bar) return;
-    if (!this.showHazeBar) {
+    if (!this.showMediaBar) {
       bar.style.display = 'none';
       return;
     }

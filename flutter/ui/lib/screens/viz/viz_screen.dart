@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -17,6 +19,7 @@ import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
 part 'viz_aim_actions.dart';
+part 'viz_objects.dart';
 
 const _tab = 'viz';
 
@@ -107,6 +110,8 @@ class _VizScreenState extends State<VizScreen> {
 
   /// The truss open for editing in the setup panel.
   String? _openTruss;
+  String? _openObject;
+  var _importingObject = false;
 
   // what the hang a row form holds
   String? _hangTruss;
@@ -309,6 +314,12 @@ class _VizScreenState extends State<VizScreen> {
         });
       case 'gizmo.commit':
         _gizmoCommit(m);
+      case 'object.pick':
+        if (_setup && _draft?.objects.any((object) => object.id == m['objectId']) == true) {
+          setState(() => _openObject = m.str('objectId'));
+        }
+      case 'object.transform':
+        _objectTransform(m);
       case 'contextLost':
         setState(() => _contextLost = true);
       case 'error':

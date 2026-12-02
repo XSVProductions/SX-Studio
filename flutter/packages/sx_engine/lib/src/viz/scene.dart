@@ -273,6 +273,7 @@ class VizScene {
         'models': models.values.toList(),
         'focusPoints': [for (final point in venue?.focusPoints ?? const <VizFocusPoint>[]) point.toJson()],
         'cameras': [for (final camera in venue?.cameras ?? _sampleCameras) camera.toJson()],
+        if (venue case final v? when v.objects.isNotEmpty) 'objects': [for (final object in v.objects) object.toJson()],
         'patchBinding': patch.binding,
         'diagnostics': [
           ...patch.diagnostics,

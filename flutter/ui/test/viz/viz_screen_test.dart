@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
+import 'package:sx_studio/screens/viz/viz_fields.dart';
 import 'package:sx_studio/screens/viz/viz_screen.dart';
 import 'package:sx_studio/theme.dart';
 
@@ -76,6 +77,7 @@ class _Engine {
       }(),
       '/api/viz/stream/ticket' => {'ok': true, 'version': 1, 'streamPath': '/api/viz/stream?ticket=one', 'expiresInMs': 30000},
       '/api/viz/input' => {'ok': true, 'settings': const VizInputSettings().toJson()},
+      '/api/viz/models' => {'ok': true, 'models': <Object>[]},
       '/api/viz/input/save' => {'ok': true, 'settings': posts.last.$2['settings']},
       '/api/viz/venue/save' => () {
         final v = Map.of((posts.last.$2['venue']! as Map).cast<String, Object?>());
@@ -206,6 +208,30 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'Hall B');
     await tap(tester, 'OK');
     expect(find.text('VENUE'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('adds, moves, saves and removes an object in Setup', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Hall with props');
+    await tap(tester, 'OK');
+    await tap(tester, 'Add object');
+    await tester.pumpAndSettle();
+    await tap(tester, 'DJ booth');
+    await tester.pumpAndSettle();
+    final field = find.descendant(of: find.widgetWithText(VizNumField, 'Position X'), matching: find.byType(TextField));
+    await tester.enterText(field, '10');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tap(tester, 'Save');
+    final saved = VizVenue.fromJson(engine.saved!);
+    expect(saved.objects.single.modelRef, 'dj_booth');
+    expect(saved.objects.single.pose.position.x, closeTo(3.048, 1e-6));
+    await tap(tester, 'Remove object');
+    await tap(tester, 'Save');
+    expect(VizVenue.fromJson(engine.saved!).objects, isEmpty);
     await end(tester, app);
   });
 

@@ -256,8 +256,12 @@ class _VizScreenState extends State<VizScreen> {
         _ticketer.request();
       case 'stream.status':
         final state = '${m['state'] ?? ''}';
-        if (state == 'connected' || state == 'live' || state == 'idle') _ticketer.connected();
-        if (state != _streamState) setState(() => _streamState = state);
+        final up = state == 'connected' || state == 'live' || state == 'idle';
+        if (up) _ticketer.connected();
+        if (state == _streamState) return;
+        // a (re)connected stream loads the saved scene over the unsaved preview: put it back
+        if (up && _dirty) _previewSoon(const Duration(milliseconds: 400));
+        setState(() => _streamState = state);
       case 'gizmo.commit':
         _gizmoCommit(m);
       case 'contextLost':
@@ -361,9 +365,9 @@ class _VizScreenState extends State<VizScreen> {
     AppScope.read(context).setDirty(_tab, d);
   }
 
-  void _previewSoon() {
+  void _previewSoon([Duration wait = const Duration(milliseconds: 120)]) {
     _previewTimer?.cancel();
-    _previewTimer = Timer(const Duration(milliseconds: 120), _sendPreview);
+    _previewTimer = Timer(wait, _sendPreview);
   }
 
   void _sendPreview() {

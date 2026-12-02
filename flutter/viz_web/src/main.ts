@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
 import { parseVizQueryConfig, stripTicketFromUrl } from './config';
+import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
 import { StageLightSystem } from './lighting/StageLightSystem';
@@ -52,7 +53,7 @@ import { RecorderTools } from './tools/RecorderTools';
 import { SetupTools } from './tools/SetupTools';
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
-  lite: 20,
+  lite: 30,
   balanced: 30,
   ultra: 30,
 };
@@ -147,6 +148,7 @@ class VizApp {
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
+  private atmosphere: AtmosphereEffects | null = null;
   private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
@@ -389,6 +391,7 @@ class VizApp {
         presentationMode: this.presentationMode,
         flythroughPlaying: this.flythrough.isPlaying(),
         flythroughKeys: this.flythrough.getKeyCount(),
+        atmosphere: this.atmosphere?.getStats() ?? null,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -440,6 +443,10 @@ class VizApp {
       getLastMediaExport: () => this.recorder.getLastExport(),
       setPresentationMode: (enabled: boolean) =>
         this.setPresentationMode(enabled),
+      setAtmosphere: (patch: AtmospherePatch) => {
+        this.atmosphere?.applyPatch(patch);
+        this.updateHazeBarButtons();
+      },
     };
 
     this.buildHazeBar();
@@ -559,6 +566,17 @@ class VizApp {
     this.beams.setLineMode(this.lineMode);
     this.scene.add(this.beams.group);
 
+    this.atmosphere = new AtmosphereEffects({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onHazeDriven: (hazeDensity) => {
+        this.setHazeDensity(hazeDensity, undefined, false, true);
+      },
+    });
+    this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
+    this.atmosphere.setManualHazeBaseline(this.haze);
+    this.scene.add(this.atmosphere.hardwareGroup);
+    this.scene.add(this.atmosphere.effectsGroup);
+
     this.floorReflector = new FloorReflector(this.caps.halfFloatRenderTarget);
     this.floorReflector.setRoom(venueSpec.room);
     this.scene.add(this.floorReflector.mesh);
@@ -655,6 +673,9 @@ class VizApp {
     if (this.beams && this.venue) {
       this.beams.setRoomBounds(this.venue.getRoomBounds());
     }
+    if (this.atmosphere && this.venue) {
+      this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
+    }
 
     if (this.floorReflector) {
       this.floorReflector.setRoom(spec.room);
@@ -710,6 +731,7 @@ class VizApp {
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
+    this.atmosphere?.setTier(nextTier);
     this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
@@ -974,6 +996,11 @@ class VizApp {
       }
       case 'view.presentation': {
         this.setPresentationMode(msg.enabled);
+        break;
+      }
+      case 'atmosphere.set': {
+        this.atmosphere?.applyPatch(msg);
+        this.updateHazeBarButtons();
         break;
       }
     }
@@ -1395,6 +1422,9 @@ class VizApp {
       if (this.aimTool) {
         hideDuringShadow.push(this.aimTool.group);
       }
+      if (this.atmosphere) {
+        hideDuringShadow.push(this.atmosphere.effectsGroup);
+      }
       this.lightSystem.update(
         this.renderer,
         this.scene,
@@ -1404,6 +1434,17 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+      if (this.atmosphere && this.cameraRig) {
+        this.atmosphere.update(
+          dt,
+          this.elapsedSec,
+          this.cameraRig.camera,
+          this.currentSceneSpec.fixtures,
+          states,
+          this.lightSystem.activeSlots,
+          this.haze
+        );
+      }
     }
 
     if (
@@ -1658,12 +1699,17 @@ class VizApp {
   private setHazeDensity(
     value: number,
     presetOverride?: HazePreset,
-    notifyBridge = false
+    notifyBridge = false,
+    fromHazer = false
   ): void {
     this.haze = Math.max(0, Math.min(1, value));
     this.hazePreset = presetOverride ?? hazeValueToPreset(this.haze);
     this.beams?.setHaze(this.haze);
     this.updateAtmosphericFog();
+    if (!fromHazer && this.atmosphere) {
+      this.atmosphere.applyPatch({ hazerAuto: false });
+      this.atmosphere.setManualHazeBaseline(this.haze);
+    }
     if (this.hudHazeInput) {
       this.hudHazeInput.value = String(this.haze);
     }
@@ -1747,6 +1793,35 @@ class VizApp {
         this.setAimMode(!this.aimMode);
       };
       bar.appendChild(aimBtn);
+
+      const fxSep = document.createElement('span');
+      fxSep.className = 'haze-bar-sep';
+      bar.appendChild(fxSep);
+
+      const fxItems: Array<{
+        key: 'lowFog' | 'co2' | 'sparkulars' | 'lasers';
+        label: string;
+      }> = [
+        { key: 'lowFog', label: 'Fog' },
+        { key: 'co2', label: 'CO2' },
+        { key: 'sparkulars', label: 'Sparks' },
+        { key: 'lasers', label: 'Laser' },
+      ];
+      for (const item of fxItems) {
+        const fxBtn = document.createElement('button');
+        fxBtn.type = 'button';
+        fxBtn.className = 'haze-bar-btn';
+        fxBtn.dataset.fxKey = item.key;
+        fxBtn.textContent = item.label;
+        fxBtn.onclick = () => {
+          if (!this.atmosphere) return;
+          const st = this.atmosphere.getState();
+          const cur = st[item.key];
+          this.atmosphere.applyPatch({ [item.key]: cur > 0.05 ? 0 : 1 });
+          this.updateHazeBarButtons();
+        };
+        bar.appendChild(fxBtn);
+      }
       if (this.windowTicket) {
         const release = document.createElement('button');
         release.type = 'button';
@@ -1769,6 +1844,10 @@ class VizApp {
         btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
       } else if (btn.dataset.action === 'aim') {
         btn.classList.toggle('active', this.aimMode);
+      } else if (btn.dataset.fxKey && this.atmosphere) {
+        const st = this.atmosphere.getState();
+        const key = btn.dataset.fxKey as 'lowFog' | 'co2' | 'sparkulars' | 'lasers';
+        btn.classList.toggle('active', st[key] > 0.05);
       }
     }
   }

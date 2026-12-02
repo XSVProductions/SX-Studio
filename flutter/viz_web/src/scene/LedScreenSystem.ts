@@ -5,6 +5,7 @@ import type {
   LedScreenSpec,
   QualityTier,
   Vec3,
+  VenueObjectSpec,
 } from '../protocol';
 
 export interface ScreenBounceSample {
@@ -20,6 +21,32 @@ export interface ScreenPatch {
   pixels?: Vec3[];
   brightness?: number;
   lightRoom?: boolean;
+}
+
+/** Uses the screen renderer for the LED wall placed by the venue editor. */
+export function resolveVenueScreens(
+  objects: VenueObjectSpec[],
+  screens: LedScreenSpec[]
+): { objects: VenueObjectSpec[]; screens: LedScreenSpec[] } {
+  const panels = new Map(screens.map((screen) => [screen.id, screen]));
+  const props = objects.filter((object) => {
+    if (!['led_wall', 'builtin:led_wall'].includes(object.modelRef)) return true;
+    const explicit = panels.get(object.id);
+    panels.set(object.id, {
+      id: object.id,
+      name: object.name,
+      position: object.position,
+      rotation: object.rotation,
+      width: 4 * object.scale[0],
+      height: 2.25 * object.scale[1],
+      pattern: 'grid',
+      ...explicit,
+      visible: object.visible && explicit?.visible !== false,
+      objectId: object.id,
+    });
+    return false;
+  });
+  return { objects: props, screens: [...panels.values()] };
 }
 
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -588,6 +615,7 @@ export class LedScreenSystem {
 
     const root = new THREE.Group();
     root.name = spec.name || spec.id;
+    if (spec.objectId) root.userData.venueObjectId = spec.objectId;
     root.position.set(spec.position[0], spec.position[1], spec.position[2]);
     root.quaternion
       .set(spec.rotation[0], spec.rotation[1], spec.rotation[2], spec.rotation[3])

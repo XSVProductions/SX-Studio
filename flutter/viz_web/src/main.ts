@@ -40,7 +40,7 @@ import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
 import { VenueObjectsManager } from './scene/VenueObjects';
-import { LedScreenSystem, type ScreenPatch } from './scene/LedScreenSystem';
+import { LedScreenSystem, resolveVenueScreens, type ScreenPatch } from './scene/LedScreenSystem';
 import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import {
@@ -462,20 +462,14 @@ class VizApp {
         this.setPresentationMode(enabled),
       setVenueObjects: (objects: VenueObjectSpec[]) => {
         this.currentSceneSpec = { ...this.currentSceneSpec, objects };
-        if (this.venueObjects && this.venue) {
-          this.venueObjects.loadObjects(
-            objects,
-            this.tier,
-            this.venue.getRoomBounds()
-          );
-        }
+        this.loadVenueObjects(this.currentSceneSpec);
       },
       setCrowdDensity: (density: CrowdDensityPreset | number) => {
         this.setCrowdDensity(density);
       },
       setScreens: (screens: LedScreenSpec[]) => {
         this.currentSceneSpec = { ...this.currentSceneSpec, screens };
-        this.ledScreens?.loadScreens(screens, this.tier);
+        this.loadVenueObjects(this.currentSceneSpec);
       },
       updateScreen: (patch: ScreenPatch) => {
         this.ledScreens?.applyPatch(patch);
@@ -608,17 +602,6 @@ class VizApp {
     });
     this.scene.add(this.venueObjects.group);
     this.scene.add(this.venueObjects.effectsGroup);
-    if (venueSpec.objects && venueSpec.objects.length > 0) {
-      this.venueObjects.loadObjects(
-        venueSpec.objects,
-        this.tier,
-        this.venue.getRoomBounds()
-      );
-    }
-    if (venueSpec.crowdDensity !== undefined) {
-      this.setCrowdDensity(venueSpec.crowdDensity);
-    }
-
     this.ledScreens = new LedScreenSystem({
       onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
       onContentChanged: () => {
@@ -628,8 +611,9 @@ class VizApp {
     });
     this.scene.add(this.ledScreens.group);
     this.scene.add(this.ledScreens.lightsGroup);
-    if (venueSpec.screens && venueSpec.screens.length > 0) {
-      this.ledScreens.loadScreens(venueSpec.screens, this.tier);
+    this.loadVenueObjects(venueSpec);
+    if (venueSpec.crowdDensity !== undefined) {
+      this.setCrowdDensity(venueSpec.crowdDensity);
     }
 
     this.beams = new VolumetricBeams(this.lightSystem);
@@ -676,7 +660,10 @@ class VizApp {
       (fixtureId, member, additive) => {
         this.handleFixturePicked(fixtureId, member, additive);
       },
-      () => this.venueObjects?.getPickableObjects() ?? [],
+      () => [
+        ...(this.venueObjects?.getPickableObjects() ?? []),
+        ...(this.ledScreens?.getAimableObjects() ?? []),
+      ],
       (objectId) => {
         this.handleVenueObjectPicked(objectId);
       }
@@ -757,15 +744,9 @@ class VizApp {
       this.atmosphere.setRoomBounds(this.venue.getRoomBounds());
     }
 
-    if (this.venueObjects && this.venue) {
-      const bounds = this.venue.getRoomBounds();
-      this.venueObjects.loadObjects(spec.objects ?? [], this.tier, bounds);
-      if (spec.crowdDensity !== undefined) {
-        this.setCrowdDensity(spec.crowdDensity);
-      }
-    }
-    if (this.ledScreens) {
-      this.ledScreens.loadScreens(spec.screens ?? [], this.tier);
+    this.loadVenueObjects(spec);
+    if (spec.crowdDensity !== undefined) {
+      this.setCrowdDensity(spec.crowdDensity);
     }
 
     if (this.floorReflector) {
@@ -1102,7 +1083,7 @@ class VizApp {
             ...this.currentSceneSpec,
             screens: msg.screens,
           };
-          this.ledScreens?.loadScreens(msg.screens, this.tier);
+          this.loadVenueObjects(this.currentSceneSpec);
         } else {
           this.ledScreens?.applyPatch({
             screenId: msg.screenId,
@@ -1164,6 +1145,13 @@ class VizApp {
   private handleVenueObjectPicked(objectId: string): void {
     this.bridge.send({ type: 'object.pick', objectId });
     this.lastPickedLabel = `obj:${objectId}`;
+  }
+
+  private loadVenueObjects(spec: VenueSceneSpec): void {
+    if (!this.venue) return;
+    const { objects, screens } = resolveVenueScreens(spec.objects ?? [], spec.screens ?? []);
+    this.venueObjects?.loadObjects(objects, this.tier, this.venue.getRoomBounds());
+    this.ledScreens?.loadScreens(screens, this.tier);
   }
 
   private setCrowdDensity(density: CrowdDensityPreset | number): void {

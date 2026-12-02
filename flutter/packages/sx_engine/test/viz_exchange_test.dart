@@ -122,6 +122,7 @@ void main() {
     final venue = VizVenue.fromJson(imported.obj('venue'));
     expect(venue.name, 'Grand Hall');
     expect(venue.objects.single.pose.position, (x: 1.0, y: 0.0, z: 2.0));
+    expect(venue.objects.single.preserveModelOrigin, isTrue);
     expect(venue.rigs.single.placements.values.single.pose.position, (x: 1.0, y: 3.5, z: 2.0));
     expect(venue.mvrFixtures.where((fixture) => fixture.patchMember == null).single.name, 'Spare');
     expect(imported.strList('warnings').single, contains('1 fixtures'));
@@ -134,6 +135,7 @@ void main() {
     expect(reopened.mvrFixtures.map((fixture) => fixture.name), containsAll(['Spot', 'Spare']));
     expect(reopened.rigs.single.placements.values.single.pose.position, venue.rigs.single.placements.values.single.pose.position);
     expect(reopened.objects.single.pose.position, venue.objects.single.pose.position);
+    expect(reopened.objects.single.preserveModelOrigin, isTrue);
     expect(patch.readAsStringSync(), ini);
   });
 }

@@ -150,6 +150,7 @@ export interface ProtocolVenueObject {
   scale?: Vec3;
   color?: string | Vec3 | null;
   visible?: boolean;
+  preserveModelOrigin?: boolean;
 }
 
 export type LedScreenMode = 'pixels' | 'image' | 'video' | 'pattern';
@@ -173,6 +174,7 @@ export interface LedScreenSpec {
   brightness?: number;
   lightRoom?: boolean;
   visible?: boolean;
+  objectId?: string;
 }
 
 export interface ScreenSetMessage {
@@ -650,6 +652,7 @@ export interface VenueObjectSpec {
   scale: Vec3;
   color?: string | Vec3 | null;
   visible: boolean;
+  preserveModelOrigin?: boolean;
 }
 
 export interface VenueSceneSpec {
@@ -831,9 +834,9 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
           const sc: Vec3 =
             Array.isArray(o.scale) && o.scale.length === 3
               ? ([
-                  Math.max(0.01, o.scale[0]),
-                  Math.max(0.01, o.scale[1]),
-                  Math.max(0.01, o.scale[2]),
+                  Math.max(0.001, o.scale[0]),
+                  Math.max(0.001, o.scale[1]),
+                  Math.max(0.001, o.scale[2]),
                 ] as Vec3)
               : [1, 1, 1];
           return {
@@ -845,6 +848,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
             scale: sc,
             color: o.color ?? null,
             visible: o.visible !== false,
+            ...(o.preserveModelOrigin === true ? { preserveModelOrigin: true } : {}),
           };
         })
         .filter((o) => o.modelRef.length > 0)

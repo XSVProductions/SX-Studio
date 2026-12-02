@@ -275,7 +275,7 @@ class VizCamera {
 
 /// The revisioned venue's independent model, placement and optional tint.
 class VizObject {
-  const VizObject(this.id, this.name, this.modelRef, this.pose, this.scale, {this.color, this.visible = true});
+  const VizObject(this.id, this.name, this.modelRef, this.pose, this.scale, {this.color, this.visible = true, this.preserveModelOrigin = false});
 
   factory VizObject.fromJson(Json j) {
     final ref = _name(j, 'modelRef');
@@ -292,7 +292,16 @@ class VizObject {
     if (color != null && (color is! String || !vizObjectColor.hasMatch(color))) throw const FormatException('Object colour needs six hex digits.');
     final visible = j['visible'];
     if (visible != null && visible is! bool) throw const FormatException('Object visibility needs true or false.');
-    return VizObject(_name(j, 'id'), _name(j, 'name'), ref, pose, scale, color: (color as String?)?.toLowerCase(), visible: visible != false);
+    return VizObject(
+      _name(j, 'id'),
+      _name(j, 'name'),
+      ref,
+      pose,
+      scale,
+      color: (color as String?)?.toLowerCase(),
+      visible: visible != false,
+      preserveModelOrigin: j.boolean('preserveModelOrigin'),
+    );
   }
 
   static final _builtin = RegExp(r'^[a-z][a-z0-9_]{0,79}$');
@@ -301,6 +310,7 @@ class VizObject {
   final VizVec scale;
   final String? color;
   final bool visible;
+  final bool preserveModelOrigin;
 
   Json toJson() => {
     'id': id,
@@ -310,6 +320,7 @@ class VizObject {
     'scale': vizVectorJson(scale),
     'color': ?color,
     if (!visible) 'visible': false,
+    if (preserveModelOrigin) 'preserveModelOrigin': true,
   };
 }
 

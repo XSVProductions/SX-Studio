@@ -92,6 +92,7 @@ class VizMvr {
         'scale': vizVectorJson(transform.scale),
         'color': extra['color'],
         'visible': extra['visible'],
+        'preserveModelOrigin': extra.isEmpty || extra.boolean('preserveModelOrigin'),
       });
       objects.add(object);
       positions.add(object.pose.position);

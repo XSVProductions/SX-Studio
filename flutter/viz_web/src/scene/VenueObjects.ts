@@ -27,12 +27,13 @@ export const BUILTIN_CC0_GLB_FILES: Record<string, string> = {
   pa_sub_stack: './assets/models/pa_sub_stack.glb',
   stage_monitor: './assets/models/stage_monitor.glb',
   mic_stand: './assets/models/mic_stand.glb',
+  floral_centerpiece: './assets/models/floral_centerpiece.glb',
   chandelier_8arm: './assets/models/chandelier_8arm.glb',
   ceremony_arch: './assets/models/ceremony_arch.glb',
   person: './assets/models/person_standing_man.glb',
   person_standing_man: './assets/models/person_standing_man.glb',
   person_standing_woman: './assets/models/person_standing_woman.glb',
-  person_guest_seated: './assets/models/person_standing_man.glb',
+  person_guest_seated: './assets/models/person_guest_seated.glb',
 };
 
 const BUILTIN_PROCEDURAL_IDS = new Set([
@@ -583,6 +584,7 @@ export class VenueObjectsManager {
           this.loadedExternalCount++;
           container.remove(placeholder);
           const clone = this.cloneAndPrepareModel(template, tint, isPerson);
+          if (!spec.preserveModelOrigin) this.groundModelToFloor(clone);
           const patchMats: THREE.MeshStandardMaterial[] = [];
           clone.traverse((child) => {
             child.userData.venueObjectId = spec.id;
@@ -998,7 +1000,6 @@ export class VenueObjectsManager {
                 });
               }
             });
-            this.groundModelToFloor(obj);
             resolve(obj);
           },
           undefined,
@@ -1009,7 +1010,13 @@ export class VenueObjectsManager {
           url,
           (gltf) => {
             const root = gltf.scene || new THREE.Group();
-            this.groundModelToFloor(root);
+            // Compact glTF meshes may rely on flat shading without a NORMAL
+            // accessor. The stage lighting shader also needs vertex normals.
+            root.traverse((child) => {
+              if (child instanceof THREE.Mesh && !child.geometry.getAttribute('normal')) {
+                child.geometry.computeVertexNormals();
+              }
+            });
             resolve(root);
           },
           undefined,

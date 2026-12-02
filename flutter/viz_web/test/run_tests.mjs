@@ -1741,6 +1741,33 @@ runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atm
   assert.equal(badPat.laserPattern, undefined);
 });
 
+runTest('Merged venue scene keeps MVR model origins and promotes placed LED walls', () => {
+  const scene = protocol.adaptSceneEnvelope({
+    type: 'scene', version: 1, generation: 1, patchRevision: 1, sceneRevision: 1,
+    scene: {
+      room: { width: 18, length: 24, height: 4.5 },
+      structures: [], models: [], fixtures: [],
+      objects: [
+        { id: 'prop', modelRef: 'upload/abc.obj', position: [1, 0, 2], scale: [0.001, 0.1, 0.1], preserveModelOrigin: true },
+        { id: 'wall', modelRef: 'led_wall', position: [0, 1, 9], rotation: [0, 0, 0, 1], scale: [1.5, 1.2, 1] },
+      ],
+    },
+  });
+  const content = ledMod.resolveVenueScreens(scene.objects, scene.screens);
+  assert.deepEqual(content.objects.map((obj) => obj.id), ['prop']);
+  assert.equal(content.objects[0].preserveModelOrigin, true);
+  assert.equal(content.objects[0].scale[0], 0.001);
+  assert.equal(content.screens.length, 1);
+  assert.equal(content.screens[0].objectId, 'wall');
+  assert.deepEqual(content.screens[0].position, [0, 1, 9]);
+  assert.equal(content.screens[0].width, 6);
+  assert.equal(content.screens[0].height, 2.25 * 1.2);
+  const explicit = { ...content.screens[0], mode: 'image', mediaUrl: '/viz/assets/slide.webp' };
+  assert.deepEqual(ledMod.resolveVenueScreens(scene.objects, [explicit]).screens, [explicit]);
+  const hidden = scene.objects.map((obj) => obj.id === 'wall' ? { ...obj, visible: false } : obj);
+  assert.equal(ledMod.resolveVenueScreens(hidden, [explicit]).screens[0].visible, false);
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

@@ -29,6 +29,7 @@ const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
 const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
 const qualityMod = await loadTsModule('src/quality.ts');
+const aimMod = await loadTsModule('src/tools/AimTool.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1043,6 +1044,102 @@ runTest('bridge validates haze density presets (off, light, medium, heavy) and n
   assert.equal(protocol.hazeValueToPreset(0.22), 'light');
   assert.equal(protocol.hazeValueToPreset(0.56), 'medium');
   assert.equal(protocol.hazeValueToPreset(0.96), 'heavy');
+});
+
+runTest('AimTool solveHungAimAngles aims hung and wall-mounted fixtures accurately at 3D targets', () => {
+  const rig = new rigMod.FixtureRig(null);
+  const s = Math.SQRT1_2;
+  rig.loadFixtures([
+    {
+      fixtureId: 'hung_1',
+      member: 0,
+      name: 'Hung 1',
+      category: 'moving_head',
+      position: [0, 3.6, 3.6],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 5,
+      maxBeamDeg: 28,
+      maxFlux: 16,
+      rangeM: 18,
+      castsShadow: true,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'wall_left',
+      member: 0,
+      name: 'Wall Left',
+      category: 'moving_head',
+      position: [-8.5, 3.6, 0],
+      rotation: [0, s, 0, s], // rotated +90 deg around Y (faces +X)
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 5,
+      maxBeamDeg: 28,
+      maxFlux: 16,
+      rangeM: 25,
+      castsShadow: true,
+      throwsLight: true,
+    },
+  ]);
+
+  const target = [2.4, 1.2, -1.5];
+  const hung = rig.byKey.get('hung_1:0');
+  const wall = rig.byKey.get('wall_left:0');
+  const sHung = aimMod.solveHungAimAngles(hung.spec.position, hung.spec.rotation, target);
+  const sWall = aimMod.solveHungAimAngles(wall.spec.position, wall.spec.rotation, target);
+  assert.equal(sHung.inRange, true);
+  assert.equal(sWall.inRange, true);
+
+  rig.update(
+    0,
+    new Map([
+      ['hung_1:0', { ...protocol.createDefaultFixtureState(), panRad: sHung.panRad, tiltRad: sHung.tiltRad }],
+      ['wall_left:0', { ...protocol.createDefaultFixtureState(), panRad: sWall.panRad, tiltRad: sWall.tiltRad }],
+    ]),
+    true
+  );
+
+  // Verify solved worldDir points straight from fixture origin to target
+  for (const fx of [hung, wall]) {
+    const dx = target[0] - fx.spec.position[0];
+    const dy = target[1] - fx.spec.position[1];
+    const dz = target[2] - fx.spec.position[2];
+    const len = Math.hypot(dx, dy, dz);
+    const dot =
+      (dx / len) * fx.worldDir.x +
+      (dy / len) * fx.worldDir.y +
+      (dz / len) * fx.worldDir.z;
+    assert.ok(dot > 0.999, `Expected aimed beam dot > 0.999, got ${dot}`);
+  }
+
+  // Validate aim.set and tool.set='aim' bridge messages
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'tool.set', tool: 'aim' }), {
+    type: 'tool.set',
+    tool: 'aim',
+  });
+  assert.deepEqual(
+    bridge.validateInboundMessage({
+      type: 'aim.set',
+      enabled: true,
+      target: [1, 0, 2],
+      aimPath: '/api/viz/aim',
+    }),
+    {
+      type: 'aim.set',
+      enabled: true,
+      target: [1, 0, 2],
+      aimPath: '/api/viz/aim',
+    }
+  );
+  assert.equal(aimMod.classifyAimSurface('FrontWall', [0, 0, -1]), 'wall');
+  assert.equal(aimMod.classifyAimSurface('DanceFloor', [0, 1, 0]), 'floor');
+  assert.equal(aimMod.classifyAimSurface('DefaultStage', [0, 1, 0]), 'stage');
+
+  rig.dispose();
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

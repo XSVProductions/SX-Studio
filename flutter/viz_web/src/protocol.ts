@@ -28,7 +28,14 @@ export type HostMode = 'webview' | 'iframe' | 'window' | 'standalone';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
 export type VizMode = 'live' | 'setup';
-export type SetupToolKind = 'select' | 'move' | 'rotate';
+export type SetupToolKind = 'select' | 'move' | 'rotate' | 'aim';
+export type AimSurfaceKind =
+  | 'floor'
+  | 'wall'
+  | 'stage'
+  | 'structure'
+  | 'prop'
+  | 'ceiling';
 export type LabelMode = 'off' | 'name' | 'id' | 'address' | 'selected';
 export type FixtureCategory =
   | 'moving_head'
@@ -241,6 +248,13 @@ export interface StreamCloseMessage {
   type: 'stream.close';
 }
 
+export interface AimSetMessage {
+  type: 'aim.set';
+  enabled: boolean;
+  target?: Vec3 | null;
+  aimPath?: string;
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
@@ -252,7 +266,8 @@ export type InboundMessage =
   | ScenePatchMessage
   | PreviewGhostMessage
   | StreamOpenMessage
-  | StreamCloseMessage;
+  | StreamCloseMessage
+  | AimSetMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -330,6 +345,15 @@ export interface ViewHazeMessage {
   haze: number;
 }
 
+export interface AimTargetMessage {
+  type: 'aim.target';
+  target: Vec3;
+  normal: Vec3;
+  surface: AimSurfaceKind;
+  fixtures: FixtureKey[];
+  commit: boolean;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -340,7 +364,8 @@ export type OutboundMessage =
   | GizmoCommitMessage
   | StreamTicketNeededMessage
   | StreamStatusMessage
-  | ViewHazeMessage;
+  | ViewHazeMessage
+  | AimTargetMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

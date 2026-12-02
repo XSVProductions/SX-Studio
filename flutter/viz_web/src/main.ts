@@ -35,6 +35,12 @@ import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
 import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
+import {
+  AimTool,
+  serializeAimRequest,
+  solveHungAimAngles,
+  type AimHitResult,
+} from './tools/AimTool';
 import { CameraRig } from './tools/CameraRig';
 import { FixturePicker } from './tools/picking';
 import { SetupTools } from './tools/SetupTools';
@@ -156,6 +162,7 @@ class VizApp {
   private readonly labelsEl: HTMLElement | null;
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
+  private readonly aimReadoutEl: HTMLElement | null;
   private readonly hudEl: HTMLElement | null;
   private readonly stream: VizStreamClient;
 
@@ -171,6 +178,13 @@ class VizApp {
   private cameraRig: CameraRig | null = null;
   private picker: FixturePicker | null = null;
   private setupTools: SetupTools | null = null;
+  private aimTool: AimTool | null = null;
+  private aimMode = false;
+  private aimEndpoint: string | null = null;
+  private readonly aimPreviewOverrides = new Map<
+    string,
+    { panRad: number; tiltRad: number }
+  >();
 
   private currentSceneSpec: VenueSceneSpec;
   private mockAnimator: MockShowAnimator | null = null;
@@ -232,7 +246,12 @@ class VizApp {
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
+    this.aimReadoutEl = document.getElementById('viz-aim-readout');
     this.hudEl = document.getElementById('viz-standalone-hud');
+    const aimRouteParam = new URLSearchParams(window.location.search).get('aimRoute');
+    if (aimRouteParam && aimRouteParam.startsWith('/')) {
+      this.aimEndpoint = aimRouteParam;
+    }
 
     this.fallback2d = new Fallback2D(
       this.canvas2d,
@@ -294,6 +313,9 @@ class VizApp {
         tool: this.tool,
         haze: this.haze,
         hazePreset: this.hazePreset,
+        aimMode: this.aimMode,
+        aimTarget: this.aimTool?.getTarget() ?? null,
+        selectedCount: this.selectedIds.length,
         contextLost: this.contextLost,
         rafRunning: this.rafId !== null,
         fpsCap: this.getEffectiveFpsCap(),
@@ -333,6 +355,19 @@ class VizApp {
         this.cameraRig.camera.position.set(position[0], position[1], position[2]);
         this.cameraRig.controls.target.set(target[0], target[1], target[2]);
         this.cameraRig.controls.update();
+      },
+      setAimMode: (enabled: boolean) => {
+        this.setAimMode(enabled);
+      },
+      aimAtPoint: (x: number, y: number, z: number) => {
+        const hit: AimHitResult = {
+          target: [x, y, z],
+          normal: y > 0.2 ? [0, 0, -1] : [0, 1, 0],
+          surface: y > 0.2 ? 'wall' : 'floor',
+          objectName: 'ManualTarget',
+        };
+        this.aimTool?.setTarget(hit.target, hit.normal, hit.surface);
+        this.handleAimHit(hit, true);
       },
     };
 
@@ -469,6 +504,19 @@ class VizApp {
     });
     this.setupTools.setVenueContext(venueSpec.room, venueSpec.trusses);
     this.scene.add(this.setupTools.group);
+
+    this.aimTool = new AimTool(
+      this.canvas3d,
+      this.cameraRig.camera,
+      this.aimReadoutEl,
+      {
+        getAimableObjects: () => this.venue?.getAimableObjects() ?? [],
+        getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
+        getSelectedFixtures: () => this.getSelectedFixtureInstances(),
+        onAim: (hit, commit) => this.handleAimHit(hit, commit),
+      }
+    );
+    this.scene.add(this.aimTool.group);
 
     this.applyTier(this.tier);
     this.handleResize();
@@ -672,6 +720,9 @@ class VizApp {
         this.rig?.setSelection(msg.ids);
         this.fallback2d.setSelection(msg.ids);
         this.syncSetupAttachment();
+        if (this.aimMode) {
+          this.aimTool?.setEnabled(true);
+        }
         break;
       }
       case 'mode.set': {
@@ -686,9 +737,28 @@ class VizApp {
       }
       case 'tool.set': {
         this.tool = msg.tool;
-        this.setupTools?.setTool(this.tool);
+        if (msg.tool === 'aim') {
+          this.setAimMode(true);
+          this.setupTools?.setTool('select');
+        } else {
+          if (this.aimMode) this.setAimMode(false);
+          this.setupTools?.setTool(this.tool);
+        }
         this.syncSetupAttachment();
         this.updateHudActiveButtons();
+        break;
+      }
+      case 'aim.set': {
+        if (msg.aimPath) {
+          this.aimEndpoint = msg.aimPath;
+        }
+        this.setAimMode(msg.enabled);
+        if (msg.target === null) {
+          this.aimTool?.clearTarget();
+          this.aimPreviewOverrides.clear();
+        } else if (msg.target) {
+          this.aimTool?.setTarget(msg.target, [0, 1, 0], 'floor');
+        }
         break;
       }
       case 'scene.load': {
@@ -796,6 +866,90 @@ class VizApp {
       this.rig?.setSelection(this.selectedIds);
       this.fallback2d.setSelection(this.selectedIds);
       this.syncSetupAttachment();
+      if (this.aimMode) {
+        this.aimTool?.setEnabled(true);
+      }
+    }
+  }
+
+  private getSelectedFixtureInstances() {
+    if (!this.rig) return [];
+    const out = [];
+    for (const id of this.selectedIds) {
+      const fx = this.rig.byKey.get(fixtureKeyString(id));
+      if (fx && fx.root.visible) out.push(fx);
+    }
+    return out;
+  }
+
+  private setAimMode(enabled: boolean): void {
+    this.aimMode = enabled;
+    this.aimTool?.setEnabled(enabled);
+    if (!enabled) {
+      this.aimPreviewOverrides.clear();
+    }
+    this.updateHazeBarButtons();
+    this.updateHudActiveButtons();
+  }
+
+  private handleAimHit(hit: AimHitResult, commit: boolean): void {
+    const selected = this.getSelectedFixtureInstances();
+    const keys = selected.map((fx) => ({
+      fixtureId: fx.spec.fixtureId,
+      member: fx.spec.member,
+    }));
+
+    // Notify host bridge so Flutter can call Codex's authenticated aim route
+    this.bridge.send({
+      type: 'aim.target',
+      target: hit.target,
+      normal: hit.normal,
+      surface: hit.surface,
+      fixtures: keys,
+      commit,
+    });
+
+    // Optional direct same-origin POST to Codex's aim route when configured
+    if (this.aimEndpoint && keys.length > 0) {
+      const body = JSON.stringify(
+        serializeAimRequest(
+          hit.target,
+          keys,
+          commit,
+          this.currentSceneSpec.venueId,
+          this.currentSceneSpec.rigId
+        )
+      );
+      void fetch(this.aimEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }).catch(() => {
+        // Non-fatal in offline/mock sessions where no engine aim route is mounted
+      });
+    }
+
+    // Immediate local aim preview for selected moving heads/washes
+    if (selected.length > 0 && !this.stream.isConnected()) {
+      for (const fx of selected) {
+        if (
+          fx.spec.category !== 'moving_head' &&
+          fx.spec.category !== 'wash'
+        ) {
+          continue;
+        }
+        const solved = solveHungAimAngles(
+          fx.spec.position,
+          fx.spec.rotation,
+          hit.target,
+          fx.spec.panRangeDeg,
+          fx.spec.tiltRangeDeg
+        );
+        this.aimPreviewOverrides.set(fx.key, {
+          panRad: solved.panRad,
+          tiltRad: solved.tiltRad,
+        });
+      }
     }
   }
 
@@ -936,7 +1090,25 @@ class VizApp {
     }
 
     if (this.useMockAnimation && this.mockAnimator) {
-      return this.mockAnimator.update(this.elapsedSec);
+      const mockStates = this.mockAnimator.update(this.elapsedSec);
+      if (this.aimPreviewOverrides.size > 0) {
+        for (const [k, ov] of this.aimPreviewOverrides) {
+          const st = mockStates.get(k);
+          if (st) {
+            st.panRad = ov.panRad;
+            st.tiltRad = ov.tiltRad;
+          }
+        }
+      }
+      return mockStates;
+    }
+    if (this.aimPreviewOverrides.size > 0) {
+      for (const [k, ov] of this.aimPreviewOverrides) {
+        const st = this.liveStates.get(k) ?? createDefaultFixtureState();
+        st.panRad = ov.panRad;
+        st.tiltRad = ov.tiltRad;
+        this.liveStates.set(k, st);
+      }
     }
     return this.liveStates;
   }
@@ -963,6 +1135,7 @@ class VizApp {
         );
       }
     }
+    this.aimTool?.update(dt);
 
     this.renderer.info.reset();
 
@@ -976,6 +1149,9 @@ class VizApp {
       }
       if (this.setupTools) {
         hideDuringShadow.push(this.setupTools.group);
+      }
+      if (this.aimTool) {
+        hideDuringShadow.push(this.aimTool.group);
       }
       this.lightSystem.update(
         this.renderer,
@@ -999,6 +1175,9 @@ class VizApp {
       ];
       if (this.setupTools) {
         hideDuringReflection.push(this.setupTools.group);
+      }
+      if (this.aimTool) {
+        hideDuringReflection.push(this.aimTool.group);
       }
       this.rig?.setOverlaysVisibleForReflection(false);
       this.beams.setReflectionPass(true);
@@ -1300,6 +1479,21 @@ class VizApp {
       };
       bar.appendChild(btn);
     }
+
+    const sep = document.createElement('span');
+    sep.className = 'haze-bar-sep';
+    bar.appendChild(sep);
+
+    const aimBtn = document.createElement('button');
+    aimBtn.type = 'button';
+    aimBtn.className = 'haze-bar-btn';
+    aimBtn.dataset.action = 'aim';
+    aimBtn.textContent = 'Aim';
+    aimBtn.onclick = () => {
+      this.setAimMode(!this.aimMode);
+    };
+    bar.appendChild(aimBtn);
+
     this.updateHazeBarButtons();
   }
 
@@ -1308,7 +1502,11 @@ class VizApp {
     const buttons =
       this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
     for (const btn of buttons) {
-      btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+      if (btn.dataset.hazePreset) {
+        btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+      } else if (btn.dataset.action === 'aim') {
+        btn.classList.toggle('active', this.aimMode);
+      }
     }
   }
 

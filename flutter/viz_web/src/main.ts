@@ -11,18 +11,25 @@ import {
 import {
   fixtureKeyString,
   type CameraPresetName,
+  type FixtureDynamicState,
   type FixtureKey,
   type HostMode,
   type InboundMessage,
+  type LabelMode,
   type PerfMessage,
   type QualityTier,
   type RequestedTier,
+  type SetupToolKind,
+  type VenueSceneSpec,
+  type VizMode,
 } from './protocol';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
 import { VenueScene } from './scene/VenueScene';
+import { VizStreamClient } from './stream';
 import { CameraRig } from './tools/CameraRig';
 import { FixturePicker } from './tools/picking';
+import { SetupTools } from './tools/SetupTools';
 
 interface GpuCapabilities {
   webgl2: boolean;
@@ -135,7 +142,6 @@ function pickAutoTier(caps: GpuCapabilities): QualityTier {
   ) {
     return 'lite';
   }
-  // Balanced is the safe gig default for laptops (30 fps, shadows, bloom, AgX)
   return 'balanced';
 }
 
@@ -155,6 +161,7 @@ class VizApp {
   private readonly labelsEl: HTMLElement | null;
   private readonly fallback2d: Fallback2D;
   private readonly hudEl: HTMLElement | null;
+  private readonly stream: VizStreamClient;
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
@@ -165,8 +172,13 @@ class VizApp {
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
   private picker: FixturePicker | null = null;
+  private setupTools: SetupTools | null = null;
 
+  private currentSceneSpec: VenueSceneSpec;
   private mockAnimator: MockShowAnimator | null = null;
+  private readonly liveStates = new Map<string, FixtureDynamicState>();
+  private useMockAnimation = false;
+
   private caps: GpuCapabilities = {
     webgl2: false,
     renderer: 'none',
@@ -181,18 +193,20 @@ class VizApp {
   private haze = 0.55;
   private ambient = 0.25;
   private exposure = 1.12;
-  private labelsVisible = false;
+  private labelMode: LabelMode = 'off';
   private lineMode = false;
+  private mode: VizMode = 'live';
+  private tool: SetupToolKind = 'select';
   private selectedIds: FixtureKey[] = [];
 
   private active = true;
   private contextLost = false;
+  private pendingResize = false;
   private rafId: number | null = null;
   private lastTickMs = 0;
   private lastRenderMs = 0;
   private elapsedSec = 0;
 
-  // Perf metrics accumulator (reported every 1000 ms)
   private perfWindowStartMs = 0;
   private perfFrameCount = 0;
   private perfFrameTimes: number[] = [];
@@ -209,6 +223,7 @@ class VizApp {
     this.hostMode = config.host;
     this.showStandaloneHud = config.standaloneHud;
     this.fpsCapOverride = config.initialFpsCap;
+    this.useMockAnimation = config.mock;
 
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
@@ -224,31 +239,66 @@ class VizApp {
       this.handleFixturePicked(fixtureId, member, additive);
     });
 
+    this.stream = new VizStreamClient({
+      onStatus: (state, source) => {
+        this.bridge.send({
+          type: 'stream.status',
+          state,
+          source,
+          lastFrameAgeMs: this.stream.getLastFrameAgeMs(),
+        });
+      },
+      onScene: (sceneSpec, patchRevision) => {
+        this.useMockAnimation = false;
+        this.loadScene(sceneSpec, patchRevision);
+      },
+      onMismatch: (expectedPatchRevision, receivedPatchRevision, generation) => {
+        this.bridge.send({
+          type: 'stream.mismatch',
+          expectedPatchRevision,
+          receivedPatchRevision,
+          generation,
+        });
+      },
+      onError: (message) => {
+        this.bridge.sendError(message);
+      },
+    });
+
     this.bridge.onMessage((msg) => this.handleInbound(msg));
 
-    const venueSpec = createMockVenueSpec();
-    this.fallback2d.setScene(venueSpec);
-    if (config.mock) {
-      this.mockAnimator = new MockShowAnimator(venueSpec.fixtures);
+    this.currentSceneSpec = createMockVenueSpec();
+    this.fallback2d.setScene(this.currentSceneSpec);
+    if (this.useMockAnimation) {
+      this.mockAnimator = new MockShowAnimator(this.currentSceneSpec.fixtures);
     }
 
-    this.initWebGL(config.requestedTier, venueSpec);
+    try {
+      this.initWebGL(config.requestedTier, this.currentSceneSpec);
+    } catch (err) {
+      this.fallbackTo2DOnFailure(
+        `3D initialization failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
 
-    window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener('resize', () => this.onWindowResize());
 
-    // Expose inspection & test hooks on window.sxViz
     window.sxViz = {
       ...window.sxViz!,
       getLastPerf: () => this.lastPerf,
       getStats: () => ({
         tier: this.tier,
         active: this.active,
+        mode: this.mode,
+        tool: this.tool,
         contextLost: this.contextLost,
         rafRunning: this.rafId !== null,
         fpsCap: this.getEffectiveFpsCap(),
         capabilities: this.caps,
         lastPerf: this.lastPerf,
-        phase: this.mockAnimator?.getCurrentPhaseName() ?? 'none',
+        fixtureCount: this.currentSceneSpec.fixtures.length,
+        streamConnected: this.stream.isConnected(),
+        phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -263,7 +313,7 @@ class VizApp {
 
     this.bridge.send({
       type: 'ready',
-      webgl2: this.caps.webgl2,
+      webgl2: this.caps.webgl2 && !this.contextLost,
       renderer: this.caps.renderer,
       maxTextureUnits: this.caps.maxTextureUnits,
       tier: this.tier,
@@ -274,7 +324,7 @@ class VizApp {
 
   private initWebGL(
     requestedTier: RequestedTier,
-    venueSpec: ReturnType<typeof createMockVenueSpec>
+    venueSpec: VenueSceneSpec
   ): void {
     const gl = this.canvas3d.getContext('webgl2', {
       alpha: false,
@@ -286,11 +336,7 @@ class VizApp {
     });
 
     if (!gl) {
-      this.tier = 'lite';
-      this.contextLost = true;
-      this.canvas3d.style.display = 'none';
-      this.fallback2d.show('WebGL2 is not available on this device');
-      this.bridge.sendError('WebGL2 context could not be created');
+      this.fallbackTo2DOnFailure('WebGL2 is not available on this device');
       return;
     }
 
@@ -329,13 +375,13 @@ class VizApp {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x090b10);
 
-    this.venue = new VenueScene(venueSpec.room, venueSpec.trusses);
+    this.venue = new VenueScene(venueSpec);
     this.venue.setAmbient(this.ambient);
     this.scene.add(this.venue.group);
 
     this.rig = new FixtureRig(this.labelsEl);
     this.rig.loadFixtures(venueSpec.fixtures);
-    this.rig.setLabelsVisible(this.labelsVisible);
+    this.rig.setLabelMode(this.labelMode);
     this.scene.add(this.rig.group);
 
     this.lightSystem = new StageLightSystem(this.caps.maxAnisotropy);
@@ -365,14 +411,83 @@ class VizApp {
       }
     );
 
+    this.setupTools = new SetupTools(this.cameraRig.camera, this.canvas3d, {
+      onDraggingChanged: (dragging) => {
+        if (this.cameraRig) {
+          this.cameraRig.controls.enabled = !dragging;
+        }
+        this.picker?.setEnabled(!dragging && this.active && !this.contextLost);
+      },
+      onDrag: (payload) => {
+        this.bridge.send({ type: 'gizmo.drag', ...payload });
+      },
+      onCommit: (payload) => {
+        this.bridge.send({ type: 'gizmo.commit', ...payload });
+      },
+    });
+    this.setupTools.setVenueContext(venueSpec.room, venueSpec.trusses);
+    this.scene.add(this.setupTools.group);
+
     this.applyTier(this.tier);
     this.handleResize();
 
-    // Seed initial frame pose immediately so first paint is never blank
     if (this.mockAnimator) {
       const states = this.mockAnimator.update(0);
       this.rig.update(0, states, true);
     }
+  }
+
+  private loadScene(spec: VenueSceneSpec, patchRevision?: number): void {
+    this.currentSceneSpec = spec;
+    this.liveStates.clear();
+    if (patchRevision !== undefined) {
+      this.stream.setExpectedPatchRevision(patchRevision);
+    } else if (spec.patchRevision !== undefined) {
+      this.stream.setExpectedPatchRevision(spec.patchRevision);
+    }
+
+    this.fallback2d.setScene(spec);
+    this.fallback2d.setSelection(this.selectedIds);
+
+    if (this.venue && this.lightSystem) {
+      this.venue.rebuild(spec);
+      this.venue.setAmbient(this.ambient);
+      this.venue.setSetupMode(this.mode === 'setup');
+      this.lightSystem.patchMaterials(this.venue.stageMaterials);
+      this.lightSystem.shadowAtlas.invalidateAll();
+    }
+
+    if (this.rig) {
+      this.rig.loadFixtures(spec.fixtures);
+      this.rig.setSetupMode(this.mode === 'setup');
+      this.rig.setSelection(this.selectedIds);
+      this.rig.setLabelMode(this.labelMode);
+    }
+
+    if (this.beams && this.venue) {
+      this.beams.setRoomBounds(this.venue.getRoomBounds());
+    }
+
+    if (this.cameraRig && this.venue) {
+      this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
+    }
+
+    if (this.setupTools) {
+      this.setupTools.setVenueContext(spec.room, spec.trusses);
+      this.syncSetupAttachment();
+    }
+  }
+
+  private fallbackTo2DOnFailure(reason: string): void {
+    this.tier = 'lite';
+    this.contextLost = true;
+    this.picker?.setEnabled(false);
+    this.canvas3d.style.display = 'none';
+    if (this.labelsEl) {
+      this.labelsEl.style.display = 'none';
+    }
+    this.fallback2d.show(reason);
+    this.bridge.sendError(reason);
   }
 
   private applyTier(nextTier: QualityTier): void {
@@ -407,7 +522,17 @@ class VizApp {
     return DEFAULT_FPS_CAP[this.tier];
   }
 
+  private onWindowResize(): void {
+    // Defer GPU target reallocations while hidden/minimized to avoid allocation churn
+    if (!this.active) {
+      this.pendingResize = true;
+      return;
+    }
+    this.handleResize();
+  }
+
   private handleResize(): void {
+    this.pendingResize = false;
     if (this.fallback2d.isActive()) {
       this.fallback2d.resize();
     }
@@ -429,8 +554,12 @@ class VizApp {
       case 'active.set': {
         if (msg.active === this.active) return;
         this.active = msg.active;
+        this.stream.setActive(this.active);
         this.picker?.setEnabled(this.active && !this.contextLost);
         if (this.active) {
+          if (this.pendingResize) {
+            this.handleResize();
+          }
           this.startLoop();
         } else {
           this.stopLoop();
@@ -459,10 +588,14 @@ class VizApp {
           this.exposure = msg.exposure;
           this.post?.setExposure(this.exposure);
         }
-        if (msg.labels !== undefined) {
-          this.labelsVisible = msg.labels;
-          this.rig?.setLabelsVisible(this.labelsVisible);
-          this.fallback2d.setLabelsVisible(this.labelsVisible);
+        if (msg.labelMode !== undefined) {
+          this.labelMode = msg.labelMode;
+          this.rig?.setLabelMode(this.labelMode);
+          this.fallback2d.setLabelsVisible(this.labelMode !== 'off');
+        } else if (msg.labels !== undefined) {
+          this.labelMode = msg.labels ? 'name' : 'off';
+          this.rig?.setLabelMode(this.labelMode);
+          this.fallback2d.setLabelsVisible(msg.labels);
         }
         if (msg.lineMode !== undefined) {
           this.lineMode = msg.lineMode;
@@ -479,8 +612,69 @@ class VizApp {
         this.selectedIds = msg.ids;
         this.rig?.setSelection(msg.ids);
         this.fallback2d.setSelection(msg.ids);
+        this.syncSetupAttachment();
         break;
       }
+      case 'mode.set': {
+        this.mode = msg.mode;
+        const isSetup = this.mode === 'setup';
+        this.venue?.setSetupMode(isSetup);
+        this.rig?.setSetupMode(isSetup);
+        this.setupTools?.setMode(this.mode);
+        this.syncSetupAttachment();
+        this.updateHudActiveButtons();
+        break;
+      }
+      case 'tool.set': {
+        this.tool = msg.tool;
+        this.setupTools?.setTool(this.tool);
+        this.syncSetupAttachment();
+        this.updateHudActiveButtons();
+        break;
+      }
+      case 'scene.load': {
+        this.useMockAnimation = false;
+        this.loadScene(msg.scene, msg.patchRevision);
+        break;
+      }
+      case 'scene.patch': {
+        if (msg.room) {
+          this.currentSceneSpec = {
+            ...this.currentSceneSpec,
+            room: { ...this.currentSceneSpec.room, ...msg.room },
+          };
+          this.loadScene(this.currentSceneSpec);
+        }
+        if (msg.fixtures && msg.fixtures.length > 0) {
+          this.rig?.applyPosePatches(msg.fixtures);
+          this.fallback2d.setScene(this.currentSceneSpec);
+          this.lightSystem?.shadowAtlas.invalidateAll();
+        }
+        break;
+      }
+      case 'preview.ghost': {
+        this.setupTools?.setPreviewGhosts(msg.items);
+        break;
+      }
+      case 'stream.connect': {
+        this.useMockAnimation = false;
+        this.stream.connect(msg.url, msg.ticket);
+        break;
+      }
+      case 'stream.disconnect': {
+        this.stream.disconnect();
+        break;
+      }
+    }
+  }
+
+  private syncSetupAttachment(): void {
+    if (!this.setupTools || !this.rig) return;
+    if (this.mode === 'setup' && this.selectedIds.length === 1) {
+      const fx = this.rig.byKey.get(fixtureKeyString(this.selectedIds[0])) ?? null;
+      this.setupTools.attachFixture(fx);
+    } else {
+      this.setupTools.attachFixture(null);
     }
   }
 
@@ -514,7 +708,6 @@ class VizApp {
     });
     this.lastPickedLabel = `${fixtureId}#${member}`;
 
-    // In standalone mode (no Flutter host echoing select.set), update selection locally
     if (this.hostMode === 'standalone') {
       const clickedKey = `${fixtureId}:${member}`;
       if (additive) {
@@ -529,6 +722,7 @@ class VizApp {
       }
       this.rig?.setSelection(this.selectedIds);
       this.fallback2d.setSelection(this.selectedIds);
+      this.syncSetupAttachment();
     }
   }
 
@@ -554,6 +748,13 @@ class VizApp {
       this.labelsEl.style.display = 'block';
     }
     this.lightSystem?.shadowAtlas.invalidateAll();
+    if (this.renderer && this.post) {
+      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
+      const rect = this.canvas3d.getBoundingClientRect();
+      const cssW = Math.max(1, rect.width || window.innerWidth);
+      const cssH = Math.max(1, rect.height || window.innerHeight);
+      this.post.forceRebuild(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
+    }
     this.applyTier(this.tier);
   }
 
@@ -590,7 +791,6 @@ class VizApp {
       const fpsCap = this.getEffectiveFpsCap();
       if (fpsCap > 0 && this.lastRenderMs > 0) {
         const minInterval = 1000 / fpsCap;
-        // 1.5 ms tolerance prevents jittery frame skipping at 30 fps on 60 Hz screens
         if (ts - this.lastRenderMs < minInterval - 1.5) {
           return;
         }
@@ -602,7 +802,13 @@ class VizApp {
       this.elapsedSec += dt;
 
       const t0 = performance.now();
-      this.renderFrame(dt);
+      try {
+        this.renderFrame(dt);
+      } catch (err) {
+        this.fallbackTo2DOnFailure(
+          `3D render error: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
       const frameMs = performance.now() - t0;
 
       this.perfFrameCount++;
@@ -624,10 +830,26 @@ class VizApp {
     }
   }
 
+  private pullDynamicStates(): Map<string, FixtureDynamicState> {
+    const streamFrame = this.stream.takeLatestFrame();
+    if (streamFrame) {
+      const specs = this.currentSceneSpec.fixtures;
+      for (const rec of streamFrame.records) {
+        const spec = specs[rec.slotIndex];
+        if (!spec) continue;
+        this.liveStates.set(fixtureKeyString(spec), rec.state);
+      }
+      return this.liveStates;
+    }
+
+    if (this.useMockAnimation && this.mockAnimator) {
+      return this.mockAnimator.update(this.elapsedSec);
+    }
+    return this.liveStates;
+  }
+
   private renderFrame(dt: number): void {
-    const states = this.mockAnimator
-      ? this.mockAnimator.update(this.elapsedSec)
-      : new Map();
+    const states = this.pullDynamicStates();
 
     if (this.contextLost || !this.renderer || !this.scene) {
       this.fallback2d.render(states);
@@ -650,10 +872,13 @@ class VizApp {
         this.beams.group,
         this.rig.group,
       ];
+      if (this.setupTools) {
+        hideDuringShadow.push(this.setupTools.group);
+      }
       this.lightSystem.update(
         this.renderer,
         this.scene,
-        this.rig.fixtures,
+        this.rig.getVisibleFixtures(),
         this.venue.sceneVersion,
         hideDuringShadow,
         this.lineMode
@@ -696,12 +921,14 @@ class VizApp {
     this.bridge.send(perf);
 
     if (this.hudMetaEl) {
-      const phaseName = this.mockAnimator?.getCurrentPhaseName() ?? 'Live';
+      const phaseName = this.useMockAnimation
+        ? (this.mockAnimator?.getCurrentPhaseName() ?? 'Mock')
+        : this.stream.getSourceName();
       const cap = this.getEffectiveFpsCap();
       this.hudMetaEl.textContent =
         `FPS: ${perf.fps} (cap ${cap === 0 ? 'off' : cap}) | p50: ${perf.frameMsP50} ms | p95: ${perf.frameMsP95} ms\n` +
-        `Tier: ${perf.tier} | Draws: ${perf.drawCalls} | Look: ${phaseName}\n` +
-        `Pick: ${this.lastPickedLabel}`;
+        `Tier: ${perf.tier} | Draws: ${perf.drawCalls} | Mode: ${this.mode}\n` +
+        `Look: ${phaseName} | Pick: ${this.lastPickedLabel}`;
     }
 
     this.perfWindowStartMs = nowMs;
@@ -726,7 +953,6 @@ class VizApp {
     this.hudMetaEl.textContent = 'Starting...';
     hud.appendChild(this.hudMetaEl);
 
-    // Tier buttons
     const tierRow = document.createElement('div');
     tierRow.className = 'hud-row';
     for (const t of ['lite', 'balanced', 'ultra'] as QualityTier[]) {
@@ -739,7 +965,6 @@ class VizApp {
     }
     hud.appendChild(tierRow);
 
-    // Camera presets
     const camRow = document.createElement('div');
     camRow.className = 'hud-row';
     for (const p of ['home', 'top', 'front', 'side', 'fit'] as CameraPresetName[]) {
@@ -751,7 +976,32 @@ class VizApp {
     }
     hud.appendChild(camRow);
 
-    // Toggles: Labels, Line mode, Pause/Resume, Context Loss test
+    // Mode + Setup tools row
+    const modeRow = document.createElement('div');
+    modeRow.className = 'hud-row';
+    const setupBtn = document.createElement('button');
+    setupBtn.className = 'hud-btn';
+    setupBtn.dataset.toggle = 'setup';
+    setupBtn.textContent = 'Setup Mode';
+    setupBtn.onclick = () => {
+      const next: VizMode = this.mode === 'live' ? 'setup' : 'live';
+      this.handleInbound({ type: 'mode.set', mode: next });
+      if (next === 'setup' && this.tool === 'select') {
+        this.handleInbound({ type: 'tool.set', tool: 'move' });
+      }
+    };
+    modeRow.appendChild(setupBtn);
+
+    for (const tk of ['select', 'move', 'rotate'] as SetupToolKind[]) {
+      const btn = document.createElement('button');
+      btn.className = 'hud-btn';
+      btn.dataset.tool = tk;
+      btn.textContent = tk[0].toUpperCase() + tk.slice(1);
+      btn.onclick = () => this.handleInbound({ type: 'tool.set', tool: tk });
+      modeRow.appendChild(btn);
+    }
+    hud.appendChild(modeRow);
+
     const actRow = document.createElement('div');
     actRow.className = 'hud-row';
 
@@ -760,9 +1010,9 @@ class VizApp {
     labelsBtn.dataset.toggle = 'labels';
     labelsBtn.textContent = 'Labels';
     labelsBtn.onclick = () => {
-      this.labelsVisible = !this.labelsVisible;
-      this.rig?.setLabelsVisible(this.labelsVisible);
-      this.fallback2d.setLabelsVisible(this.labelsVisible);
+      this.labelMode = this.labelMode === 'off' ? 'name' : 'off';
+      this.rig?.setLabelMode(this.labelMode);
+      this.fallback2d.setLabelsVisible(this.labelMode !== 'off');
       this.updateHudActiveButtons();
     };
     actRow.appendChild(labelsBtn);
@@ -789,12 +1039,11 @@ class VizApp {
 
     const lossBtn = document.createElement('button');
     lossBtn.className = 'hud-btn';
-    lossBtn.textContent = 'Test 2D Fallback';
+    lossBtn.textContent = 'Test 2D';
     lossBtn.onclick = () => this.triggerTestContextLoss();
     actRow.appendChild(lossBtn);
     hud.appendChild(actRow);
 
-    // Mock look phase buttons
     const phaseRow = document.createElement('div');
     phaseRow.className = 'hud-row';
     const autoBtn = document.createElement('button');
@@ -821,7 +1070,6 @@ class VizApp {
     });
     hud.appendChild(phaseRow);
 
-    // Haze slider
     const hazeWrap = document.createElement('label');
     hazeWrap.className = 'hud-slider';
     hazeWrap.innerHTML = '<span>Haze</span>';
@@ -838,7 +1086,6 @@ class VizApp {
     hazeWrap.appendChild(hazeInput);
     hud.appendChild(hazeWrap);
 
-    // Ambient slider
     const ambWrap = document.createElement('label');
     ambWrap.className = 'hud-slider';
     ambWrap.innerHTML = '<span>Ambient</span>';
@@ -864,8 +1111,12 @@ class VizApp {
     for (const btn of buttons) {
       if (btn.dataset.tier) {
         btn.classList.toggle('active', btn.dataset.tier === this.tier);
+      } else if (btn.dataset.tool) {
+        btn.classList.toggle('active', btn.dataset.tool === this.tool);
+      } else if (btn.dataset.toggle === 'setup') {
+        btn.classList.toggle('active', this.mode === 'setup');
       } else if (btn.dataset.toggle === 'labels') {
-        btn.classList.toggle('active', this.labelsVisible);
+        btn.classList.toggle('active', this.labelMode !== 'off');
       } else if (btn.dataset.toggle === 'line') {
         btn.classList.toggle('active', this.lineMode);
       } else if (btn.dataset.toggle === 'pause') {

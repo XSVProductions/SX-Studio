@@ -186,13 +186,53 @@ class FlipPreview {
   };
 }
 
+/// One mover on the Room layout grid. New in the Flutter app.
+class RigPlace {
+  const RigPlace({required this.id, required this.label, this.x, this.y, this.h = 9, this.hung = false});
+
+  factory RigPlace.fromJson(Json j) => RigPlace(
+    id: j.str('id'),
+    label: j.str('label'),
+    x: j['x'] == null ? null : j.integer('x'),
+    y: j['y'] == null ? null : j.integer('y'),
+    h: j.number('h').toDouble(),
+    hung: j.boolean('hung'),
+  );
+
+  final String id;
+  final String label;
+
+  /// Its icon in the 2D view, pixels from the top-left: 0 to 896 across, 0 to
+  /// 592 from the back of the room to the front. Null when it has no place yet.
+  final int? x, y;
+
+  /// Feet above the floor.
+  final double h;
+
+  /// Shown in the 2D view, so hung tonight.
+  final bool hung;
+
+  RigPlace copyWith({int? x, int? y, double? h}) => RigPlace(id: id, label: label, x: x ?? this.x, y: y ?? this.y, h: h ?? this.h, hung: hung);
+
+  Json toJson() => {'id': id, 'label': label, 'x': x, 'y': y, 'h': h, 'hung': hung};
+}
+
 extension RigApi on SxClient {
+  /// Every mover's place on the Room layout grid.
+  Future<List<RigPlace>> rigPlaces() => get('/api/rig/places', (j) => j.list('heads', RigPlace.fromJson));
+
   Future<RigPreview> rig() => get('/api/rig', RigPreview.fromJson);
 
   /// Saves tonight's hung heads and the full list of reversed heads. A head
   /// left out of [flip] goes back to normal.
-  Future<ToolResult> rigApply(List<String> heads, Map<String, Flip> flip) => run('/api/rig/apply', {
+  /// With [places], those heads move to their spot on the Room layout grid first.
+  Future<ToolResult> rigApply(List<String> heads, Map<String, Flip> flip, {List<RigPlace>? places}) => run('/api/rig/apply', {
     'heads': heads,
+    if (places != null && places.isNotEmpty)
+      'places': [
+        for (final p in places)
+          if (p.x != null && p.y != null) {'id': p.id, 'x': p.x, 'y': p.y, 'h': p.h},
+      ],
     'flip': {
       for (final e in flip.entries)
         if (e.value.pan || e.value.tilt) e.key: {'pan': e.value.pan, 'tilt': e.value.tilt},

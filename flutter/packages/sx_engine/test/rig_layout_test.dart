@@ -252,4 +252,25 @@ void main() {
     expect(rigPreview(env(), leave: r.scenes).scenes, isEmpty);
     expect(rigPreview(env()).scenes.map((s) => s.file), contains('BEAT LEFT RIGHT.scex'));
   });
+
+  test('the room layout grid: a head moved and raised, the scenes and views follow, and it reads back', () {
+    // head 1 moves from the right truss to a tower on the left, 15 ft up
+    final r = rigLayoutApply(env(), _ids, places: [(id: _ids[0], x: 0, y: 296, h: 15)]);
+    expect(read('Editor/2DView/fixtures.ini'), contains('[${_name(1)}]\r\nPosition = 0,296\r\n'));
+    expect(read('3DView/fixtures.ini'), contains('Position = -8.00,15.00,-5.00'));
+    expect(r.out, contains('1 moved on the room layout'));
+    expect(_lit(read('scenes/BEAT LEFT RIGHT.scex')), [
+      {1, 3, 4},
+      {2},
+    ]);
+    final places = {for (final p in rigPlaces(env())) p.id: p};
+    expect((places[_ids[0]]!.x, places[_ids[0]]!.y, places[_ids[0]]!.h, places[_ids[0]]!.hung), (0, 296, 15.0, true));
+    expect(places[_ids[1]]!.h, 9.0);
+
+    // back on the truss: the height is forgotten, and saving again changes nothing
+    rigLayoutApply(env(), _ids, places: [(id: _ids[0], x: 786, y: 0, h: 9)]);
+    expect(read('rig_layout.json'), isNot(contains('heights')));
+    expect(read('3DView/fixtures.ini'), contains('Position = 6.04,9.00,-10.00'));
+    expect(() => rigLayoutApply(env(), _ids, places: [(id: '999', x: 0, y: 0, h: 9)]), throwsA(isA<ToolError>()));
+  });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sx_studio/screens/rig/rig_screen.dart';
+import 'package:sx_studio/screens/rig/room_grid.dart';
 import 'package:sx_studio/widgets/sx_widgets.dart';
 
 import 'harness.dart';
@@ -50,7 +51,45 @@ FakeEngine _engine() => FakeEngine({
   },
 });
 
+Map<String, Object?> _place(String id, int? x, int? y, {bool hung = true}) => {'id': id, 'label': id, 'x': x, 'y': y, 'h': 9, 'hung': hung};
+
 void main() {
+  testWidgets('room layout: a head placed, raised and moved on the grid saves with the rig', (tester) async {
+    final e = _engine();
+    e.gets['/api/rig/places'] = {
+      'ok': true,
+      'heads': [_place('1', 786, 0), _place('2', 896, 0), _place('3', null, null, hung: false), _place('9', 0, 0)],
+    };
+    final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
+    expect(find.text('Room layout'), findsOneWidget);
+    expect(find.text('Not on the grid yet:'), findsNothing);
+
+    // #3 hung tonight but never placed: it waits under the grid until tapped
+    await tap(tester, find.text('#3').first);
+    expect(find.text('Not on the grid yet:'), findsOneWidget);
+    await tap(tester, find.widgetWithText(MiniButton, '#3'));
+    expect(find.text('Not on the grid yet:'), findsNothing);
+    expect(find.text('#3 height'), findsOneWidget);
+    await tap(tester, find.text('9 ft, truss'));
+    await tap(tester, find.text('12 ft, video wall').last);
+
+    // tap #1 on the grid, then tap its new spot a quarter of the way across
+    final g = tester.getRect(find.byType(RoomGrid));
+    await tester.tapAt(g.topLeft + Offset(g.width * 786 / roomW, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('#1 height'), findsOneWidget);
+    await tester.tapAt(g.topLeft + Offset(g.width / 4, g.height / 2));
+    await tester.pumpAndSettle();
+    expect(app.dirtyTabs, {'rig'});
+
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    expect(e.posts.single.body['places'], [
+      {'id': '3', 'x': 448, 'y': 296, 'h': 12.0},
+      {'id': '1', 'x': 224, 'y': 296, 'h': 9.0},
+    ]);
+    await finish(tester, app);
+  });
+
   testWidgets('ticking a head and reversing one saves both together', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);

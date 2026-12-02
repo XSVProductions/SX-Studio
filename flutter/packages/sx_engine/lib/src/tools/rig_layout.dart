@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:sx_api/sx_api.dart';
+
 import '../ps_compat.dart';
 import '../show/fixtures.dart';
 import '../show/movers.dart';
@@ -53,6 +55,18 @@ const layoutScenes = {
 
 /// A hung head and where its icon is in the 2D view (top-left corner, pixels).
 typedef HeadAt = ({String id, int x, int y});
+
+/// Where the user put a head on the Room layout grid: its icon in the 2D view
+/// (top-left corner, pixels, 0 to [roomWidth] by 0 to [roomDepth]) and how high
+/// it hangs, in feet.
+typedef HeadPlace = ({String id, int x, int y, double h});
+
+/// The 2D view's room, in its own pixels: the page's width and how far down
+/// the heads go. The top of the page is the back of the room.
+const roomWidth = 896, roomDepth = 592;
+
+/// The height a head hangs at when nobody set one: up on the truss.
+const defaultHeight = 9.0;
 
 /// The groups the beat scenes light, made from where the hung heads are.
 class RigGroups {
@@ -152,16 +166,16 @@ class RigGroups {
 /// Where a head at [x], [y] in the 2D view goes in the 3D view: across the
 /// room as in the 2D view, the top of the page at the back, up on the truss.
 /// The 3D view counts in feet: the page's width is 16 ft and its height 10.
-String position3d(int x, int y) {
+String position3d(int x, int y, [double h = _trussHeight]) {
   String f(double v) {
     final s = v.toStringAsFixed(2);
     return s == '-0.00' ? '0.00' : s;
   }
 
-  return '${f((x - 448) / 448 * 8)},${f(_trussHeight)},${f(-10 + y / 592 * 10)}';
+  return '${f((x - 448) / 448 * 8)},${f(h)},${f(-10 + y / 592 * 10)}';
 }
 
-const _trussHeight = 9.0;
+const _trussHeight = defaultHeight;
 
 /// An ini file kept as lines, written back as found (byte order mark and line
 /// endings too).
@@ -260,7 +274,7 @@ class _Ini {
 /// `rig_layout.json`: the full beat scenes while they are fitted to the
 /// layout, and the 3D view's sections for heads that aren't hung.
 class _LayoutState {
-  _LayoutState(this.scenes, this.removed3d);
+  _LayoutState(this.scenes, this.removed3d, this.heights);
 
   factory _LayoutState.read(ShowEnv env) {
     final Map<String, Object?>? j;
@@ -283,11 +297,21 @@ class _LayoutState {
         if (v is List) removed['$k'] = [for (final l in v) '$l'];
       });
     }
-    return _LayoutState(scenes, removed);
+    final heights = <String, double>{};
+    final hs = j?['heights'];
+    if (hs is Map) {
+      hs.forEach((k, v) {
+        if ((v is num ? v.toDouble() : double.tryParse('$v')) case final h?) heights['$k'] = h;
+      });
+    }
+    return _LayoutState(scenes, removed, heights);
   }
 
   final Map<String, ({String original, String written})> scenes;
   final Map<String, List<String>> removed3d;
+
+  /// Feet above the floor, by head id, for heads not on the truss.
+  final Map<String, double> heights;
 }
 
 final _stepRx = RegExp(r'<Step\b[^>]*>(.*?)</Step>', dotAll: true);
@@ -431,7 +455,10 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
 /// Fits the beat scenes, the 2D view and the 3D view to the hung [heads].
 /// Writes everything together. Returns the report text and the beat scenes
 /// it looks after, which Tonight's Rig then leaves alone.
-({String out, Set<String> scenes}) rigLayoutApply(ShowEnv env, List<String> heads) {
+///
+/// With [places] (the Room layout grid), those heads are first moved to their
+/// spot in the 2D view and their height is kept for the 3D view.
+({String out, Set<String> scenes}) rigLayoutApply(ShowEnv env, List<String> heads, {List<HeadPlace>? places}) {
   env.requireSxClosed();
   final movers = showMovers(env);
   final ids = rigHeadIds(heads);
@@ -448,6 +475,30 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
   // where each hung head is in the 2D view
   final twoPath = env.path('Editor/2DView/fixtures.ini');
   final two = File(twoPath).existsSync() ? _Ini.read(twoPath) : null;
+  final heights = Map.of(state.heights);
+  var placedNow = 0;
+  if (places != null && places.isNotEmpty) {
+    if (two == null) throw ToolError('The show has no 2D view yet (open the 2D view in ShowXpress once). NOTHING was changed.');
+    final byId = {for (final m in movers) m.id: m};
+    for (final pl in places) {
+      final m = byId[pl.id];
+      if (m == null) throw ToolError('Unknown head: ${pl.id}. NOTHING was changed.');
+      final v = '${pl.x.clamp(0, roomWidth)},${pl.y.clamp(0, roomDepth)}';
+      if (two.find(m.name) == null) {
+        two.append(['[${m.name}]', 'Position = $v']);
+        placedNow++;
+      } else if (two.get(m.name, 'Position') != v) {
+        two.set(m.name, 'Position', v);
+        placedNow++;
+      }
+      final h = pl.h.clamp(0, 60).toDouble();
+      if (h == defaultHeight) {
+        heights.remove(pl.id);
+      } else {
+        heights[pl.id] = h;
+      }
+    }
+  }
   final at = <String, (int, int)>{};
   if (two != null) {
     final rx = RegExp(r'^(-?\d+)\s*,\s*(-?\d+)');
@@ -530,7 +581,9 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
     }
     if (two.newText != two.text) {
       writes.add(two.path, two.newText, bom: two.bom);
-      out.add('  2D view: ${[if (hid > 0) '$hid not hung hidden', if (shown > 0) '$shown hung shown again'].join(', ')}');
+      out.add(
+        '  2D view: ${[if (placedNow > 0) '$placedNow moved on the room layout', if (hid > 0) '$hid not hung hidden', if (shown > 0) '$shown hung shown again'].join(', ')}',
+      );
     } else {
       out.add('  2D view: already shows just the hung heads');
     }
@@ -570,7 +623,7 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
       }
       final p = at[m.id];
       if (p != null) {
-        final v = position3d(p.$1, p.$2);
+        final v = position3d(p.$1, p.$2, heights[m.id] ?? _trussHeight);
         if (three.get(m.id, 'Position') != v) {
           three.set(m.id, 'Position', v, after: 'Name');
           moved++;
@@ -589,11 +642,44 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
 
   // state last
   final statePath = env.path('rig_layout.json');
-  if (newScenes.isNotEmpty || removed.isNotEmpty) {
-    writes.add(statePath, psJson({'scenes': newScenes, 'removed3d': removed}), bom: false);
+  if (newScenes.isNotEmpty || removed.isNotEmpty || heights.isNotEmpty) {
+    writes.add(
+      statePath,
+      psJson({
+        'scenes': newScenes,
+        'removed3d': removed,
+        if (heights.isNotEmpty) 'heights': {for (final e in heights.entries) e.key: e.value.toStringAsFixed(1)},
+      }),
+      bom: false,
+    );
   } else if (File(statePath).existsSync() && readText(statePath) != rigEmptyState) {
     writes.add(statePath, rigEmptyState, bom: false);
   }
   writes.commit();
   return (out: out.join('\n'), scenes: handled);
+}
+
+/// Every mover for the Room layout grid: where its icon is in the 2D view
+/// (null when it has none), how high it hangs, and whether it is hung (shown
+/// in the 2D view). New in the Flutter app.
+List<RigPlace> rigPlaces(ShowEnv env) {
+  final movers = showMovers(env);
+  final twoPath = env.path('Editor/2DView/fixtures.ini');
+  final two = File(twoPath).existsSync() ? _Ini.read(twoPath) : null;
+  final heights = _LayoutState.read(env).heights;
+  final rx = RegExp(r'^(-?\d+)\s*,\s*(-?\d+)');
+  return [
+    for (final m in movers)
+      () {
+        final p = two == null ? null : rx.firstMatch(two.get(m.name, 'Position') ?? '');
+        return RigPlace(
+          id: m.id,
+          label: m.label,
+          x: p == null ? null : int.parse(p[1]!),
+          y: p == null ? null : int.parse(p[2]!),
+          h: heights[m.id] ?? defaultHeight,
+          hung: two != null && two.find(m.name) != null && two.get(m.name, 'Hidden') != '1',
+        );
+      }(),
+  ];
 }

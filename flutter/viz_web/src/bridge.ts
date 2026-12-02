@@ -44,6 +44,16 @@ declare global {
         position: [number, number, number],
         target: [number, number, number]
       ) => void;
+      getCameraPose?: () => {
+        position: [number, number, number];
+        target: [number, number, number];
+        fovDeg: number;
+      } | null;
+      captureSnapshot?: (triggerDownload?: boolean) => unknown;
+      startRecording?: (fps?: number) => boolean;
+      stopRecording?: () => Promise<unknown>;
+      getLastMediaExport?: () => unknown;
+      setPresentationMode?: (enabled: boolean) => void;
     };
   }
 }
@@ -494,6 +504,62 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
     }
     case 'stream.close': {
       return { type: 'stream.close' };
+    }
+    case 'media.snapshot': {
+      return { type: 'media.snapshot' };
+    }
+    case 'media.record': {
+      if (obj.action !== 'start' && obj.action !== 'stop') return null;
+      const fps =
+        typeof obj.fps === 'number' && Number.isFinite(obj.fps)
+          ? Math.max(15, Math.min(30, obj.fps))
+          : undefined;
+      return { type: 'media.record', action: obj.action, fps };
+    }
+    case 'camera.path': {
+      const action = obj.action;
+      if (
+        action !== 'addKey' &&
+        action !== 'clear' &&
+        action !== 'play' &&
+        action !== 'stop' &&
+        action !== 'setKeys'
+      ) {
+        return null;
+      }
+      const keys = Array.isArray(obj.keys)
+        ? obj.keys
+            .filter(
+              (raw): raw is Record<string, unknown> =>
+                Boolean(raw) && typeof raw === 'object'
+            )
+            .filter(
+              (r) => isFiniteTuple3(r.position) && isFiniteTuple3(r.target)
+            )
+            .map((r) => ({
+              position: r.position as [number, number, number],
+              target: r.target as [number, number, number],
+              fovDeg:
+                typeof r.fovDeg === 'number' && Number.isFinite(r.fovDeg)
+                  ? Math.max(15, Math.min(100, r.fovDeg))
+                  : undefined,
+              durationSec:
+                typeof r.durationSec === 'number' &&
+                Number.isFinite(r.durationSec)
+                  ? Math.max(0.2, Math.min(60, r.durationSec))
+                  : undefined,
+            }))
+        : undefined;
+      return {
+        type: 'camera.path',
+        action,
+        keys,
+        loop: typeof obj.loop === 'boolean' ? obj.loop : undefined,
+      };
+    }
+    case 'view.presentation': {
+      if (typeof obj.enabled !== 'boolean') return null;
+      return { type: 'view.presentation', enabled: obj.enabled };
     }
     default:
       return null;

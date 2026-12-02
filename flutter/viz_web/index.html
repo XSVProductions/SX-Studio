@@ -128,12 +128,92 @@
       border-color: rgba(163, 230, 53, 0.85);
       color: #ecfccb;
     }
-    @media (max-width: 480px) {
+    .haze-bar-btn.recording {
+      background: rgba(220, 38, 38, 0.28);
+      border-color: rgba(248, 113, 113, 0.9);
+      color: #fee2e2;
+    }
+    #viz-media-bar {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: rgba(13, 17, 25, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      z-index: 12;
+    }
+    #viz-path-popover {
+      position: absolute;
+      right: 12px;
+      bottom: 48px;
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: rgba(13, 17, 25, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+      z-index: 13;
+    }
+    .path-key-count {
+      font-size: 11px;
+      font-weight: 600;
+      color: #94a3b8;
+      padding: 0 4px;
+      white-space: nowrap;
+    }
+    #viz-rec-pill {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(13, 17, 25, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #f1f5f9;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      pointer-events: none;
+      z-index: 16;
+    }
+    #viz-rec-pill.recording {
+      background: rgba(127, 29, 29, 0.9);
+      border-color: rgba(248, 113, 113, 0.9);
+      color: #fee2e2;
+    }
+    @media (max-width: 620px) {
       #viz-haze-bar {
         left: 8px;
         bottom: 8px;
         padding: 3px 5px;
         gap: 3px;
+      }
+      #viz-media-bar {
+        right: 8px;
+        top: 8px;
+        bottom: auto;
+        padding: 3px 5px;
+        gap: 3px;
+      }
+      #viz-path-popover {
+        right: 8px;
+        top: 42px;
+        bottom: auto;
+      }
+      #viz-rec-pill {
+        top: 44px;
+        left: 8px;
+        right: auto;
       }
       .haze-bar-btn {
         font-size: 10px;
@@ -217,6 +297,9 @@
       <span id="viz-fallback-text">2D plan fallback active</span>
     </div>
     <div id="viz-haze-bar" role="group" aria-label="Haze density"></div>
+    <div id="viz-media-bar" role="group" aria-label="Capture and presentation"></div>
+    <div id="viz-path-popover" role="group" aria-label="Camera flythrough path"></div>
+    <div id="viz-rec-pill" aria-live="polite"></div>
     <div id="viz-standalone-hud"></div>
   </div>
   <script src="./viz.js" defer></script>

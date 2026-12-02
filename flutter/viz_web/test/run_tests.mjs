@@ -29,6 +29,8 @@ const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
 const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
 const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
 const qualityMod = await loadTsModule('src/quality.ts');
+const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
+const recMod = await loadTsModule('src/tools/RecorderTools.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1043,6 +1045,64 @@ runTest('bridge validates haze density presets (off, light, medium, heavy) and n
   assert.equal(protocol.hazeValueToPreset(0.22), 'light');
   assert.equal(protocol.hazeValueToPreset(0.56), 'medium');
   assert.equal(protocol.hazeValueToPreset(0.96), 'heavy');
+});
+
+runTest('V4 FlythroughRig Catmull-Rom paths, presentation orbit, chunked export, and bridge validation', () => {
+  const keys = [
+    { position: [-6, 3.0, -8], target: [0, 1.4, 2], fovDeg: 50, durationSec: 2.0 },
+    { position: [0, 2.2, -5], target: [0, 1.5, 4], fovDeg: 46, durationSec: 2.0 },
+    { position: [6, 3.0, -8], target: [0, 1.4, 2], fovDeg: 50, durationSec: 2.0 },
+  ];
+  const p0 = flyMod.evaluateFlythroughPath(keys, 0, false);
+  const pMid = flyMod.evaluateFlythroughPath(keys, 2.0, false);
+  const pEnd = flyMod.evaluateFlythroughPath(keys, 4.5, false);
+  assert.ok(p0 && pMid && pEnd);
+  assert.ok(Math.abs(p0.position[0] - -6) < 1e-4);
+  assert.ok(Math.abs(pMid.position[0] - 0) < 1e-4);
+  assert.ok(Math.abs(pMid.fovDeg - 46) < 1e-4);
+  assert.equal(pEnd.finished, true);
+  assert.ok(Math.abs(pEnd.position[0] - 6) < 1e-4);
+
+  // Looping path never finishes and smoothly wraps
+  const pLoop = flyMod.evaluateFlythroughPath(keys, 5.0, true);
+  assert.ok(pLoop && pLoop.finished === false);
+
+  // Presentation orbit stays bounded inside room
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const orbA = flyMod.evaluatePresentationOrbit(bounds, 0);
+  const orbB = flyMod.evaluatePresentationOrbit(bounds, 5.0);
+  assert.ok(orbA.position[1] > 1.0 && orbA.position[1] < bounds.maxY);
+  assert.ok(Math.hypot(orbA.position[0] - orbB.position[0], orbA.position[2] - orbB.position[2]) > 2.0);
+
+  // Chunked WKWebView export splits base64 losslessly
+  const payload = 'A'.repeat(1200) + 'B'.repeat(800);
+  const chunks = recMod.splitBase64IntoExportChunks('vid-1', 'video', 'video/webm', 'test.webm', 1500, payload, 500);
+  assert.equal(chunks.length, 4);
+  assert.equal(chunks.map((c) => c.dataBase64).join(''), payload);
+  assert.equal(chunks[3].chunkIndex, 3);
+  assert.equal(chunks[3].chunkCount, 4);
+
+  // Bridge validates media + path + presentation messages
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'media.snapshot' }), { type: 'media.snapshot' });
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'media.record', action: 'start', fps: 30 }), {
+    type: 'media.record',
+    action: 'start',
+    fps: 30,
+  });
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'view.presentation', enabled: true }), {
+    type: 'view.presentation',
+    enabled: true,
+  });
+  const pathMsg = bridge.validateInboundMessage({
+    type: 'camera.path',
+    action: 'setKeys',
+    keys: [
+      { position: [1, 2, 3], target: [0, 1, 0], durationSec: 2.5 },
+      { position: [-1, 2, 3], target: [0, 1, 0], durationSec: 2.5 },
+    ],
+    loop: true,
+  });
+  assert.ok(pathMsg && pathMsg.type === 'camera.path' && pathMsg.keys.length === 2);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

@@ -162,8 +162,14 @@ export class StageLightSystem {
       const collimationGain = computeBeamCollimationGain(outerHalf);
 
       const intensity = effDim * fx.spec.maxFlux;
+      // Physical lux concentration: narrow beams concentrate lamp flux into a much brighter surface spot
       const surfaceIntensity =
-        intensity * THREE.MathUtils.clamp(Math.pow(0.15707963 / Math.max(outerHalf, 0.018), 0.45), 0.65, 2.2);
+        intensity *
+        THREE.MathUtils.clamp(
+          Math.pow(0.15707963 / Math.max(outerHalf, 0.016), 0.72),
+          0.65,
+          3.8
+        );
       let shadowTile = -1;
       if (fx.spec.castsShadow && nextShadowTile < MAX_SHADOW_TILES) {
         shadowTile = nextShadowTile++;

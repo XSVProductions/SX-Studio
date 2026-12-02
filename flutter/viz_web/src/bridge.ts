@@ -1,17 +1,19 @@
-import type {
-  CameraPresetName,
-  FixtureKey,
-  FixturePosePatch,
-  InboundMessage,
-  LabelMode,
-  MountKind,
-  OutboundMessage,
-  PreviewGhostItem,
-  RequestedTier,
-  SceneEnvelope,
-  SetupToolKind,
-  VenueSceneSpec,
-  VizMode,
+import {
+  HAZE_PRESET_VALUES,
+  type CameraPresetName,
+  type FixtureKey,
+  type FixturePosePatch,
+  type HazePreset,
+  type InboundMessage,
+  type LabelMode,
+  type MountKind,
+  type OutboundMessage,
+  type PreviewGhostItem,
+  type RequestedTier,
+  type SceneEnvelope,
+  type SetupToolKind,
+  type VenueSceneSpec,
+  type VizMode,
 } from './protocol';
 
 declare global {
@@ -61,6 +63,13 @@ const VALID_TIERS = new Set<RequestedTier>([
   'lite',
   'balanced',
   'ultra',
+]);
+
+const VALID_HAZE_PRESETS = new Set<HazePreset>([
+  'off',
+  'light',
+  'medium',
+  'heavy',
 ]);
 
 const VALID_LABEL_MODES = new Set<LabelMode>([
@@ -273,6 +282,21 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
         out.haze = Math.max(0, Math.min(1, obj.haze));
+      } else if (
+        typeof obj.haze === 'string' &&
+        VALID_HAZE_PRESETS.has(obj.haze as HazePreset)
+      ) {
+        const preset = obj.haze as HazePreset;
+        out.hazePreset = preset;
+        out.haze = HAZE_PRESET_VALUES[preset];
+      }
+      if (
+        typeof obj.hazePreset === 'string' &&
+        VALID_HAZE_PRESETS.has(obj.hazePreset as HazePreset)
+      ) {
+        const preset = obj.hazePreset as HazePreset;
+        out.hazePreset = preset;
+        out.haze = HAZE_PRESET_VALUES[preset];
       }
       if (typeof obj.ambient === 'number' && Number.isFinite(obj.ambient)) {
         out.ambient = Math.max(0, Math.min(1, obj.ambient));

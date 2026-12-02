@@ -95,36 +95,44 @@ export class VenueScene {
   private trusses: TrussSpec[] = [];
   private setupMode = false;
   private readonly contentGroup = new THREE.Group();
+  private readonly ceilingRiggingGroup = new THREE.Group();
   private readonly setupGuidesGroup = new THREE.Group();
   private readonly ambientLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.AmbientLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
+  private readonly ceilingBounceLight: THREE.DirectionalLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
   constructor(spec: VenueSceneSpec) {
     this.room = { ...spec.room };
     this.group.name = 'VenueScene';
     this.contentGroup.name = 'VenueContent';
+    this.ceilingRiggingGroup.name = 'VenueCeilingRigging';
     this.setupGuidesGroup.name = 'VenueSetupGuides';
     this.setupGuidesGroup.visible = false;
 
-    // Three-point architectural work-light rig: rich moody contrast so stage
-    // beams pop dramatically while the room, truss, and dark fixture bodies stay
-    // crisp and readable even when every fixture is at 0% dimmer.
-    this.ambientLight = new THREE.HemisphereLight(0x98b6e4, 0x221e1b, 0.48);
-    this.fillLight = new THREE.AmbientLight(0x283244, 0.14);
-    this.keyLight = new THREE.DirectionalLight(0xfff0dc, 0.62);
+    // Three-point architectural work-light rig + upward ceiling bounce so the
+    // dark ceiling decking, rigging grid, trusses, and fixture bodies are always
+    // readable without washing out floor contrast.
+    this.ambientLight = new THREE.HemisphereLight(0x98b6e4, 0x343b4a, 0.56);
+    this.fillLight = new THREE.AmbientLight(0x283244, 0.16);
+    this.keyLight = new THREE.DirectionalLight(0xfff0dc, 0.68);
     this.keyLight.position.set(-10, 14, -8);
-    this.rimLight = new THREE.DirectionalLight(0x7caae6, 0.36);
+    this.rimLight = new THREE.DirectionalLight(0x7caae6, 0.42);
     this.rimLight.position.set(11, 10, 11);
+    // Upward soft floor-bounce light illuminates ceiling steelwork & fixture undersides only
+    this.ceilingBounceLight = new THREE.DirectionalLight(0x6e84ab, 0.34);
+    this.ceilingBounceLight.position.set(2, -10, -2);
 
     this.group.add(
       this.ambientLight,
       this.fillLight,
       this.keyLight,
       this.rimLight,
+      this.ceilingBounceLight,
       this.contentGroup,
+      this.ceilingRiggingGroup,
       this.setupGuidesGroup
     );
 
@@ -164,6 +172,14 @@ export class VenueScene {
     this.setupGuidesGroup.visible = enabled;
   }
 
+  /**
+   * Hides the 3D ceiling rigging grid automatically when the camera rises above
+   * the room ceiling (e.g. Top plan view) while keeping it visible inside the hall.
+   */
+  public setCeilingRiggingVisible(visible: boolean): void {
+    this.ceilingRiggingGroup.visible = visible;
+  }
+
   public getRoom(): RoomSpec {
     return this.room;
   }
@@ -190,11 +206,12 @@ export class VenueScene {
   public setAmbient(level: number): void {
     const c = Math.max(0, Math.min(1, level));
     // Calibrated for true single-gamma AgX across Lite, Balanced, and Ultra:
-    // readable room, floor, walls, ceiling, truss, and dark fixture housings even at 0% DMX
-    this.ambientLight.intensity = 0.32 + c * 0.96;
-    this.fillLight.intensity = 0.16 + c * 0.44;
-    this.keyLight.intensity = 0.36 + c * 0.96;
+    // readable room, floor, walls, ceiling grid, truss, and dark fixture housings even at 0% DMX
+    this.ambientLight.intensity = 0.34 + c * 0.94;
+    this.fillLight.intensity = 0.16 + c * 0.42;
+    this.keyLight.intensity = 0.38 + c * 0.94;
     this.rimLight.intensity = 0.24 + c * 0.56;
+    this.ceilingBounceLight.intensity = 0.22 + c * 0.42;
   }
 
   public dispose(): void {
@@ -203,10 +220,12 @@ export class VenueScene {
     this.fillLight.dispose();
     this.keyLight.dispose();
     this.rimLight.dispose();
+    this.ceilingBounceLight.dispose();
   }
 
   private clearContent(): void {
     this.contentGroup.clear();
+    this.ceilingRiggingGroup.clear();
     this.setupGuidesGroup.clear();
     for (const item of this.disposables) {
       item.dispose();
@@ -402,15 +421,24 @@ export class VenueScene {
     canvas.height = size;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = '#2d3444';
+    // Dark architectural corrugated acoustic decking that catches beam & bounce spill
+    ctx.fillStyle = '#2d3546';
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle recessed structural bay framing
-    ctx.strokeStyle = 'rgba(15, 19, 27, 0.62)';
+    // Subtle acoustic decking ribs
+    const ribs = 8;
+    const ribW = size / ribs;
+    for (let i = 0; i < ribs; i++) {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.03)' : 'rgba(0, 0, 0, 0.06)';
+      ctx.fillRect(i * ribW, 0, ribW, size);
+    }
+
+    // Recessed structural bay framing
+    ctx.strokeStyle = 'rgba(14, 18, 26, 0.68)';
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, size - 8, size - 8);
 
-    ctx.strokeStyle = 'rgba(152, 178, 214, 0.12)';
+    ctx.strokeStyle = 'rgba(168, 194, 232, 0.16)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(10, 10, size - 20, size - 20);
 
@@ -729,8 +757,8 @@ export class VenueScene {
     const ceilMat = this.createStageMaterial({
       color: 0xffffff,
       map: ceilTex,
-      roughness: 0.84,
-      metalness: 0.05,
+      roughness: 0.72,
+      metalness: 0.14,
     });
     const ceilGeo = this.track(new THREE.PlaneGeometry(width, length));
     const ceilMesh = new THREE.Mesh(ceilGeo, ceilMat);
@@ -738,6 +766,69 @@ export class VenueScene {
     ceilMesh.rotation.x = Math.PI * 0.5;
     ceilMesh.name = 'Ceiling';
     this.contentGroup.add(ceilMesh);
+
+    // 3D dark steel ceiling joists + rigging mother-grid pipes (2 instanced draw calls)
+    this.buildCeilingRigging(room);
+  }
+
+  private buildCeilingRigging(room: RoomSpec): void {
+    const { width, length, height } = room;
+    if (height < 2.2) return;
+
+    const beamMat = this.createStageMaterial({
+      color: 0x343d4f,
+      roughness: 0.44,
+      metalness: 0.58,
+    });
+    const gridPipeMat = this.createStageMaterial({
+      color: 0x4c586d,
+      roughness: 0.34,
+      metalness: 0.74,
+    });
+
+    const dummy = new THREE.Object3D();
+
+    // Primary steel roof girders spanning room width (along X)
+    const girderCount = Math.max(3, Math.min(10, Math.round(length / 4.2)));
+    const girderH = 0.16;
+    const girderW = 0.11;
+    const girderGeo = this.track(
+      new THREE.BoxGeometry(width - 0.12, girderH, girderW)
+    );
+    const girderInst = new THREE.InstancedMesh(girderGeo, beamMat, girderCount);
+    for (let i = 0; i < girderCount; i++) {
+      const t = (i + 0.5) / girderCount;
+      const z = -length * 0.5 + t * length;
+      dummy.position.set(0, height - girderH * 0.5 - 0.01, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      girderInst.setMatrixAt(i, dummy.matrix);
+    }
+    girderInst.instanceMatrix.needsUpdate = true;
+    girderInst.name = 'CeilingGirders';
+    this.ceilingRiggingGroup.add(girderInst);
+
+    // Secondary rigging mother-grid steel pipes running along Z underneath girders
+    const pipeCount = Math.max(4, Math.min(12, Math.round(width / 3.0)));
+    const pipeR = 0.026;
+    const pipeGeo = this.track(
+      new THREE.CylinderGeometry(pipeR, pipeR, length - 0.16, 8, 1)
+    );
+    pipeGeo.rotateX(Math.PI * 0.5);
+    const pipeInst = new THREE.InstancedMesh(pipeGeo, gridPipeMat, pipeCount);
+    for (let i = 0; i < pipeCount; i++) {
+      const t = (i + 0.5) / pipeCount;
+      const x = -width * 0.5 + t * width;
+      dummy.position.set(x, height - girderH - pipeR - 0.01, 0);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      pipeInst.setMatrixAt(i, dummy.matrix);
+    }
+    pipeInst.instanceMatrix.needsUpdate = true;
+    pipeInst.name = 'CeilingRiggingGrid';
+    this.ceilingRiggingGroup.add(pipeInst);
   }
 
   private buildTrusses(trusses: TrussSpec[], roomHeight: number): void {

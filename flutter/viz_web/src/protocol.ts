@@ -9,6 +9,21 @@
 
 export type QualityTier = 'lite' | 'balanced' | 'ultra';
 export type RequestedTier = QualityTier | 'auto';
+export type HazePreset = 'off' | 'light' | 'medium' | 'heavy';
+
+export const HAZE_PRESET_VALUES: Record<HazePreset, number> = {
+  off: 0.0,
+  light: 0.22,
+  medium: 0.56,
+  heavy: 0.96,
+};
+
+export function hazeValueToPreset(value: number): HazePreset {
+  if (value <= 0.02) return 'off';
+  if (value <= 0.38) return 'light';
+  if (value <= 0.76) return 'medium';
+  return 'heavy';
+}
 export type HostMode = 'webview' | 'iframe' | 'window' | 'standalone';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
@@ -144,6 +159,7 @@ export interface ViewOptionsPayload {
   tier?: RequestedTier;
   fpsCap?: number;
   haze?: number;
+  hazePreset?: HazePreset;
   ambient?: number;
   exposure?: number;
   labels?: boolean;
@@ -308,6 +324,12 @@ export interface StreamStatusMessage {
   lastFrameAgeMs?: number;
 }
 
+export interface ViewHazeMessage {
+  type: 'view.haze';
+  preset: HazePreset;
+  haze: number;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -317,7 +339,8 @@ export type OutboundMessage =
   | GizmoDragMessage
   | GizmoCommitMessage
   | StreamTicketNeededMessage
-  | StreamStatusMessage;
+  | StreamStatusMessage
+  | ViewHazeMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

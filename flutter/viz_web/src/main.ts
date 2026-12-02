@@ -13,10 +13,13 @@ import {
   adaptSceneEnvelope,
   createDefaultFixtureState,
   fixtureKeyString,
+  HAZE_PRESET_VALUES,
+  hazeValueToPreset,
   resolveFixtureRecordToState,
   type CameraPresetName,
   type FixtureDynamicState,
   type FixtureKey,
+  type HazePreset,
   type HostMode,
   type InboundMessage,
   type LabelMode,
@@ -53,6 +56,7 @@ function parseQueryParams(): {
   requestedTier: RequestedTier;
   host: HostMode;
   standaloneHud: boolean;
+  showHazeBar: boolean;
   initialFpsCap: number | null;
 } {
   const params = new URLSearchParams(window.location.search);
@@ -79,13 +83,14 @@ function parseQueryParams(): {
   const standaloneHud =
     params.get('standalone') === '1' ||
     (host === 'standalone' && params.get('standalone') !== '0');
+  const showHazeBar = params.get('hazeBar') !== '0';
 
   const fpsCapStr = params.get('fpsCap');
   const parsedFps = fpsCapStr !== null ? Number(fpsCapStr) : NaN;
   const initialFpsCap =
     Number.isFinite(parsedFps) && parsedFps >= 0 ? parsedFps : null;
 
-  return { mock, requestedTier, host, standaloneHud, initialFpsCap };
+  return { mock, requestedTier, host, standaloneHud, showHazeBar, initialFpsCap };
 }
 
 function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
@@ -150,6 +155,7 @@ class VizApp {
   private readonly canvas2d: HTMLCanvasElement;
   private readonly labelsEl: HTMLElement | null;
   private readonly fallback2d: Fallback2D;
+  private readonly hazeBarEl: HTMLElement | null;
   private readonly hudEl: HTMLElement | null;
   private readonly stream: VizStreamClient;
 
@@ -182,7 +188,8 @@ class VizApp {
 
   private tier: QualityTier = 'balanced';
   private fpsCapOverride: number | null = null;
-  private haze = 0.55;
+  private haze = HAZE_PRESET_VALUES.medium;
+  private hazePreset: HazePreset = 'medium';
   private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
@@ -208,18 +215,23 @@ class VizApp {
 
   private readonly hostMode: HostMode;
   private readonly showStandaloneHud: boolean;
+  private readonly showHazeBar: boolean;
   private hudMetaEl: HTMLElement | null = null;
+  private hudHazeInput: HTMLInputElement | null = null;
+  private sceneFog: THREE.FogExp2 | null = null;
 
   constructor() {
     const config = parseQueryParams();
     this.hostMode = config.host;
     this.showStandaloneHud = config.standaloneHud;
+    this.showHazeBar = config.showHazeBar;
     this.fpsCapOverride = config.initialFpsCap;
     this.useMockAnimation = config.mock;
 
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
+    this.hazeBarEl = document.getElementById('viz-haze-bar');
     this.hudEl = document.getElementById('viz-standalone-hud');
 
     this.fallback2d = new Fallback2D(
@@ -280,6 +292,8 @@ class VizApp {
         active: this.active,
         mode: this.mode,
         tool: this.tool,
+        haze: this.haze,
+        hazePreset: this.hazePreset,
         contextLost: this.contextLost,
         rafRunning: this.rafId !== null,
         fpsCap: this.getEffectiveFpsCap(),
@@ -322,6 +336,7 @@ class VizApp {
       },
     };
 
+    this.buildHazeBar();
     if (this.showStandaloneHud) {
       this.buildStandaloneHud();
     }
@@ -391,6 +406,9 @@ class VizApp {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d111a);
+    this.sceneFog = new THREE.FogExp2(0x101624, 0.0055);
+    this.scene.fog = this.sceneFog;
+    this.updateAtmosphericFog();
     this.envMap = createVenueEnvironmentMap(this.renderer);
     this.scene.environment = this.envMap;
     this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
@@ -513,6 +531,9 @@ class VizApp {
     if (this.labelsEl) {
       this.labelsEl.style.display = 'none';
     }
+    if (this.hazeBarEl) {
+      this.hazeBarEl.style.display = 'none';
+    }
     this.fallback2d.show(reason);
     this.bridge.sendError(reason);
   }
@@ -606,9 +627,14 @@ class VizApp {
         if (msg.fpsCap !== undefined) {
           this.fpsCapOverride = msg.fpsCap;
         }
-        if (msg.haze !== undefined) {
-          this.haze = msg.haze;
-          this.beams?.setHaze(this.haze);
+        if (msg.hazePreset !== undefined) {
+          this.setHazeDensity(
+            HAZE_PRESET_VALUES[msg.hazePreset],
+            msg.hazePreset,
+            false
+          );
+        } else if (msg.haze !== undefined) {
+          this.setHazeDensity(msg.haze, undefined, false);
         }
         if (msg.ambient !== undefined) {
           this.ambient = msg.ambient;
@@ -781,6 +807,9 @@ class VizApp {
     if (this.labelsEl) {
       this.labelsEl.style.display = 'none';
     }
+    if (this.hazeBarEl) {
+      this.hazeBarEl.style.display = 'none';
+    }
     this.fallback2d.show(reason);
     this.bridge.send({ type: 'contextLost' });
   }
@@ -793,6 +822,9 @@ class VizApp {
     this.canvas3d.style.display = 'block';
     if (this.labelsEl) {
       this.labelsEl.style.display = 'block';
+    }
+    if (this.hazeBarEl && this.showHazeBar) {
+      this.hazeBarEl.style.display = 'flex';
     }
     this.lightSystem?.shadowAtlas.invalidateAll();
     if (this.renderer && this.scene) {
@@ -924,6 +956,12 @@ class VizApp {
 
     if (this.cameraRig) {
       this.cameraRig.update(dt);
+      if (this.venue) {
+        const bounds = this.venue.getRoomBounds();
+        this.venue.setCeilingRiggingVisible(
+          this.cameraRig.camera.position.y < bounds.maxY - 0.05
+        );
+      }
     }
 
     this.renderer.info.reset();
@@ -1167,9 +1205,9 @@ class VizApp {
     hazeInput.max = '1';
     hazeInput.step = '0.02';
     hazeInput.value = String(this.haze);
+    this.hudHazeInput = hazeInput;
     hazeInput.oninput = () => {
-      this.haze = Number(hazeInput.value);
-      this.beams?.setHaze(this.haze);
+      this.setHazeDensity(Number(hazeInput.value), undefined, true);
     };
     hazeWrap.appendChild(hazeInput);
     hud.appendChild(hazeWrap);
@@ -1194,6 +1232,84 @@ class VizApp {
     hud.appendChild(ambWrap);
 
     this.updateHudActiveButtons();
+  }
+
+  private setHazeDensity(
+    value: number,
+    presetOverride?: HazePreset,
+    notifyBridge = false
+  ): void {
+    this.haze = Math.max(0, Math.min(1, value));
+    this.hazePreset = presetOverride ?? hazeValueToPreset(this.haze);
+    this.beams?.setHaze(this.haze);
+    this.updateAtmosphericFog();
+    if (this.hudHazeInput) {
+      this.hudHazeInput.value = String(this.haze);
+    }
+    this.updateHazeBarButtons();
+    if (notifyBridge) {
+      this.bridge.send({
+        type: 'view.haze',
+        preset: this.hazePreset,
+        haze: this.haze,
+      });
+    }
+  }
+
+  private updateAtmosphericFog(): void {
+    if (!this.sceneFog) return;
+    // Gentle atmospheric room depth veil scaled by haze density (0 when Off)
+    this.sceneFog.density =
+      this.haze <= 0.01 ? 0 : 0.0012 + Math.pow(this.haze, 1.35) * 0.0115;
+  }
+
+  private buildHazeBar(): void {
+    const bar = this.hazeBarEl;
+    if (!bar) return;
+    if (!this.showHazeBar || this.contextLost) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+
+    // Prevent clicks on the haze bar from triggering 3D picking or OrbitControls
+    bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    bar.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    bar.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const label = document.createElement('span');
+    label.className = 'haze-bar-label';
+    label.textContent = 'Haze';
+    bar.appendChild(label);
+
+    const presets: Array<{ id: HazePreset; label: string }> = [
+      { id: 'off', label: 'Off' },
+      { id: 'light', label: 'Light' },
+      { id: 'medium', label: 'Medium' },
+      { id: 'heavy', label: 'Heavy' },
+    ];
+    for (const p of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.hazePreset = p.id;
+      btn.textContent = p.label;
+      btn.onclick = () => {
+        this.setHazeDensity(HAZE_PRESET_VALUES[p.id], p.id, true);
+      };
+      bar.appendChild(btn);
+    }
+    this.updateHazeBarButtons();
+  }
+
+  private updateHazeBarButtons(): void {
+    if (!this.hazeBarEl) return;
+    const buttons =
+      this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
+    for (const btn of buttons) {
+      btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+    }
   }
 
   private updateHudActiveButtons(): void {

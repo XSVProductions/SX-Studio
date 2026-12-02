@@ -10,15 +10,20 @@ void main() {
 }
 `;
 
-// Soft-threshold bright pass for bloom
+// Soft-threshold bright pass for bloom (includes brightest Ultra beam cores + camera-facing flares)
 const BRIGHT_FRAG = /* glsl */ `
 uniform sampler2D uInput;
+uniform sampler2D uVolumetric;
+uniform float uUseVolumetric;
 uniform float uThreshold;
 uniform float uKnee;
 varying vec2 vUv;
 
 void main() {
   vec3 c = texture2D( uInput, vUv ).rgb;
+  if ( uUseVolumetric > 0.5 ) {
+    c += texture2D( uVolumetric, vUv ).rgb * 0.55;
+  }
   float br = max( c.r, max( c.g, c.b ) );
   float soft = br - uThreshold + uKnee;
   soft = clamp( soft, 0.0, 2.0 * uKnee );
@@ -198,7 +203,9 @@ export class PostPipeline {
       fragmentShader: BRIGHT_FRAG,
       uniforms: {
         uInput: { value: this.dummyTex },
-        uThreshold: { value: 0.92 },
+        uVolumetric: { value: this.dummyTex },
+        uUseVolumetric: { value: 0 },
+        uThreshold: { value: 0.82 },
         uKnee: { value: 0.45 },
       },
       depthTest: false,
@@ -318,8 +325,12 @@ export class PostPipeline {
       useVol = true;
     }
 
-    // Bloom bright pass -> mip 0
+    // Bloom bright pass -> mip 0 (includes Ultra volumetric beam cores + camera-facing flares)
     this.brightMat.uniforms.uInput.value = this.hdrTarget.texture;
+    this.brightMat.uniforms.uVolumetric.value = useVol
+      ? this.volTarget!.texture
+      : this.dummyTex;
+    this.brightMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
     this.renderPass(renderer, this.brightMat, this.bloomDownTargets[0]);
 
     // Progressive downsample chain
@@ -366,7 +377,7 @@ export class PostPipeline {
     }
     this.compositeMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
     this.compositeMat.uniforms.uBloomStrength.value =
-      this.tier === 'ultra' ? 0.36 : 0.3;
+      this.tier === 'ultra' ? 0.42 : 0.32;
     this.compositeMat.uniforms.uExposure.value = this.exposure * 1.45;
 
     this.renderPass(renderer, this.compositeMat, null);

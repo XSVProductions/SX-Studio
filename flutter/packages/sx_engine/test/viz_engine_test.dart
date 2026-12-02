@@ -181,15 +181,35 @@ Channel = prism_rotate
     expect(profile.channels[1].name, 'upan');
   });
 
+  test('models distinguish hybrid, moving wash, profile spot and multi-cell strobe housings', () {
+    Json model(String name, String profile) => VizProfile.parse(name, const LineSplitter().convert(profile)).modelJson('test');
+    final hybrid = model('Intimidator Hybrid 140SR', 'Channel = pan\nChannel = tilt');
+    expect(hybrid['category'], 'moving_head');
+    expect(hybrid['fixtureType'], 'hybrid');
+    expect(model('Head', 'ViewType = VIEW_TYPE_HEAD_WASH\nChannel = pan')['fixtureType'], 'moving_wash');
+    expect(model('Ovation E-910FC (12CH)', 'Channel = dimmer')['fixtureType'], 'ellipsoidal');
+    expect(model('RGBW Strobe', 'Channel = red\nChannel = red')['category'], 'strobe');
+    expect(model('RGB Bar', 'Channel = red\nChannel = red')['category'], 'pixel_bar');
+  });
+
   test('the SX patch supplies shared addresses and no ShowXpress position data', () {
     _write(show, 'flip_state.json', '{"heads":{"100":{"pan":true}}}');
     final patch = VizPatch.read(ShowEnv(show));
     final scene = VizScene(patch, null, null, 4);
-    final slots = scene.toJson().obj('scene').list('fixtures', (j) => j);
+    final metadata = scene.toJson().obj('scene');
+    final slots = metadata.list('fixtures', (j) => j);
     expect(slots.map((j) => (j.str('fixtureId'), j.integer('member'), j.integer('address'))), [('100', 0, 8), ('100', 1, 8), ('200', 0, 120)]);
     expect(slots[0]['groups'], ['a', 'd']);
     expect(slots[2]['groups'], ['Front', 'Dance floor']);
     expect(slots[2]['rotation'], [1, 0, 0, 0]);
+    expect(slots[2]['position'], [-18.288 * .46, 0, 0]);
+    final structures = metadata.list('structures', (j) => j);
+    expect(structures.map((structure) => structure.str('kind')), ['truss', 'truss', 'stage', 'booth']);
+    for (var i = 0; i < 2; i++) {
+      final truss = vizVector(structures[i], 'position'), size = vizVector(structures[i], 'size');
+      expect(slots[i]['position'], [truss.x, truss.y - size.y / 2, truss.z]);
+      expect(slots[i].str('placement'), 'approximate');
+    }
     final bytes = Uint8List(dmxFrameSize)..[7] = 200;
     final states = scene.decode(bytes, 100);
     expect(states[0], same(states[1]));
@@ -211,6 +231,10 @@ Channel = prism_rotate
     expect(world.position.x, closeTo(2, 1e-9));
     expect(world.position.y, closeTo(2.8, 1e-9));
     expect(world.position.z, closeTo(-4, 1e-9));
+    final patch = VizPatch.read(ShowEnv(show));
+    final scene = VizScene(patch, reopened, reopened.rigs.single, 1).toJson().obj('scene');
+    expect(scene.list('structures', (j) => j.str('id')), ['bar']);
+    expect(scene.list('fixtures', (j) => j)[1]['position'], world.toJson()['position']);
     expect(() => store.save(venue, 0), throwsA(isA<VizRevisionConflict>()));
     expect(() => store.delete(_venueId, 0), throwsA(isA<VizRevisionConflict>()));
     expect(() => store.read('../other'), throwsFormatException);

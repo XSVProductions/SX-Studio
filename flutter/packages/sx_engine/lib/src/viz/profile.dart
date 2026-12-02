@@ -15,7 +15,7 @@ typedef VizChannel = ({String name, List<VizFunction> ranges});
 /// The fixture's supported continuous attributes, shutters and wheel slots.
 /// Physical dimensions and unnamed colour values are display estimates.
 class VizProfile {
-  VizProfile._(this.name, this.channels, this.category, this.panRange, this.tiltRange, this.minBeam, this.maxBeam, this._physical)
+  VizProfile._(this.name, this.channels, this.category, this.fixtureType, this.panRange, this.tiltRange, this.minBeam, this.maxBeam, this._physical)
     : _wheels = [
         for (final (ix, channel) in channels.indexed)
           if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges),
@@ -66,15 +66,24 @@ class VizProfile {
     final lower = name.toLowerCase();
     final moving = channels.any((c) => c.name == 'pan' || c.name == 'tilt');
     final segmented = channels.where((c) => c.name == 'red').length > 1;
+    final viewType = attributes['viewtype']?.toLowerCase();
+    final types = physical?.categories ?? const <String>[];
     final category = moving
         ? 'moving_head'
-        : segmented
-        ? 'pixel_bar'
-        : lower.contains('strobe')
+        : lower.contains('strobe') || viewType == 'view_type_strobe' || types.contains('Strobe')
         ? 'strobe'
         : lower.contains('uplight')
         ? 'uplight'
+        : segmented || viewType == 'view_type_color_tube' || types.contains('Pixel Bar')
+        ? 'pixel_bar'
         : 'wash';
+    final fixtureType = switch (category) {
+      'moving_head' when lower.contains('hybrid') => 'hybrid',
+      'moving_head' when lower.contains('wash') || viewType == 'view_type_head_wash' => 'moving_wash',
+      'wash' when RegExp(r'ovation e[- ]?\d|ellipsoidal|leko|source four').hasMatch(lower) => 'ellipsoidal',
+      'wash' when viewType == 'view_type_par_can' || types.contains('PAR') => 'par',
+      _ => null,
+    };
     double angle(String key, double fallback, double max) {
       final value = double.tryParse(attributes[key] ?? '');
       return value != null && value.isFinite && value > 0 && value <= max ? value : fallback;
@@ -88,6 +97,7 @@ class VizProfile {
       name,
       channels,
       category,
+      fixtureType,
       physical?.panAngle ?? angle('viewanglepan', 540, 1440),
       physical?.tiltAngle ?? angle('viewangletilt', 270, 720),
       minBeam,
@@ -100,6 +110,7 @@ class VizProfile {
   static final _range = RegExp(r'([^,]+?),\s*(\d{1,3}),\s*(\d{1,3})(?=\s|$)');
 
   final String name, category;
+  final String? fixtureType;
   final List<VizChannel> channels;
   final double panRange, tiltRange, minBeam, maxBeam;
   final List<_Wheel> _wheels;
@@ -134,6 +145,7 @@ class VizProfile {
     'id': id,
     'name': name,
     'category': category,
+    if (fixtureType != null) 'fixtureType': fixtureType,
     'size': _size,
     'panRangeDeg': _pan == null ? 0 : panRange,
     'tiltRangeDeg': _tilt == null ? 0 : tiltRange,
@@ -145,7 +157,9 @@ class VizProfile {
     'throwsLight': channels.isNotEmpty,
     'pixelCount': pixelCount,
     'mixer': mixer,
-    'source': _physical == null ? 'fallback' : 'ofl',
+    'source': _physical == null || [_physical.sizeMm, _physical.lumens, _physical.beamAngle, _physical.panAngle, _physical.tiltAngle].every((v) => v == null)
+        ? 'fallback'
+        : 'ofl',
     'wheel1': _wheels.isEmpty ? [] : _wheels[0].appearance,
     'wheel2': _wheels.length < 2 ? [] : _wheels[1].appearance,
   };

@@ -1,0 +1,50 @@
+{
+  "sequence": 17,
+  "clockMs": 1250.125,
+  "generation": 4,
+  "patchRevision": 9,
+  "records": [
+    {
+      "flags": 27,
+      "panDeg": -135.5,
+      "tiltDeg": 20.25,
+      "dimmer": 0.5,
+      "mix": [
+        0.25,
+        0.5,
+        1,
+        0.125,
+        0,
+        0
+      ],
+      "beamDeg": 9.5,
+      "wheel1": 2,
+      "wheel2": 65535,
+      "shutter": 2,
+      "rateHz": 7.25,
+      "duty": 0.375,
+      "anchorMs": 1200
+    },
+    {
+      "flags": 31,
+      "panDeg": -135.5,
+      "tiltDeg": 20.25,
+      "dimmer": 0.5,
+      "mix": [
+        0.25,
+        0.5,
+        1,
+        0.125,
+        0,
+        0
+      ],
+      "beamDeg": 9.5,
+      "wheel1": 2,
+      "wheel2": 65535,
+      "shutter": 2,
+      "rateHz": 7.25,
+      "duty": 0.375,
+      "anchorMs": 1200
+    }
+  ]
+}

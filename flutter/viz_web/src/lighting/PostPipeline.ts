@@ -89,23 +89,39 @@ vec3 agxDefaultContrastApprox( vec3 x ) {
 }
 
 vec3 agxToneMap( vec3 val ) {
-  const mat3 agxMat = mat3(
-    0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-    0.0784335999999992, 0.878468636469772, 0.0784336,
-    0.0792237451477643, 0.0791661274605434, 0.879142973793104
+  const mat3 LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(
+    vec3( 0.6274, 0.0691, 0.0164 ),
+    vec3( 0.3293, 0.9195, 0.0880 ),
+    vec3( 0.0433, 0.0113, 0.8956 )
   );
-  const mat3 agxMatInv = mat3(
-    1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-    -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-    -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+  const mat3 LINEAR_REC2020_TO_LINEAR_SRGB = mat3(
+    vec3( 1.6605, -0.1246, -0.0182 ),
+    vec3( -0.5876, 1.1329, -0.1006 ),
+    vec3( -0.0728, -0.0083, 1.1187 )
+  );
+  const mat3 AgXInsetMatrix = mat3(
+    vec3( 0.856627153315983, 0.137318972929847, 0.11189821299995 ),
+    vec3( 0.0951212405381588, 0.761241990602591, 0.0767994186031903 ),
+    vec3( 0.0482516061458583, 0.101439036467562, 0.811302368396859 )
+  );
+  const mat3 AgXOutsetMatrix = mat3(
+    vec3( 1.1271005818144368, -0.1413297634984383, -0.14132976349843826 ),
+    vec3( -0.11060664309660323, 1.157823702216272, -0.11060664309660294 ),
+    vec3( -0.016493938717834573, -0.016493938717834257, 1.2519364065950405 )
   );
 
   val = max( val, vec3( 0.0 ) );
-  val = agxMat * val;
-  val = clamp( log2( max( val, vec3( 1e-6 ) ) ), -12.47393, 4.026069 );
+  val = LINEAR_SRGB_TO_LINEAR_REC2020 * val;
+  val = AgXInsetMatrix * val;
+  val = max( val, vec3( 1e-10 ) );
+  val = log2( val );
   val = ( val - ( -12.47393 ) ) / ( 4.026069 - ( -12.47393 ) );
+  val = clamp( val, 0.0, 1.0 );
   val = agxDefaultContrastApprox( val );
-  val = agxMatInv * val;
+  val = AgXOutsetMatrix * val;
+  // Convert AgX display-encoded curve back to linear before sRGB encode (matches THREE.AgXToneMapping)
+  val = pow( max( vec3( 0.0 ), val ), vec3( 2.2 ) );
+  val = LINEAR_REC2020_TO_LINEAR_SRGB * val;
   return clamp( val, 0.0, 1.0 );
 }
 
@@ -275,7 +291,7 @@ export class PostPipeline {
     // Lite tier or devices without half-float FBO support: direct LDR backbuffer render
     if (this.tier === 'lite' || !this.hdrTarget || this.bloomDownTargets.length === 0) {
       renderer.toneMapping = THREE.AgXToneMapping;
-      renderer.toneMappingExposure = this.exposure * 1.25;
+      renderer.toneMappingExposure = this.exposure * 1.45;
       renderer.setRenderTarget(null);
       renderer.setViewport(
         0,
@@ -351,7 +367,7 @@ export class PostPipeline {
     this.compositeMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
     this.compositeMat.uniforms.uBloomStrength.value =
       this.tier === 'ultra' ? 0.36 : 0.3;
-    this.compositeMat.uniforms.uExposure.value = this.exposure;
+    this.compositeMat.uniforms.uExposure.value = this.exposure * 1.45;
 
     this.renderPass(renderer, this.compositeMat, null);
   }

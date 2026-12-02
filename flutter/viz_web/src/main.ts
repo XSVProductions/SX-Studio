@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
+import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
 import { StageLightSystem } from './lighting/StageLightSystem';
 import { VolumetricBeams } from './lighting/VolumetricBeams';
@@ -10,6 +11,7 @@ import {
 } from './mock';
 import {
   adaptSceneEnvelope,
+  createDefaultFixtureState,
   fixtureKeyString,
   resolveFixtureRecordToState,
   type CameraPresetName,
@@ -25,22 +27,14 @@ import {
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
+import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
-import { VenueScene } from './scene/VenueScene';
+import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import { CameraRig } from './tools/CameraRig';
 import { FixturePicker } from './tools/picking';
 import { SetupTools } from './tools/SetupTools';
-
-interface GpuCapabilities {
-  webgl2: boolean;
-  renderer: string;
-  maxTextureUnits: number;
-  maxTextureSize: number;
-  maxAnisotropy: number;
-  halfFloatRenderTarget: boolean;
-}
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
   lite: 20,
@@ -126,25 +120,19 @@ function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   };
 }
 
-function pickAutoTier(caps: GpuCapabilities): QualityTier {
-  const ua = navigator.userAgent || '';
-  const isMobileUa = /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
-  const isNarrow = Math.min(window.innerWidth, window.innerHeight) < 620;
-  const isSoftwareGpu = /SwiftShader|llvmpipe|Software|Basic Render/i.test(
-    caps.renderer
-  );
-
-  if (
-    !caps.webgl2 ||
-    isMobileUa ||
-    isNarrow ||
-    isSoftwareGpu ||
-    caps.maxTextureUnits < 16 ||
-    !caps.halfFloatRenderTarget
-  ) {
-    return 'lite';
-  }
-  return 'balanced';
+function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
+  const coarsePointer =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false;
+  return pickAutoTier(caps, {
+    userAgent: navigator.userAgent || '',
+    viewportWidth: window.innerWidth || 0,
+    viewportHeight: window.innerHeight || 0,
+    screenWidth: window.screen?.width,
+    screenHeight: window.screen?.height,
+    coarsePointer,
+  });
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -167,10 +155,12 @@ class VizApp {
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
+  private envMap: THREE.Texture | null = null;
   private venue: VenueScene | null = null;
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
+  private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
   private picker: FixturePicker | null = null;
@@ -193,7 +183,7 @@ class VizApp {
   private tier: QualityTier = 'balanced';
   private fpsCapOverride: number | null = null;
   private haze = 0.55;
-  private ambient = 0.25;
+  private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
   private lineMode = false;
@@ -296,6 +286,7 @@ class VizApp {
         capabilities: this.caps,
         lastPerf: this.lastPerf,
         fixtureCount: this.currentSceneSpec.fixtures.length,
+        shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
       }),
@@ -303,6 +294,31 @@ class VizApp {
       setMockPhase: (phase: number | null) => {
         this.mockAnimator?.setPinnedPhase(phase);
         this.updateHudActiveButtons();
+      },
+      setPreviewStates: (
+        statesByKey: Record<string, Partial<FixtureDynamicState>>,
+        snap = true
+      ) => {
+        this.useMockAnimation = false;
+        this.liveStates.clear();
+        for (const [k, partial] of Object.entries(statesByKey)) {
+          this.liveStates.set(k, {
+            ...createDefaultFixtureState(),
+            ...partial,
+          });
+        }
+        if (snap && this.rig) {
+          this.rig.update(0, this.liveStates, true);
+        }
+      },
+      setCameraPose: (
+        position: [number, number, number],
+        target: [number, number, number]
+      ) => {
+        if (!this.cameraRig) return;
+        this.cameraRig.camera.position.set(position[0], position[1], position[2]);
+        this.cameraRig.controls.target.set(target[0], target[1], target[2]);
+        this.cameraRig.controls.update();
       },
     };
 
@@ -341,7 +357,9 @@ class VizApp {
 
     this.caps = probeCapabilities(gl);
     this.tier =
-      requestedTier === 'auto' ? pickAutoTier(this.caps) : requestedTier;
+      requestedTier === 'auto'
+        ? resolveAutoTierForBrowser(this.caps)
+        : requestedTier;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas3d,
@@ -352,7 +370,7 @@ class VizApp {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
     this.renderer.info.autoReset = false;
-    this.renderer.setClearColor(0x090b10, 1);
+    this.renderer.setClearColor(0x101520, 1);
 
     this.canvas3d.addEventListener(
       'webglcontextlost',
@@ -372,7 +390,10 @@ class VizApp {
     );
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090b10);
+    this.scene.background = new THREE.Color(0x0d111a);
+    this.envMap = createVenueEnvironmentMap(this.renderer);
+    this.scene.environment = this.envMap;
+    this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
 
     this.venue = new VenueScene(venueSpec);
     this.venue.setAmbient(this.ambient);
@@ -391,6 +412,10 @@ class VizApp {
     this.beams.setHaze(this.haze);
     this.beams.setLineMode(this.lineMode);
     this.scene.add(this.beams.group);
+
+    this.floorReflector = new FloorReflector(this.caps.halfFloatRenderTarget);
+    this.floorReflector.setRoom(venueSpec.room);
+    this.scene.add(this.floorReflector.mesh);
 
     this.post = new PostPipeline(this.caps.halfFloatRenderTarget);
 
@@ -465,6 +490,10 @@ class VizApp {
       this.beams.setRoomBounds(this.venue.getRoomBounds());
     }
 
+    if (this.floorReflector) {
+      this.floorReflector.setRoom(spec.room);
+    }
+
     if (this.cameraRig && this.venue) {
       this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
       this.cameraRig.setNamedCameras(spec.cameras ?? []);
@@ -507,6 +536,7 @@ class VizApp {
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
+    this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
 
@@ -568,7 +598,9 @@ class VizApp {
       case 'view.options': {
         if (msg.tier !== undefined) {
           const resolved =
-            msg.tier === 'auto' ? pickAutoTier(this.caps) : msg.tier;
+            msg.tier === 'auto'
+              ? resolveAutoTierForBrowser(this.caps)
+              : msg.tier;
           this.applyTier(resolved);
         }
         if (msg.fpsCap !== undefined) {
@@ -581,6 +613,9 @@ class VizApp {
         if (msg.ambient !== undefined) {
           this.ambient = msg.ambient;
           this.venue?.setAmbient(this.ambient);
+          if (this.scene) {
+            this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+          }
         }
         if (msg.exposure !== undefined) {
           this.exposure = msg.exposure;
@@ -760,6 +795,13 @@ class VizApp {
       this.labelsEl.style.display = 'block';
     }
     this.lightSystem?.shadowAtlas.invalidateAll();
+    if (this.renderer && this.scene) {
+      this.envMap?.dispose();
+      this.envMap = createVenueEnvironmentMap(this.renderer);
+      this.scene.environment = this.envMap;
+      this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+    }
+    this.floorReflector?.forceRebuild();
     if (this.renderer && this.post) {
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
       const rect = this.canvas3d.getBoundingClientRect();
@@ -891,6 +933,9 @@ class VizApp {
         this.beams.group,
         this.rig.group,
       ];
+      if (this.floorReflector) {
+        hideDuringShadow.push(this.floorReflector.mesh);
+      }
       if (this.setupTools) {
         hideDuringShadow.push(this.setupTools.group);
       }
@@ -903,6 +948,30 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+    }
+
+    if (
+      this.floorReflector?.isEnabled() &&
+      this.cameraRig &&
+      this.venue &&
+      this.beams
+    ) {
+      const hideDuringReflection: THREE.Object3D[] = [
+        this.venue.getSetupGuidesGroup(),
+      ];
+      if (this.setupTools) {
+        hideDuringReflection.push(this.setupTools.group);
+      }
+      this.rig?.setOverlaysVisibleForReflection(false);
+      this.beams.setReflectionPass(true);
+      this.floorReflector.render(
+        this.renderer,
+        this.scene,
+        this.cameraRig.camera,
+        hideDuringReflection
+      );
+      this.beams.setReflectionPass(false);
+      this.rig?.setOverlaysVisibleForReflection(true);
     }
 
     if (this.post && this.cameraRig && this.beams) {
@@ -1117,6 +1186,9 @@ class VizApp {
     ambInput.oninput = () => {
       this.ambient = Number(ambInput.value);
       this.venue?.setAmbient(this.ambient);
+      if (this.scene) {
+        this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+      }
     };
     ambWrap.appendChild(ambInput);
     hud.appendChild(ambWrap);

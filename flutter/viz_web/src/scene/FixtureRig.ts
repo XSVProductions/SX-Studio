@@ -22,11 +22,12 @@ export interface FixtureInstance {
   readonly lensMaterial: THREE.MeshBasicMaterial;
   readonly pixelMaterials: THREE.MeshBasicMaterial[];
   readonly beamAnchor: THREE.Object3D;
-  readonly selectionRing: THREE.Mesh;
+  readonly selectionOutline: THREE.Object3D;
   readonly currentState: FixtureDynamicState;
   readonly worldPos: THREE.Vector3;
   readonly worldDir: THREE.Vector3;
   readonly worldRight: THREE.Vector3;
+  readonly lensRadiusM: number;
   strobePhase: number;
   poseDirty: boolean;
   labelEl: HTMLDivElement | null;
@@ -36,6 +37,119 @@ const PAN_SPEED_RAD_S = 6.5;
 const TILT_SPEED_RAD_S = 6.0;
 const EPS_POS = 1e-4;
 const EPS_DIR = 5e-4;
+
+/**
+ * Merges an array of static BufferGeometries (positions + normals) into one
+ * draw call and disposes all temporary inputs. Keeps detailed multi-part
+ * procedural fixtures ultra-fast on desktop and phone GPUs.
+ */
+function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  let totalVerts = 0;
+
+  for (const raw of parts) {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    const pos = g.getAttribute('position');
+    if (pos && pos.count > 0) {
+      nonIndexed.push(g);
+      totalVerts += pos.count;
+    }
+    if (g !== raw) {
+      raw.dispose();
+    }
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  const outNorm = new Float32Array(totalVerts * 3);
+  let offset = 0;
+
+  for (const g of nonIndexed) {
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    const count = pos.count;
+    for (let i = 0; i < count; i++) {
+      const dst = (offset + i) * 3;
+      outPos[dst + 0] = pos.getX(i);
+      outPos[dst + 1] = pos.getY(i);
+      outPos[dst + 2] = pos.getZ(i);
+      outNorm[dst + 0] = norm.getX(i);
+      outNorm[dst + 1] = norm.getY(i);
+      outNorm[dst + 2] = norm.getZ(i);
+    }
+    offset += count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  return merged;
+}
+
+function transformed(
+  geo: THREE.BufferGeometry,
+  tx = 0,
+  ty = 0,
+  tz = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0
+): THREE.BufferGeometry {
+  if (rx !== 0) geo.rotateX(rx);
+  if (ry !== 0) geo.rotateY(ry);
+  if (rz !== 0) geo.rotateZ(rz);
+  if (tx !== 0 || ty !== 0 || tz !== 0) geo.translate(tx, ty, tz);
+  return geo;
+}
+
+/**
+ * Builds crisp CAD-style 3D corner brackets around a local bounding box
+ * (matches Capture / Depence / MA3 selection visuals).
+ */
+function createCornerBracketGeometry(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+  maxZ: number
+): THREE.BufferGeometry {
+  const dx = Math.min(0.11, (maxX - minX) * 0.28);
+  const dy = Math.min(0.11, (maxY - minY) * 0.28);
+  const dz = Math.min(0.11, (maxZ - minZ) * 0.28);
+
+  const verts: number[] = [];
+  const pushSeg = (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number
+  ) => {
+    verts.push(x0, y0, z0, x1, y1, z1);
+  };
+
+  for (const sx of [-1, 1]) {
+    const x = sx < 0 ? minX : maxX;
+    for (const sy of [-1, 1]) {
+      const y = sy < 0 ? minY : maxY;
+      for (const sz of [-1, 1]) {
+        const z = sz < 0 ? minZ : maxZ;
+        pushSeg(x, y, z, x - sx * dx, y, z);
+        pushSeg(x, y, z, x, y - sy * dy, z);
+        pushSeg(x, y, z, x, y, z - sz * dz);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
 
 /**
  * Manages all 3D fixtures keyed by (fixtureId, member).
@@ -63,7 +177,8 @@ export class FixtureRig {
   private readonly chassisMat: THREE.MeshStandardMaterial;
   private readonly accentMat: THREE.MeshStandardMaterial;
   private readonly clampMat: THREE.MeshStandardMaterial;
-  private readonly selectMat: THREE.MeshBasicMaterial;
+  private readonly lcdMat: THREE.MeshBasicMaterial;
+  private readonly selectLineMat: THREE.LineBasicMaterial;
   private readonly frontArrowMat: THREE.MeshBasicMaterial;
   private readonly fixtureGeometries: THREE.BufferGeometry[] = [];
 
@@ -77,30 +192,37 @@ export class FixtureRig {
     this.group.name = 'FixtureRig';
     this.labelsContainer = labelsContainer;
 
+    // Satin powder-coated die-cast chassis (reads cleanly under architectural IBL + key/rim)
     this.chassisMat = new THREE.MeshStandardMaterial({
-      color: 0x16181f,
-      roughness: 0.55,
-      metalness: 0.35,
+      color: 0x262b36,
+      roughness: 0.44,
+      metalness: 0.34,
     });
+    // Brushed gunmetal anodized trim (yoke hubs, lens bezels, cooling collars)
     this.accentMat = new THREE.MeshStandardMaterial({
-      color: 0x2a303d,
-      roughness: 0.42,
-      metalness: 0.55,
+      color: 0x485266,
+      roughness: 0.32,
+      metalness: 0.68,
     });
+    // Bright machined aluminum clamps, omega brackets, and mounting thumbscrews
     this.clampMat = new THREE.MeshStandardMaterial({
-      color: 0x8e99ad,
-      roughness: 0.3,
-      metalness: 0.8,
+      color: 0xbac4d4,
+      roughness: 0.26,
+      metalness: 0.84,
     });
-    this.selectMat = new THREE.MeshBasicMaterial({
-      color: 0x3b82f6,
+    // Subtle backlit OLED status display on fixture front (+Z)
+    this.lcdMat = new THREE.MeshBasicMaterial({
+      color: 0x3b8e78,
+    });
+    // Crisp SX Studio lime CAD selection brackets
+    this.selectLineMat = new THREE.LineBasicMaterial({
+      color: 0xa3e635,
       transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
+      opacity: 0.95,
       depthTest: false,
     });
     this.frontArrowMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+      color: 0xa3e635,
       side: THREE.DoubleSide,
     });
   }
@@ -191,7 +313,7 @@ export class FixtureRig {
     }
     for (const fx of this.fixtures) {
       const sel = this.selectedKeys.has(fx.key);
-      fx.selectionRing.visible = sel;
+      fx.selectionOutline.visible = sel;
       if (fx.labelEl) {
         fx.labelEl.classList.toggle('selected', sel);
       }
@@ -211,6 +333,13 @@ export class FixtureRig {
           fx.labelEl.style.display = 'none';
         }
       }
+    }
+  }
+
+  public setOverlaysVisibleForReflection(visible: boolean): void {
+    for (const fx of this.fixtures) {
+      fx.selectionOutline.visible = visible && this.selectedKeys.has(fx.key);
+      fx.frontArrow.visible = visible && this.setupMode;
     }
   }
 
@@ -236,6 +365,9 @@ export class FixtureRig {
 
       const cur = fx.currentState;
       const prevZoom = cur.zoomRad;
+      const prevPrismFacets = cur.prismFacets;
+      const prevPrismSpread = cur.prismSpread;
+      const prevPrismLinear = Boolean(cur.prismLinear);
 
       if (snap || safeDt === 0) {
         cur.panRad = target.panRad;
@@ -281,6 +413,7 @@ export class FixtureRig {
       cur.prismFacets = target.prismFacets;
       cur.prismSpread = target.prismSpread;
       cur.prismRpm = target.prismRpm;
+      cur.prismLinear = Boolean(target.prismLinear);
       cur.zoomRad = target.zoomRad;
       cur.focus = target.focus;
       cur.frost = target.frost;
@@ -297,7 +430,6 @@ export class FixtureRig {
             : 0.36;
         fx.strobePhase = (fx.strobePhase + target.strobeHz * safeDt) % 1;
         if (target.shutterMode === 3) {
-          // Smooth pulse modulation
           const pulse =
             fx.strobePhase < 0.5
               ? fx.strobePhase * 2
@@ -322,34 +454,49 @@ export class FixtureRig {
       }
 
       const effDim = cur.strobeOn ? cur.dimmer : 0;
-      if (fx.pixelMaterials.length > 0 && cur.pixels) {
+      if (fx.pixelMaterials.length > 0) {
         for (let i = 0; i < fx.pixelMaterials.length; i++) {
-          const px = cur.pixels[i] ?? cur.colorA;
-          const boost = 0.08 + effDim * 2.6;
-          this.tmpColor.setRGB(
-            px[0] * boost,
-            px[1] * boost,
-            px[2] * boost,
-            THREE.LinearSRGBColorSpace
-          );
+          const px = cur.pixels?.[i] ?? cur.colorA;
+          if (effDim > 0.005) {
+            const boost = 0.14 + effDim * 2.8;
+            this.tmpColor.setRGB(
+              px[0] * boost,
+              px[1] * boost,
+              px[2] * boost,
+              THREE.LinearSRGBColorSpace
+            );
+          } else {
+            // Subtle dark coated glass lens reflection when unlit
+            this.tmpColor.setRGB(0.035, 0.048, 0.072, THREE.LinearSRGBColorSpace);
+          }
           fx.pixelMaterials[i].color.copy(this.tmpColor);
         }
       } else {
-        const boost = effDim > 0.005 ? 0.12 + effDim * 3.0 : 0.04;
-        const r =
-          (cur.colorA[0] * (1 - cur.splitMix) + cur.colorB[0] * cur.splitMix) *
-          boost;
-        const g =
-          (cur.colorA[1] * (1 - cur.splitMix) + cur.colorB[1] * cur.splitMix) *
-          boost;
-        const b =
-          (cur.colorA[2] * (1 - cur.splitMix) + cur.colorB[2] * cur.splitMix) *
-          boost;
-        this.tmpColor.setRGB(r, g, b, THREE.LinearSRGBColorSpace);
+        if (effDim > 0.005) {
+          const boost = 0.18 + effDim * 3.1;
+          const r =
+            (cur.colorA[0] * (1 - cur.splitMix) + cur.colorB[0] * cur.splitMix) *
+            boost;
+          const g =
+            (cur.colorA[1] * (1 - cur.splitMix) + cur.colorB[1] * cur.splitMix) *
+            boost;
+          const b =
+            (cur.colorA[2] * (1 - cur.splitMix) + cur.colorB[2] * cur.splitMix) *
+            boost;
+          this.tmpColor.setRGB(r, g, b, THREE.LinearSRGBColorSpace);
+        } else {
+          // Dark coated optical glass tint when fixture is at 0%
+          this.tmpColor.setRGB(0.035, 0.052, 0.082, THREE.LinearSRGBColorSpace);
+        }
         fx.lensMaterial.color.copy(this.tmpColor);
       }
 
-      if (Math.abs(cur.zoomRad - prevZoom) > 1e-3) {
+      if (
+        Math.abs(cur.zoomRad - prevZoom) > 1e-3 ||
+        cur.prismFacets !== prevPrismFacets ||
+        Math.abs(cur.prismSpread - prevPrismSpread) > 1e-3 ||
+        Boolean(cur.prismLinear) !== prevPrismLinear
+      ) {
         fx.poseDirty = true;
       }
     }
@@ -368,6 +515,18 @@ export class FixtureRig {
   ): void {
     if (!this.labelsContainer) return;
 
+    interface LabelCandidate {
+      el: HTMLDivElement;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      selected: boolean;
+      depth: number;
+    }
+
+    const visible: LabelCandidate[] = [];
+
     for (const fx of this.fixtures) {
       const el = fx.labelEl;
       if (!el) continue;
@@ -383,8 +542,8 @@ export class FixtureRig {
         continue;
       }
 
-      this.tmpProj.copy(fx.worldPos);
-      this.tmpProj.y += fx.spec.mount === 'hung' ? 0.34 : 0.42;
+      this.tmpProj.copy(fx.root.position);
+      this.tmpProj.y += 0.36;
       this.tmpProj.project(camera);
 
       if (this.tmpProj.z > 1 || this.tmpProj.z < -1) {
@@ -396,18 +555,55 @@ export class FixtureRig {
       const sy = (-this.tmpProj.y * 0.5 + 0.5) * viewportHeight;
 
       if (
-        sx < -60 ||
-        sx > viewportWidth + 60 ||
-        sy < -30 ||
-        sy > viewportHeight + 30
+        sx < -80 ||
+        sx > viewportWidth + 80 ||
+        sy < -36 ||
+        sy > viewportHeight + 36
       ) {
         el.style.display = 'none';
         continue;
       }
 
-      el.style.display = 'block';
-      el.style.left = `${sx.toFixed(1)}px`;
-      el.style.top = `${sy.toFixed(1)}px`;
+      const estW = Math.min(200, Math.max(54, (el.textContent?.length ?? 6) * 6.4 + 18));
+      visible.push({
+        el,
+        x: sx,
+        y: sy,
+        w: estW,
+        h: 22,
+        selected: isSelected,
+        depth: this.tmpProj.z,
+      });
+    }
+
+    // Prioritize selected fixtures, then closer fixtures, and nudge colliding pills vertically
+    visible.sort((a, b) => {
+      if (a.selected !== b.selected) return a.selected ? -1 : 1;
+      return a.depth - b.depth;
+    });
+
+    const placed: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+    for (const item of visible) {
+      let py = item.y;
+      const halfW = item.w * 0.5;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const x0 = item.x - halfW - 3;
+        const x1 = item.x + halfW + 3;
+        const y0 = py - item.h - 2;
+        const y1 = py + 2;
+        const hit = placed.some(
+          (r) => x0 < r.x1 && x1 > r.x0 && y0 < r.y1 && y1 > r.y0
+        );
+        if (!hit) {
+          placed.push({ x0, x1, y0, y1 });
+          break;
+        }
+        py -= item.h + 4;
+      }
+      py = Math.max(24, Math.min(viewportHeight - 6, py));
+      item.el.style.display = 'block';
+      item.el.style.left = `${item.x.toFixed(1)}px`;
+      item.el.style.top = `${py.toFixed(1)}px`;
     }
   }
 
@@ -416,7 +612,8 @@ export class FixtureRig {
     this.chassisMat.dispose();
     this.accentMat.dispose();
     this.clampMat.dispose();
-    this.selectMat.dispose();
+    this.lcdMat.dispose();
+    this.selectLineMat.dispose();
     this.frontArrowMat.dispose();
   }
 
@@ -446,7 +643,7 @@ export class FixtureRig {
         fx.labelEl.textContent = fx.key;
       } else if (this.labelMode === 'address' && fx.spec.dmxAddress) {
         const u = fx.spec.universe ?? 1;
-        fx.labelEl.textContent = `${fx.spec.name} (${u}.${String(fx.spec.dmxAddress).padStart(3, '0')})`;
+        fx.labelEl.textContent = `${fx.spec.name} U${u}.${String(fx.spec.dmxAddress).padStart(3, '0')}`;
       } else {
         fx.labelEl.textContent = fx.spec.name;
       }
@@ -484,186 +681,642 @@ export class FixtureRig {
 
     const phys = spec.physical;
     const lensMaterial = new THREE.MeshBasicMaterial({
-      color: 0x20242c,
+      color: 0x0e1420,
       toneMapped: false,
     });
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];
     let lensMesh: THREE.Mesh;
+    let lensRadiusM = 0.072;
+
+    // Bounding box in canonical HUNG local coordinates for tight CAD selection brackets
+    let bbMinX = -0.18;
+    let bbMaxX = 0.18;
+    let bbMinY = -0.46;
+    let bbMaxY = 0.04;
+    let bbMinZ = -0.16;
+    let bbMaxZ = 0.16;
 
     if (spec.category === 'moving_head' || spec.category === 'wash') {
       const isWash = spec.category === 'wash';
-      // Canonical HUNG local frame: clamp/base at y=0, yoke & head hang down (-Y)
-      const baseW = phys?.widthM ?? (isWash ? 0.24 : 0.28);
+      // Canonical HUNG local frame: clamp/omega at y = 0, yoke & head hang along local -Y
+      const baseW = phys?.widthM ?? (isWash ? 0.25 : 0.30);
       const baseD = phys?.depthM ?? (isWash ? 0.22 : 0.26);
-      const totalH = phys?.heightM ?? (isWash ? 0.36 : 0.45);
-      const baseH = totalH * 0.24;
+      const totalH = phys?.heightM ?? (isWash ? 0.36 : 0.48);
+      const baseH = totalH * (isWash ? 0.26 : 0.23);
 
-      const clampGeo = this.trackGeo(new THREE.BoxGeometry(0.14, 0.04, 0.14));
-      const clamp = new THREE.Mesh(clampGeo, this.clampMat);
-      clamp.position.y = -0.02;
-      mountGroup.add(clamp);
+      // 1. Mount + Base (merged per material for clean silhouette & minimal draw calls)
+      const clampParts: THREE.BufferGeometry[] = [];
+      // Omega quick-lock bracket bar
+      clampParts.push(
+        transformed(new THREE.BoxGeometry(baseW * 0.62, 0.018, 0.055), 0, -0.009, 0)
+      );
+      // C-clamp / half-coupler block gripping truss chord above y=0
+      clampParts.push(
+        transformed(new THREE.CylinderGeometry(0.032, 0.032, 0.036, 10), 0, 0.022, 0, Math.PI * 0.5, 0, 0)
+      );
+      clampParts.push(
+        transformed(new THREE.BoxGeometry(0.032, 0.028, 0.04), 0, 0.005, 0)
+      );
+      // Side carrying handles on base
+      for (const side of [-1, 1]) {
+        const hx = side * (baseW * 0.5 + 0.014);
+        const hy = -(0.018 + baseH * 0.52);
+        clampParts.push(
+          transformed(new THREE.CylinderGeometry(0.007, 0.007, baseD * 0.46, 6), hx, hy, 0, Math.PI * 0.5, 0, 0)
+        );
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, -baseD * 0.2)
+        );
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, baseD * 0.2)
+        );
+      }
+      const clampMesh = new THREE.Mesh(this.trackGeo(mergeParts(clampParts)), this.clampMat);
+      mountGroup.add(clampMesh);
 
-      const baseGeo = this.trackGeo(new THREE.BoxGeometry(baseW, baseH, baseD));
-      const baseMesh = new THREE.Mesh(baseGeo, this.chassisMat);
-      baseMesh.position.y = -(0.04 + baseH * 0.5);
+      // Sculpted two-tier base chassis (upper box + tapered lower shroud)
+      const baseChassisParts: THREE.BufferGeometry[] = [];
+      const upperBaseH = baseH * 0.72;
+      const lowerBaseH = baseH * 0.28;
+      baseChassisParts.push(
+        transformed(
+          new THREE.BoxGeometry(baseW, upperBaseH, baseD),
+          0,
+          -(0.018 + upperBaseH * 0.5),
+          0
+        )
+      );
+      baseChassisParts.push(
+        transformed(
+          new THREE.BoxGeometry(baseW * 0.9, lowerBaseH, baseD * 0.88),
+          0,
+          -(0.018 + upperBaseH + lowerBaseH * 0.5),
+          0
+        )
+      );
+      // Corner chamfers / protective bumpers
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          baseChassisParts.push(
+            transformed(
+              new THREE.CylinderGeometry(0.018, 0.016, upperBaseH * 0.94, 6),
+              sx * (baseW * 0.5 - 0.008),
+              -(0.018 + upperBaseH * 0.5),
+              sz * (baseD * 0.5 - 0.008)
+            )
+          );
+        }
+      }
+      const baseMesh = new THREE.Mesh(
+        this.trackGeo(mergeParts(baseChassisParts)),
+        this.chassisMat
+      );
       baseGroup.add(baseMesh);
 
-      yokeGroup.position.y = -(0.04 + baseH);
-      const armH = totalH * 0.6;
-      const armSpread = baseW * 0.5;
-      const crossbarGeo = this.trackGeo(
-        new THREE.BoxGeometry(armSpread * 2 + 0.04, 0.04, 0.08)
+      // Front (+Z) backlit OLED menu screen so fixture orientation is always obvious
+      const lcdGeo = this.trackGeo(new THREE.PlaneGeometry(baseW * 0.28, baseH * 0.34));
+      const lcd = new THREE.Mesh(lcdGeo, this.lcdMat);
+      lcd.position.set(0, -(0.018 + upperBaseH * 0.52), baseD * 0.5 + 0.002);
+      baseGroup.add(lcd);
+
+      // 2. Yoke (pivots about local Y at pan bearing seam)
+      yokeGroup.position.y = -(0.018 + baseH);
+      const headLen = isWash ? totalH * 0.44 : totalH * 0.58;
+      const headRadius = phys?.lensRadiusM
+        ? phys.lensRadiusM * 1.24
+        : isWash
+          ? Math.max(0.092, baseW * 0.42)
+          : Math.max(0.082, baseW * 0.33);
+      // Ensure yoke arms give full tilt clearance around the head rear cap
+      const armH = Math.max(totalH * (isWash ? 0.52 : 0.56), headLen * 0.56 + 0.055);
+      const armSpread = Math.max(baseW * 0.46, headRadius + 0.044);
+      const armThick = 0.042;
+      const armDepthTop = 0.105;
+      const armDepthBot = 0.078;
+
+      const yokeChassisParts: THREE.BufferGeometry[] = [];
+      const yokeAccentParts: THREE.BufferGeometry[] = [];
+
+      // Pan bearing collar
+      yokeAccentParts.push(
+        transformed(new THREE.CylinderGeometry(baseW * 0.27, baseW * 0.30, 0.024, 16), 0, -0.012, 0)
       );
-      const crossbar = new THREE.Mesh(crossbarGeo, this.accentMat);
-      crossbar.position.y = -0.02;
-      yokeGroup.add(crossbar);
-
-      const armGeo = this.trackGeo(new THREE.BoxGeometry(0.045, armH, 0.08));
-      const armL = new THREE.Mesh(armGeo, this.chassisMat);
-      armL.position.set(-armSpread, -(armH * 0.5 + 0.02), 0);
-      const armR = new THREE.Mesh(armGeo, this.chassisMat);
-      armR.position.set(armSpread, -(armH * 0.5 + 0.02), 0);
-      yokeGroup.add(armL, armR);
-
-      headGroup.position.y = -(armH - 0.01);
-      const headLen = isWash ? totalH * 0.52 : totalH * 0.66;
-      const headRadius =
-        phys?.lensRadiusM
-          ? phys.lensRadiusM * 1.2
-          : isWash
-            ? 0.095
-            : 0.09;
-      const headGeo = this.trackGeo(
-        new THREE.CylinderGeometry(
-          headRadius,
-          headRadius * 0.92,
-          headLen,
-          12,
-          1
+      // Sculpted yoke saddle crossbar
+      yokeChassisParts.push(
+        transformed(
+          new THREE.BoxGeometry(armSpread * 2 + armThick * 0.9, 0.044, armDepthTop),
+          0,
+          -0.036,
+          0
         )
       );
-      const headBody = new THREE.Mesh(headGeo, this.chassisMat);
-      headGroup.add(headBody);
+      // Contoured tapered yoke arms (upper shoulder + lower tapered limb + rounded tilt endcap)
+      for (const side of [-1, 1]) {
+        const ax = side * armSpread;
+        // Upper shoulder section
+        yokeChassisParts.push(
+          transformed(
+            new THREE.BoxGeometry(armThick * 1.15, armH * 0.46, armDepthTop * 0.96),
+            ax,
+            -(0.046 + armH * 0.23),
+            0
+          )
+        );
+        // Lower arm limb tapering toward tilt pivot
+        yokeChassisParts.push(
+          transformed(
+            new THREE.BoxGeometry(armThick, armH * 0.54, armDepthBot),
+            ax,
+            -(0.046 + armH * 0.46 + armH * 0.27),
+            0
+          )
+        );
+        // Rounded cylindrical tilt-pivot endcap
+        yokeChassisParts.push(
+          transformed(
+            new THREE.CylinderGeometry(armDepthBot * 0.5, armDepthBot * 0.5, armThick, 12),
+            ax,
+            -(0.046 + armH),
+            0,
+            0,
+            0,
+            Math.PI * 0.5
+          )
+        );
+        // Machined outer side accent trim plate & circular tilt bearing hub
+        yokeAccentParts.push(
+          transformed(
+            new THREE.BoxGeometry(0.008, armH * 0.62, armDepthBot * 0.62),
+            ax + side * (armThick * 0.54),
+            -(0.046 + armH * 0.48),
+            0
+          )
+        );
+        yokeAccentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(armDepthBot * 0.34, armDepthBot * 0.34, armThick + 0.022, 12),
+            ax,
+            -(0.046 + armH),
+            0,
+            0,
+            0,
+            Math.PI * 0.5
+          )
+        );
+      }
 
-      const bezelGeo = this.trackGeo(
-        new THREE.CylinderGeometry(
-          headRadius * 0.95,
-          headRadius * 0.98,
-          0.03,
-          12,
-          1
-        )
+      yokeGroup.add(
+        new THREE.Mesh(this.trackGeo(mergeParts(yokeChassisParts)), this.chassisMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(yokeAccentParts)), this.accentMat)
       );
-      const bezel = new THREE.Mesh(bezelGeo, this.accentMat);
-      bezel.position.y = -headLen * 0.5;
-      headGroup.add(bezel);
 
-      // Emissive lens at head -Y face (beam straight down at neutral)
-      const lensR = phys?.lensRadiusM ?? headRadius * 0.78;
-      const lensGeo = this.trackGeo(new THREE.CircleGeometry(lensR, 16));
-      lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = -(headLen * 0.5 + 0.017);
-      lensMesh.rotation.x = Math.PI * 0.5;
-      headGroup.add(lensMesh);
+      // 3. Head (pivots cleanly around X at the tilt bearing hubs!)
+      headGroup.position.y = -(0.046 + armH);
 
-      // beamAnchor local +Z points straight DOWN (local -Y of headGroup)
-      beamAnchor.position.set(0, -(headLen * 0.5 + 0.02), 0);
-      beamAnchor.rotation.x = Math.PI * 0.5;
+      const headChassisParts: THREE.BufferGeometry[] = [];
+      const headAccentParts: THREE.BufferGeometry[] = [];
+
+      if (isWash) {
+        // Compact, wider, chunky multi-LED wash head silhouette
+        const mainH = headLen * 0.64;
+        const rearH = headLen * 0.24;
+        const frontH = headLen * 0.16;
+
+        // Rear tapered heatsink cap (+Y side)
+        headChassisParts.push(
+          transformed(
+            new THREE.CylinderGeometry(headRadius * 0.72, headRadius * 0.94, rearH, 14),
+            0,
+            mainH * 0.5 + rearH * 0.5,
+            0
+          )
+        );
+        // 3 radial cooling fins on rear cap
+        for (let f = 0; f < 3; f++) {
+          headAccentParts.push(
+            transformed(
+              new THREE.CylinderGeometry(
+                headRadius * (0.86 - f * 0.06),
+                headRadius * (0.86 - f * 0.06),
+                0.01,
+                14
+              ),
+              0,
+              mainH * 0.5 + rearH * (0.25 + f * 0.28),
+              0
+            )
+          );
+        }
+        // Main wide wash drum
+        headChassisParts.push(
+          new THREE.CylinderGeometry(headRadius * 0.98, headRadius * 1.04, mainH, 16)
+        );
+        // Side tilt-axle bosses connecting head cleanly to yoke bearings
+        headAccentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(0.026, 0.026, armSpread * 2 - armThick, 10),
+            0,
+            0,
+            0,
+            0,
+            0,
+            Math.PI * 0.5
+          )
+        );
+        // Recessed metallic front shroud bezel (-Y side)
+        headAccentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(headRadius * 1.03, headRadius * 1.06, frontH, 16),
+            0,
+            -(mainH * 0.5 + frontH * 0.45),
+            0
+          )
+        );
+
+        headGroup.add(
+          new THREE.Mesh(this.trackGeo(mergeParts(headChassisParts)), this.chassisMat),
+          new THREE.Mesh(this.trackGeo(mergeParts(headAccentParts)), this.accentMat)
+        );
+
+        // Multi-LED 7-optic wash face (1 center + 6 ring LED domes sharing lensMaterial)
+        const faceY = -(mainH * 0.5 + frontH * 0.88);
+        const lensR = phys?.lensRadiusM ?? headRadius * 0.86;
+        lensRadiusM = lensR;
+        const cellR = lensR * 0.27;
+        const ringR = lensR * 0.62;
+        const ledParts: THREE.BufferGeometry[] = [];
+        const dome = () =>
+          new THREE.SphereGeometry(cellR, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.42);
+        ledParts.push(transformed(dome(), 0, faceY, 0, Math.PI, 0, 0));
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          ledParts.push(
+            transformed(
+              dome(),
+              Math.cos(a) * ringR,
+              faceY,
+              Math.sin(a) * ringR,
+              Math.PI,
+              0,
+              0
+            )
+          );
+        }
+        lensMesh = new THREE.Mesh(this.trackGeo(mergeParts(ledParts)), lensMaterial);
+        headGroup.add(lensMesh);
+
+        beamAnchor.position.set(0, faceY - cellR * 0.35, 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+      } else {
+        // Sculpted beam / spot / hybrid moving-head optical barrel
+        const rearH = headLen * 0.28;
+        const midH = headLen * 0.46;
+        const snoutH = headLen * 0.26;
+        const snoutTopY = -midH * 0.5;
+        const frontFaceY = -(midH * 0.5 + snoutH);
+
+        // Tapered rear lamp/heatsink housing (+Y side)
+        headChassisParts.push(
+          transformed(
+            new THREE.CylinderGeometry(headRadius * 0.68, headRadius * 0.96, rearH, 14),
+            0,
+            midH * 0.5 + rearH * 0.5,
+            0
+          )
+        );
+        // 4 machined cooling fin rings wrapping the rear cap
+        for (let f = 0; f < 4; f++) {
+          const frac = (f + 0.5) / 4;
+          const rFin = headRadius * (0.98 - frac * 0.22);
+          headAccentParts.push(
+            transformed(
+              new THREE.CylinderGeometry(rFin, rFin, 0.009, 14),
+              0,
+              midH * 0.5 + rearH * frac,
+              0
+            )
+          );
+        }
+
+        // Main optical shell + sleek side cheek cowls
+        headChassisParts.push(
+          new THREE.CylinderGeometry(headRadius, headRadius * 0.97, midH, 16)
+        );
+        headChassisParts.push(
+          new THREE.BoxGeometry(headRadius * 1.98, midH * 0.82, headRadius * 1.15)
+        );
+
+        // Side tilt-axle spindle connecting head to yoke bearing hubs
+        headAccentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(0.024, 0.024, armSpread * 2 - armThick, 10),
+            0,
+            0,
+            0,
+            0,
+            0,
+            Math.PI * 0.5
+          )
+        );
+
+        // Stepped front optical snout (-Y side)
+        headChassisParts.push(
+          transformed(
+            new THREE.CylinderGeometry(headRadius * 0.95, headRadius * 0.88, snoutH, 16),
+            0,
+            snoutTopY - snoutH * 0.5,
+            0
+          )
+        );
+
+        // Machined brushed-metal front lens bezel ring + outer collar
+        headAccentParts.push(
+          transformed(
+            new THREE.TorusGeometry(headRadius * 0.82, 0.013, 8, 20),
+            0,
+            frontFaceY + 0.004,
+            0,
+            Math.PI * 0.5,
+            0,
+            0
+          )
+        );
+        headAccentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(headRadius * 0.92, headRadius * 0.90, 0.022, 16),
+            0,
+            frontFaceY + 0.014,
+            0
+          )
+        );
+
+        headGroup.add(
+          new THREE.Mesh(this.trackGeo(mergeParts(headChassisParts)), this.chassisMat),
+          new THREE.Mesh(this.trackGeo(mergeParts(headAccentParts)), this.accentMat)
+        );
+
+        // Convex glowing glass lens dome recessed inside the front bezel
+        const lensR = phys?.lensRadiusM ?? headRadius * 0.78;
+        lensRadiusM = lensR;
+        const domeGeo = transformed(
+          new THREE.SphereGeometry(lensR, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.34),
+          0,
+          frontFaceY + lensR * 0.54,
+          0,
+          Math.PI,
+          0,
+          0
+        );
+        lensMesh = new THREE.Mesh(this.trackGeo(domeGeo), lensMaterial);
+        headGroup.add(lensMesh);
+
+        // beamAnchor local +Z points straight DOWN (local -Y of headGroup)
+        beamAnchor.position.set(0, frontFaceY - 0.012, 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+      }
+
+      const maxReach = Math.max(armSpread + armThick, baseW * 0.54);
+      const bottomY = -(0.018 + baseH + 0.046 + armH + headLen * 0.55);
+      bbMinX = -maxReach - 0.03;
+      bbMaxX = maxReach + 0.03;
+      bbMinY = bottomY - 0.03;
+      bbMaxY = 0.045;
+      bbMinZ = -Math.max(baseD * 0.54, headRadius) - 0.03;
+      bbMaxZ = Math.max(baseD * 0.54, headRadius) + 0.03;
     } else if (spec.category === 'uplight') {
-      // Canonical HUNG frame: base at y=0, body extends -Y, beam points local -Y.
-      // Standing floor uplights carry a 180-deg X turn in spec.rotation -> beam points world +Y.
-      const r = phys?.widthM ? phys.widthM * 0.5 : 0.11;
-      const h = phys?.heightM ?? 0.16;
-      const canGeo = this.trackGeo(
-        new THREE.CylinderGeometry(r * 0.92, r, h, 12, 1)
-      );
-      const can = new THREE.Mesh(canGeo, this.chassisMat);
-      can.position.y = -(h * 0.5 + 0.01);
-      headGroup.add(can);
+      // Distinct octagonal LED Par / wireless uplight with split yoke kickstand & 7-LED cluster
+      // Canonical HUNG frame: base at y = 0, body extends -Y, beam points local -Y.
+      const r = phys?.widthM ? phys.widthM * 0.5 : 0.115;
+      const h = phys?.heightM ?? 0.165;
 
-      const lensGeo = this.trackGeo(
-        new THREE.CircleGeometry(phys?.lensRadiusM ?? r * 0.8, 14)
+      const chassisParts: THREE.BufferGeometry[] = [];
+      const accentParts: THREE.BufferGeometry[] = [];
+      const bracketParts: THREE.BufferGeometry[] = [];
+
+      // Main octagonal die-cast housing
+      chassisParts.push(
+        transformed(new THREE.CylinderGeometry(r * 0.88, r, h * 0.78, 8), 0, -(h * 0.39 + 0.016), 0)
       );
-      lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = -(h + 0.012);
-      lensMesh.rotation.x = Math.PI * 0.5;
+      // Front snoot bezel collar
+      accentParts.push(
+        transformed(new THREE.CylinderGeometry(r * 1.02, r * 0.98, h * 0.24, 8), 0, -(h * 0.88 + 0.016), 0)
+      );
+      // Rear heatsink fins
+      for (let f = 0; f < 3; f++) {
+        accentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(r * (0.82 - f * 0.12), r * (0.82 - f * 0.12), 0.008, 8),
+            0,
+            -(0.02 + f * 0.014),
+            0
+          )
+        );
+      }
+
+      // Split double-yoke floor/hanging bracket + thumbscrew knobs
+      bracketParts.push(
+        transformed(new THREE.BoxGeometry(r * 2.28, 0.016, 0.036), 0, -0.008, 0)
+      );
+      for (const side of [-1, 1]) {
+        bracketParts.push(
+          transformed(
+            new THREE.BoxGeometry(0.014, h * 0.62, 0.032),
+            side * (r + 0.014),
+            -(h * 0.31 + 0.008),
+            0
+          )
+        );
+        // Side thumbscrew knob
+        accentParts.push(
+          transformed(
+            new THREE.CylinderGeometry(0.018, 0.018, 0.022, 8),
+            side * (r + 0.028),
+            -(h * 0.55 + 0.008),
+            0,
+            0,
+            0,
+            Math.PI * 0.5
+          )
+        );
+      }
+
+      headGroup.add(
+        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(bracketParts)), this.clampMat)
+      );
+
+      // 7-LED collimating par lens cluster
+      const upLensR = phys?.lensRadiusM ?? r * 0.82;
+      lensRadiusM = upLensR;
+      const cellR = upLensR * 0.26;
+      const ringR = upLensR * 0.58;
+      const faceY = -(h + 0.015);
+      const ledParts: THREE.BufferGeometry[] = [];
+      const ledCell = () => new THREE.CylinderGeometry(cellR, cellR * 0.9, 0.008, 10);
+      ledParts.push(transformed(ledCell(), 0, faceY, 0));
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        ledParts.push(
+          transformed(ledCell(), Math.cos(a) * ringR, faceY, Math.sin(a) * ringR)
+        );
+      }
+      lensMesh = new THREE.Mesh(this.trackGeo(mergeParts(ledParts)), lensMaterial);
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, -(h + 0.015), 0);
+      beamAnchor.position.set(0, faceY - 0.008, 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
+
+      bbMinX = -(r + 0.045);
+      bbMaxX = r + 0.045;
+      bbMinY = -(h + 0.03);
+      bbMaxY = 0.02;
+      bbMinZ = -(r + 0.03);
+      bbMaxZ = r + 0.03;
     } else if (spec.category === 'strobe') {
-      // Canonical HUNG frame: beam points local -Y; rotation aims it anywhere in room
+      // Pro linear strobe / blinder with heatsink ribs, side yoke brackets, and reflector trough
       const w = phys?.widthM ?? 0.46;
       const h = phys?.depthM ?? 0.13;
       const d = phys?.heightM ?? 0.14;
-      const bodyGeo = this.trackGeo(new THREE.BoxGeometry(w, h, d));
-      const body = new THREE.Mesh(bodyGeo, this.chassisMat);
-      body.position.y = -h * 0.5;
-      headGroup.add(body);
 
-      const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.89, d * 0.68));
+      const chassisParts: THREE.BufferGeometry[] = [];
+      const accentParts: THREE.BufferGeometry[] = [];
+      const bracketParts: THREE.BufferGeometry[] = [];
+
+      // Main extruded housing
+      chassisParts.push(
+        transformed(new THREE.BoxGeometry(w, h * 0.86, d), 0, -(h * 0.43 + 0.018), 0)
+      );
+      // Rear heatsink fins
+      const finCount = 6;
+      for (let f = 0; f < finCount; f++) {
+        const fx = -w * 0.42 + (f / (finCount - 1)) * w * 0.84;
+        accentParts.push(
+          transformed(new THREE.BoxGeometry(0.012, 0.018, d * 0.88), fx, -0.014, 0)
+        );
+      }
+      // Front bevelled reflector bezel
+      accentParts.push(
+        transformed(new THREE.BoxGeometry(w * 1.02, h * 0.2, d * 1.03), 0, -(h * 0.92 + 0.018), 0)
+      );
+      // Side hanging yoke arms
+      bracketParts.push(
+        transformed(new THREE.BoxGeometry(w + 0.06, 0.016, 0.034), 0, -0.008, 0)
+      );
+      for (const side of [-1, 1]) {
+        bracketParts.push(
+          transformed(new THREE.BoxGeometry(0.014, h * 0.6, 0.032), side * (w * 0.5 + 0.024), -(h * 0.3 + 0.008), 0)
+        );
+      }
+
+      headGroup.add(
+        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(bracketParts)), this.clampMat)
+      );
+
+      lensRadiusM = Math.max(w, d) * 0.34;
+      const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.9, d * 0.7));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = -(h + 0.002);
+      lensMesh.position.y = -(h + 0.022);
       lensMesh.rotation.x = Math.PI * 0.5;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, -(h + 0.005), 0);
+      beamAnchor.position.set(0, -(h + 0.026), 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
+
+      bbMinX = -(w * 0.5 + 0.04);
+      bbMaxX = w * 0.5 + 0.04;
+      bbMinY = -(h + 0.035);
+      bbMaxY = 0.02;
+      bbMinZ = -(d * 0.5 + 0.03);
+      bbMaxZ = d * 0.5 + 0.03;
     } else {
-      // Canonical HUNG frame: linear 8-cell pixel bar with beam along local -Y
+      // Linear multi-cell LED pixel bar with end caps, mounting feet, and recessed cell baffles
       const cellCount = spec.pixelCount ?? 8;
       const barLen = phys?.widthM ?? 1.08;
       const barThick = phys?.depthM ?? 0.1;
       const barDepth = phys?.heightM ?? 0.1;
-      const barGeo = this.trackGeo(
-        new THREE.BoxGeometry(barLen, barThick, barDepth)
-      );
-      const bar = new THREE.Mesh(barGeo, this.chassisMat);
-      bar.position.y = -barThick * 0.5;
-      headGroup.add(bar);
 
-      const cellW = (barLen - 0.08) / cellCount;
+      const chassisParts: THREE.BufferGeometry[] = [];
+      const accentParts: THREE.BufferGeometry[] = [];
+
+      chassisParts.push(
+        transformed(new THREE.BoxGeometry(barLen, barThick * 0.88, barDepth), 0, -(barThick * 0.44 + 0.012), 0)
+      );
+      // Machined end-caps & mounting feet
+      for (const side of [-1, 1]) {
+        accentParts.push(
+          transformed(new THREE.BoxGeometry(0.024, barThick * 1.04, barDepth * 1.06), side * (barLen * 0.5), -(barThick * 0.5 + 0.012), 0)
+        );
+        accentParts.push(
+          transformed(new THREE.BoxGeometry(0.04, 0.016, barDepth * 1.25), side * (barLen * 0.36), -0.008, 0)
+        );
+      }
+
+      // Cell divider baffles
+      const cellW = (barLen - 0.06) / cellCount;
+      for (let i = 0; i <= cellCount; i++) {
+        const bx = -barLen * 0.5 + 0.03 + i * cellW;
+        accentParts.push(
+          transformed(new THREE.BoxGeometry(0.01, 0.016, barDepth * 0.88), bx, -(barThick + 0.006), 0)
+        );
+      }
+
+      headGroup.add(
+        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
+        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat)
+      );
+
       const cellGeo = this.trackGeo(
-        new THREE.PlaneGeometry(cellW * 0.84, barDepth * 0.68)
+        new THREE.PlaneGeometry(cellW * 0.82, barDepth * 0.72)
       );
       for (let i = 0; i < cellCount; i++) {
         const pm = new THREE.MeshBasicMaterial({
-          color: 0x20242c,
+          color: 0x0e1420,
           toneMapped: false,
         });
         pixelMaterials.push(pm);
         const cell = new THREE.Mesh(cellGeo, pm);
-        const cx = -barLen * 0.5 + 0.04 + (i + 0.5) * cellW;
-        cell.position.set(cx, -(barThick + 0.002), 0);
+        const cx = -barLen * 0.5 + 0.03 + (i + 0.5) * cellW;
+        cell.position.set(cx, -(barThick + 0.012), 0);
         cell.rotation.x = Math.PI * 0.5;
         headGroup.add(cell);
       }
 
+      lensRadiusM = Math.max(barThick, barDepth) * 0.6;
       const anchorGeo = this.trackGeo(new THREE.PlaneGeometry(0.01, 0.01));
       lensMesh = new THREE.Mesh(anchorGeo, lensMaterial);
       lensMesh.visible = false;
       headGroup.add(lensMesh);
 
-      beamAnchor.position.set(0, -(barThick + 0.01), 0);
+      beamAnchor.position.set(0, -(barThick + 0.018), 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
+
+      bbMinX = -(barLen * 0.5 + 0.03);
+      bbMaxX = barLen * 0.5 + 0.03;
+      bbMinY = -(barThick + 0.03);
+      bbMaxY = 0.02;
+      bbMinZ = -(barDepth * 0.5 + 0.03);
+      bbMaxZ = barDepth * 0.5 + 0.03;
     }
 
-    // Bright front arrow indicator along local +Z (shown in Setup mode)
-    const arrowGeo = this.trackGeo(new THREE.ConeGeometry(0.065, 0.2, 3));
+    // Crisp front arrow indicator along local +Z (shown in Setup mode)
+    const arrowGeo = this.trackGeo(new THREE.ConeGeometry(0.06, 0.18, 3));
     arrowGeo.rotateX(Math.PI * 0.5);
     const frontArrow = new THREE.Mesh(arrowGeo, this.frontArrowMat);
-    frontArrow.position.set(0, -0.1, 0.28);
+    frontArrow.position.set(0, -0.1, bbMaxZ + 0.14);
     frontArrow.visible = false;
     root.add(frontArrow);
 
-    // Selection ring around fixture
-    const ringGeo = this.trackGeo(new THREE.RingGeometry(0.24, 0.29, 24));
-    const selectionRing = new THREE.Mesh(ringGeo, this.selectMat);
-    selectionRing.rotation.x = -Math.PI * 0.5;
-    selectionRing.position.y = -0.22;
-    selectionRing.visible = false;
-    selectionRing.renderOrder = 999;
-    root.add(selectionRing);
+    // Professional 3D CAD corner-bracket selection outline hugging the fixture body
+    const bracketGeo = this.trackGeo(
+      createCornerBracketGeometry(bbMinX, bbMaxX, bbMinY, bbMaxY, bbMinZ, bbMaxZ)
+    );
+    const selectionOutline = new THREE.LineSegments(bracketGeo, this.selectLineMat);
+    selectionOutline.visible = false;
+    selectionOutline.renderOrder = 999;
+    root.add(selectionOutline);
 
     const pickKey: FixtureKey = {
       fixtureId: spec.fixtureId,
@@ -695,11 +1348,12 @@ export class FixtureRig {
       lensMaterial,
       pixelMaterials,
       beamAnchor,
-      selectionRing,
+      selectionOutline,
       currentState: createDefaultFixtureState(),
       worldPos: new THREE.Vector3(),
       worldDir: new THREE.Vector3(0, -1, 0),
       worldRight: new THREE.Vector3(1, 0, 0),
+      lensRadiusM,
       strobePhase: 0,
       poseDirty: true,
       labelEl,

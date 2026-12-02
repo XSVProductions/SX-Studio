@@ -164,18 +164,28 @@ void sxEvalStageLights(
     float effInner = mix( tanInner, tanOuter * 0.25, frost );
 
     float beamMask = 0.0;
+    bool isLinearPrism = ( flags & 8 ) != 0;
     if ( prismFacets > 1.5 ) {
       int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
-      float facetGain = 1.0 / sqrt( float( facets ) );
+      float facetGain = 1.0 / pow( float( facets ), 0.52 );
       float offsetTan = tan( prismSpread );
+      float facetOuter = tanOuter * 0.78;
+      float facetInner = effInner * 0.78;
       for ( int k = 0; k < 8; k++ ) {
         if ( k >= facets ) break;
-        float fa = prismRot + ( float( k ) / float( facets ) ) * 6.2831853;
-        vec2 fProj = localProj - vec2( cos( fa ), sin( fa ) ) * offsetTan;
+        vec2 fOffset;
+        if ( isLinearPrism ) {
+          float u = ( float( k ) / max( float( facets - 1 ), 1.0 ) ) * 2.0 - 1.0;
+          fOffset = vec2( cos( prismRot ), sin( prismRot ) ) * ( u * offsetTan );
+        } else {
+          float fa = prismRot + ( float( k ) / float( facets ) ) * 6.2831853;
+          fOffset = vec2( cos( fa ), sin( fa ) ) * offsetTan;
+        }
+        vec2 fProj = localProj - fOffset;
         float rTan = length( fProj );
-        float spot = 1.0 - smoothstep( effInner, tanOuter, rTan );
+        float spot = 1.0 - smoothstep( facetInner, facetOuter, rTan );
         if ( spot > 0.001 ) {
-          float g = sxSampleGobo( fProj, tanOuter, t5, t6.x, focusLod );
+          float g = sxSampleGobo( fProj, facetOuter, t5, t6.x, focusLod );
           beamMask += spot * g * facetGain;
         }
       }
@@ -199,10 +209,10 @@ void sxEvalStageLights(
       : 0.0;
     vec3 lightCol = mix( t3.rgb, t4.rgb, splitFactor );
 
-    // Smooth inverse-square attenuation with range window
+    // Smooth inverse-square attenuation with range window (supports wide 60x80 ft throws)
     float rangeRatio = clamp( dist / rangeM, 0.0, 1.0 );
     float window = 1.0 - rangeRatio * rangeRatio;
-    float atten = ( window * window ) / ( 1.0 + 0.16 * distSq );
+    float atten = ( window * window ) / ( 1.0 + 0.085 * distSq );
 
     vec3 radiance = lightCol * ( intensity * atten * beamMask * shadow );
     directDiff += radiance * ( ndotl * 0.31830989 ) * diffuseAlbedo;

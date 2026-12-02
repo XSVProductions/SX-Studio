@@ -34,6 +34,14 @@ declare global {
       getStats?: () => unknown;
       forceContextLoss?: () => void;
       setMockPhase?: (index: number | null) => void;
+      setPreviewStates?: (
+        statesByKey: Record<string, Partial<import('./protocol').FixtureDynamicState>>,
+        snap?: boolean
+      ) => void;
+      setCameraPose?: (
+        position: [number, number, number],
+        target: [number, number, number]
+      ) => void;
     };
   }
 }

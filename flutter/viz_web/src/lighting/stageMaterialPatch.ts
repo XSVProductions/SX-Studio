@@ -1,0 +1,276 @@
+import * as THREE from 'three';
+import { MAX_SHADOW_TILES } from './ShadowAtlas';
+
+export interface StageLightingUniforms {
+  uStageLightState: { value: THREE.DataTexture };
+  uStageLightCount: { value: number };
+  uGoboAtlas: { value: THREE.Texture };
+  uShadowAtlas: { value: THREE.Texture };
+  uShadowMatrices: { value: THREE.Matrix4[] };
+  uShadowsEnabled: { value: number };
+  uShadowTexelSize: { value: number };
+}
+
+const VERT_HEADER = /* glsl */ `
+varying vec3 vStageWorldPos;
+varying vec3 vStageWorldNormal;
+`;
+
+const VERT_BODY = /* glsl */ `
+{
+  vec4 sxWorldPos = vec4( transformed, 1.0 );
+  vec3 sxWorldNorm = objectNormal;
+  #ifdef USE_BATCHING
+    sxWorldPos = batchingMatrix * sxWorldPos;
+    sxWorldNorm = mat3( batchingMatrix ) * sxWorldNorm;
+  #endif
+  #ifdef USE_INSTANCING
+    sxWorldPos = instanceMatrix * sxWorldPos;
+    sxWorldNorm = mat3( instanceMatrix ) * sxWorldNorm;
+  #endif
+  sxWorldPos = modelMatrix * sxWorldPos;
+  vStageWorldPos = sxWorldPos.xyz;
+  vStageWorldNormal = normalize( mat3( modelMatrix ) * sxWorldNorm );
+}
+`;
+
+const FRAG_HEADER = /* glsl */ `
+uniform sampler2D uStageLightState;
+uniform int uStageLightCount;
+uniform sampler2D uGoboAtlas;
+uniform sampler2D uShadowAtlas;
+uniform mat4 uShadowMatrices[${MAX_SHADOW_TILES}];
+uniform float uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+varying vec3 vStageWorldPos;
+varying vec3 vStageWorldNormal;
+
+float sxSampleShadowTile( int tileIndex, vec3 worldPos, vec3 worldNormal, vec3 lightDir ) {
+  if ( uShadowsEnabled < 0.5 || tileIndex < 0 || tileIndex >= ${MAX_SHADOW_TILES} ) {
+    return 1.0;
+  }
+  vec3 biasedPos = worldPos + worldNormal * 0.035;
+  vec4 clip = uShadowMatrices[tileIndex] * vec4( biasedPos, 1.0 );
+  if ( clip.w <= 0.0001 ) return 1.0;
+  vec3 ndc = clip.xyz / clip.w;
+  vec2 tileUv = ndc.xy * 0.5 + 0.5;
+  float currentDepth = ndc.z * 0.5 + 0.5;
+  if ( tileUv.x <= 0.01 || tileUv.x >= 0.99 || tileUv.y <= 0.01 || tileUv.y >= 0.99 || currentDepth >= 1.0 ) {
+    return 1.0;
+  }
+
+  float col = float( tileIndex - ( tileIndex / 4 ) * 4 );
+  float row = float( tileIndex / 4 );
+  vec2 atlasUv = ( vec2( col, row ) + tileUv ) * 0.25;
+  float ndotl = max( dot( worldNormal, -lightDir ), 0.0 );
+  float bias = max( 0.0008, 0.003 * ( 1.0 - ndotl ) );
+
+  // 4-tap PCF for soft shadow edges
+  float o = uShadowTexelSize * 1.15;
+  float vis = 0.0;
+  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2( -o, -o ) ).r ) ? 1.0 : 0.0;
+  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2(  o, -o ) ).r ) ? 1.0 : 0.0;
+  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2( -o,  o ) ).r ) ? 1.0 : 0.0;
+  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2(  o,  o ) ).r ) ? 1.0 : 0.0;
+  return vis * 0.25;
+}
+
+float sxSampleGobo( vec2 localProj, float tanOuter, vec4 goboRect, float goboRot, float focusLod ) {
+  if ( goboRect.z <= 0.0001 ) {
+    return 1.0;
+  }
+  vec2 norm = localProj / max( tanOuter, 0.001 );
+  float r2 = dot( norm, norm );
+  if ( r2 > 1.0 ) return 0.0;
+
+  float c = cos( goboRot );
+  float s = sin( goboRot );
+  vec2 rot = vec2( norm.x * c - norm.y * s, norm.x * s + norm.y * c );
+  vec2 uv = rot * 0.5 + 0.5;
+  vec2 atlasUv = goboRect.xy + clamp( uv, 0.0, 1.0 ) * goboRect.zw;
+  return textureLod( uGoboAtlas, atlasUv, focusLod ).r;
+}
+
+void sxEvalStageLights(
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 viewDirW,
+  vec3 diffuseAlbedo,
+  vec3 specColor,
+  float roughness,
+  inout vec3 directDiff,
+  inout vec3 directSpec
+) {
+  float rough = clamp( roughness, 0.08, 1.0 );
+  float specPow = mix( 96.0, 6.0, rough * rough );
+  float specNorm = ( specPow + 8.0 ) / 25.13274;
+
+  for ( int i = 0; i < 64; i++ ) {
+    if ( i >= uStageLightCount ) break;
+
+    vec4 t0 = texelFetch( uStageLightState, ivec2( 0, i ), 0 );
+    float intensity = t0.w;
+    if ( intensity <= 0.001 ) continue;
+
+    vec4 t7 = texelFetch( uStageLightState, ivec2( 7, i ), 0 );
+    int flags = int( t7.w + 0.5 );
+    // Bit 0: throwsLight, Bit 1: strobeOn
+    if ( ( flags & 3 ) != 3 ) continue;
+
+    vec3 lPos = t0.xyz;
+    vec3 toFrag = worldPos - lPos;
+    float distSq = dot( toFrag, toFrag );
+    float rangeM = max( t7.y, 0.5 );
+    if ( distSq >= rangeM * rangeM || distSq < 0.0004 ) continue;
+
+    float dist = sqrt( distSq );
+    vec3 rayDir = toFrag / dist;
+    float ndotl = dot( worldNormal, -rayDir );
+    if ( ndotl <= 0.0 ) continue;
+
+    vec4 t1 = texelFetch( uStageLightState, ivec2( 1, i ), 0 );
+    vec3 beamDir = t1.xyz;
+    float cosOuter = t1.w;
+
+    vec4 t2 = texelFetch( uStageLightState, ivec2( 2, i ), 0 );
+    vec3 beamRight = t2.xyz;
+    float cosInner = t2.w;
+
+    vec4 t6 = texelFetch( uStageLightState, ivec2( 6, i ), 0 );
+    float prismFacets = t6.y;
+    float prismSpread = t6.z;
+    float prismRot = t6.w;
+
+    // Expand cull cone when multi-facet prism is active
+    float maxCosBound = prismFacets > 1.5
+      ? max( -0.2, cos( acos( clamp( cosOuter, -1.0, 1.0 ) ) + prismSpread ) )
+      : cosOuter;
+    float cosTheta = dot( rayDir, beamDir );
+    if ( cosTheta < maxCosBound ) continue;
+
+    vec3 beamUp = normalize( cross( beamDir, beamRight ) );
+    float zAxis = max( dot( toFrag, beamDir ), 0.01 );
+    vec2 localProj = vec2( dot( toFrag, beamRight ), dot( toFrag, beamUp ) ) / zAxis;
+
+    vec4 t3 = texelFetch( uStageLightState, ivec2( 3, i ), 0 );
+    vec4 t4 = texelFetch( uStageLightState, ivec2( 4, i ), 0 );
+    vec4 t5 = texelFetch( uStageLightState, ivec2( 5, i ), 0 );
+
+    float tanOuter = sqrt( max( 1.0 - cosOuter * cosOuter, 0.0001 ) ) / max( cosOuter, 0.05 );
+    float tanInner = sqrt( max( 1.0 - cosInner * cosInner, 0.0001 ) ) / max( cosInner, 0.05 );
+    float focusLod = t4.w;
+    float frost = t7.z;
+    float effInner = mix( tanInner, tanOuter * 0.25, frost );
+
+    float beamMask = 0.0;
+    if ( prismFacets > 1.5 ) {
+      int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
+      float facetGain = 1.0 / sqrt( float( facets ) );
+      float offsetTan = tan( prismSpread );
+      for ( int k = 0; k < 8; k++ ) {
+        if ( k >= facets ) break;
+        float fa = prismRot + ( float( k ) / float( facets ) ) * 6.2831853;
+        vec2 fProj = localProj - vec2( cos( fa ), sin( fa ) ) * offsetTan;
+        float rTan = length( fProj );
+        float spot = 1.0 - smoothstep( effInner, tanOuter, rTan );
+        if ( spot > 0.001 ) {
+          float g = sxSampleGobo( fProj, tanOuter, t5, t6.x, focusLod );
+          beamMask += spot * g * facetGain;
+        }
+      }
+    } else {
+      float rTan = length( localProj );
+      float spot = 1.0 - smoothstep( effInner, tanOuter, rTan );
+      float g = sxSampleGobo( localProj, tanOuter, t5, t6.x, focusLod );
+      beamMask = spot * g;
+    }
+
+    if ( beamMask <= 0.001 ) continue;
+
+    // Shadow atlas lookup (slots 0..15)
+    int shadowTile = int( floor( t7.x + 0.5 ) );
+    float shadow = sxSampleShadowTile( shadowTile, worldPos, worldNormal, rayDir );
+    if ( shadow <= 0.001 ) continue;
+
+    // Split colour wheel interpolation across local X axis
+    float splitFactor = t3.w > 0.01
+      ? smoothstep( -tanOuter * 0.12, tanOuter * 0.12, localProj.x ) * clamp( t3.w * 2.0, 0.0, 1.0 )
+      : 0.0;
+    vec3 lightCol = mix( t3.rgb, t4.rgb, splitFactor );
+
+    // Smooth inverse-square attenuation with range window
+    float rangeRatio = clamp( dist / rangeM, 0.0, 1.0 );
+    float window = 1.0 - rangeRatio * rangeRatio;
+    float atten = ( window * window ) / ( 1.0 + 0.16 * distSq );
+
+    vec3 radiance = lightCol * ( intensity * atten * beamMask * shadow );
+    directDiff += radiance * ( ndotl * 0.31830989 ) * diffuseAlbedo;
+
+    vec3 halfVec = normalize( -rayDir + viewDirW );
+    float ndoth = max( dot( worldNormal, halfVec ), 0.0 );
+    float specAmt = pow( ndoth, specPow ) * specNorm * ndotl;
+    directSpec += radiance * specAmt * specColor;
+  }
+}
+`;
+
+const FRAG_INJECT = /* glsl */ `
+#include <lights_fragment_end>
+{
+  vec3 sxNormalW = normalize( vStageWorldNormal );
+  if ( !gl_FrontFacing ) sxNormalW = -sxNormalW;
+  vec3 sxViewDirW = normalize( cameraPosition - vStageWorldPos );
+  sxEvalStageLights(
+    vStageWorldPos,
+    sxNormalW,
+    sxViewDirW,
+    material.diffuseColor,
+    material.specularColor,
+    material.roughness,
+    reflectedLight.directDiffuse,
+    reflectedLight.directSpecular
+  );
+}
+`;
+
+/**
+ * Isolated single shader-patch module for Three.js MeshStandardMaterial.
+ * Injects StageLightSystem direct spot + gobo + prism + shadow lighting
+ * using the 8x64 RGBA32F NearestFilter state texture (2 texture units total).
+ */
+export function patchStageMaterial(
+  material: THREE.MeshStandardMaterial,
+  uniforms: StageLightingUniforms
+): void {
+  if (material.userData.sxStagePatched) {
+    return;
+  }
+  material.userData.sxStagePatched = true;
+  material.customProgramCacheKey = () => 'sx_stage_pbr_v1';
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uStageLightState = uniforms.uStageLightState;
+    shader.uniforms.uStageLightCount = uniforms.uStageLightCount;
+    shader.uniforms.uGoboAtlas = uniforms.uGoboAtlas;
+    shader.uniforms.uShadowAtlas = uniforms.uShadowAtlas;
+    shader.uniforms.uShadowMatrices = uniforms.uShadowMatrices;
+    shader.uniforms.uShadowsEnabled = uniforms.uShadowsEnabled;
+    shader.uniforms.uShadowTexelSize = uniforms.uShadowTexelSize;
+
+    shader.vertexShader =
+      VERT_HEADER +
+      shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>\n${VERT_BODY}`
+      );
+
+    shader.fragmentShader =
+      FRAG_HEADER +
+      shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        FRAG_INJECT
+      );
+  };
+  material.needsUpdate = true;
+}

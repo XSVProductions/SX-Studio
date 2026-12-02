@@ -1,0 +1,445 @@
+import * as THREE from 'three';
+import type { QualityTier } from '../protocol';
+import type { VolumetricBeams } from './VolumetricBeams';
+
+const FULLSCREEN_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4( position.xy, 0.0, 1.0 );
+}
+`;
+
+// Soft-threshold bright pass for bloom
+const BRIGHT_FRAG = /* glsl */ `
+uniform sampler2D uInput;
+uniform float uThreshold;
+uniform float uKnee;
+varying vec2 vUv;
+
+void main() {
+  vec3 c = texture2D( uInput, vUv ).rgb;
+  float br = max( c.r, max( c.g, c.b ) );
+  float soft = br - uThreshold + uKnee;
+  soft = clamp( soft, 0.0, 2.0 * uKnee );
+  soft = soft * soft / max( 4.0 * uKnee, 0.0001 );
+  float contrib = max( soft, br - uThreshold ) / max( br, 0.0001 );
+  gl_FragColor = vec4( c * max( contrib, 0.0 ), 1.0 );
+}
+`;
+
+// Dual-Kawase 5-tap downsample
+const DOWNSAMPLE_FRAG = /* glsl */ `
+uniform sampler2D uInput;
+uniform vec2 uTexelSize;
+varying vec2 vUv;
+
+void main() {
+  vec2 o = uTexelSize * 1.25;
+  vec3 c = texture2D( uInput, vUv ).rgb * 0.5;
+  c += texture2D( uInput, vUv + vec2( -o.x, -o.y ) ).rgb * 0.125;
+  c += texture2D( uInput, vUv + vec2(  o.x, -o.y ) ).rgb * 0.125;
+  c += texture2D( uInput, vUv + vec2( -o.x,  o.y ) ).rgb * 0.125;
+  c += texture2D( uInput, vUv + vec2(  o.x,  o.y ) ).rgb * 0.125;
+  gl_FragColor = vec4( c, 1.0 );
+}
+`;
+
+// Dual-Kawase tent upsample + additive blend with previous mip
+const UPSAMPLE_FRAG = /* glsl */ `
+uniform sampler2D uInput;
+uniform sampler2D uHigher;
+uniform vec2 uTexelSize;
+uniform float uBlend;
+varying vec2 vUv;
+
+void main() {
+  vec2 o = uTexelSize * 1.4;
+  vec3 up = texture2D( uInput, vUv + vec2( -o.x, -o.y ) ).rgb * 0.125;
+  up += texture2D( uInput, vUv + vec2(  o.x, -o.y ) ).rgb * 0.125;
+  up += texture2D( uInput, vUv + vec2( -o.x,  o.y ) ).rgb * 0.125;
+  up += texture2D( uInput, vUv + vec2(  o.x,  o.y ) ).rgb * 0.125;
+  up += texture2D( uInput, vUv ).rgb * 0.5;
+  vec3 hi = texture2D( uHigher, vUv ).rgb;
+  gl_FragColor = vec4( hi + up * uBlend, 1.0 );
+}
+`;
+
+// Final composite: HDR scene + optional Ultra volumetrics + Bloom + AgX tone mapping + sRGB encode
+const COMPOSITE_FRAG = /* glsl */ `
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform sampler2D uVolumetric;
+uniform float uUseVolumetric;
+uniform float uBloomStrength;
+uniform float uExposure;
+varying vec2 vUv;
+
+vec3 agxDefaultContrastApprox( vec3 x ) {
+  vec3 x2 = x * x;
+  vec3 x4 = x2 * x2;
+  return + 15.5     * x4 * x2
+         - 40.14    * x4 * x
+         + 31.96    * x4
+         - 6.868    * x2 * x
+         + 0.4298   * x2
+         + 0.1191   * x
+         - 0.00232;
+}
+
+vec3 agxToneMap( vec3 val ) {
+  const mat3 agxMat = mat3(
+    0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+    0.0784335999999992, 0.878468636469772, 0.0784336,
+    0.0792237451477643, 0.0791661274605434, 0.879142973793104
+  );
+  const mat3 agxMatInv = mat3(
+    1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+    -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+    -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+  );
+
+  val = max( val, vec3( 0.0 ) );
+  val = agxMat * val;
+  val = clamp( log2( max( val, vec3( 1e-6 ) ) ), -12.47393, 4.026069 );
+  val = ( val - ( -12.47393 ) ) / ( 4.026069 - ( -12.47393 ) );
+  val = agxDefaultContrastApprox( val );
+  val = agxMatInv * val;
+  return clamp( val, 0.0, 1.0 );
+}
+
+vec3 linearToSrgb( vec3 c ) {
+  vec3 lo = c * 12.92;
+  vec3 hi = 1.055 * pow( max( c, vec3( 0.0 ) ), vec3( 1.0 / 2.4 ) ) - 0.055;
+  return mix( lo, hi, step( vec3( 0.0031308 ), c ) );
+}
+
+void main() {
+  vec3 hdr = texture2D( uScene, vUv ).rgb;
+  if ( uUseVolumetric > 0.5 ) {
+    hdr += texture2D( uVolumetric, vUv ).rgb;
+  }
+  vec3 bloom = texture2D( uBloom, vUv ).rgb;
+  hdr += bloom * uBloomStrength;
+  hdr *= uExposure;
+
+  vec3 mapped = agxToneMap( hdr );
+  gl_FragColor = vec4( linearToSrgb( mapped ), 1.0 );
+}
+`;
+
+/**
+ * Tiered post-processing pipeline:
+ * - Lite: direct LDR render to default backbuffer (0 FBOs, protects mobile GPU memory)
+ * - Balanced: RGBA16F HDR target + 5-mip Bloom + AgX tone mapping
+ * - Ultra: RGBA16F HDR target + DepthTexture + half-res volumetric composite + 7-mip Bloom + AgX
+ */
+export class PostPipeline {
+  private tier: QualityTier = 'balanced';
+  private width = 1;
+  private height = 1;
+  private exposure = 1.12;
+  private halfFloatSupported = true;
+
+  private hdrTarget: THREE.WebGLRenderTarget | null = null;
+  private hdrDepthTex: THREE.DepthTexture | null = null;
+  private volTarget: THREE.WebGLRenderTarget | null = null;
+  private bloomDownTargets: THREE.WebGLRenderTarget[] = [];
+  private bloomUpTargets: THREE.WebGLRenderTarget[] = [];
+
+  private readonly quadScene = new THREE.Scene();
+  private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private readonly quadGeo = new THREE.PlaneGeometry(2, 2);
+  private readonly quadMesh: THREE.Mesh;
+
+  private readonly brightMat: THREE.ShaderMaterial;
+  private readonly downMat: THREE.ShaderMaterial;
+  private readonly upMat: THREE.ShaderMaterial;
+  private readonly compositeMat: THREE.ShaderMaterial;
+  private readonly dummyTex: THREE.DataTexture;
+
+  constructor(halfFloatSupported: boolean) {
+    this.halfFloatSupported = halfFloatSupported;
+
+    this.dummyTex = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 255]),
+      1,
+      1,
+      THREE.RGBAFormat
+    );
+    this.dummyTex.needsUpdate = true;
+
+    this.brightMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: BRIGHT_FRAG,
+      uniforms: {
+        uInput: { value: this.dummyTex },
+        uThreshold: { value: 0.92 },
+        uKnee: { value: 0.45 },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.downMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: DOWNSAMPLE_FRAG,
+      uniforms: {
+        uInput: { value: this.dummyTex },
+        uTexelSize: { value: new THREE.Vector2(1, 1) },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.upMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: UPSAMPLE_FRAG,
+      uniforms: {
+        uInput: { value: this.dummyTex },
+        uHigher: { value: this.dummyTex },
+        uTexelSize: { value: new THREE.Vector2(1, 1) },
+        uBlend: { value: 0.85 },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.compositeMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: COMPOSITE_FRAG,
+      uniforms: {
+        uScene: { value: this.dummyTex },
+        uBloom: { value: this.dummyTex },
+        uVolumetric: { value: this.dummyTex },
+        uUseVolumetric: { value: 0 },
+        uBloomStrength: { value: 0.34 },
+        uExposure: { value: this.exposure },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.quadMesh = new THREE.Mesh(this.quadGeo, this.compositeMat);
+    this.quadMesh.frustumCulled = false;
+    this.quadScene.add(this.quadMesh);
+  }
+
+  public setExposure(exposure: number): void {
+    this.exposure = Math.max(0.2, Math.min(3.0, exposure));
+    this.compositeMat.uniforms.uExposure.value = this.exposure;
+  }
+
+  public setTier(tier: QualityTier, width: number, height: number): void {
+    const changed = tier !== this.tier || width !== this.width || height !== this.height;
+    this.tier = tier;
+    this.width = Math.max(2, Math.floor(width));
+    this.height = Math.max(2, Math.floor(height));
+    if (changed) {
+      this.rebuildTargets();
+    }
+  }
+
+  public resize(width: number, height: number): void {
+    const w = Math.max(2, Math.floor(width));
+    const h = Math.max(2, Math.floor(height));
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    if (this.tier !== 'lite') {
+      this.rebuildTargets();
+    }
+  }
+
+  public render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    beams: VolumetricBeams
+  ): void {
+    // Lite tier or devices without half-float FBO support: direct LDR backbuffer render
+    if (this.tier === 'lite' || !this.hdrTarget || this.bloomDownTargets.length === 0) {
+      renderer.toneMapping = THREE.AgXToneMapping;
+      renderer.toneMappingExposure = this.exposure;
+      renderer.setRenderTarget(null);
+      renderer.clear(true, true, false);
+      renderer.render(scene, camera);
+      return;
+    }
+
+    // Balanced / Ultra: linear HDR into RGBA16F target (tone mapping applied in composite)
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setRenderTarget(this.hdrTarget);
+    renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+
+    // Ultra: half-res volumetric beam raymarching with scene depth occlusion
+    let useVol = false;
+    if (this.tier === 'ultra' && this.volTarget && this.hdrDepthTex) {
+      beams.renderUltraPass(renderer, camera, this.volTarget, this.hdrDepthTex);
+      useVol = true;
+    }
+
+    // Bloom bright pass -> mip 0
+    this.brightMat.uniforms.uInput.value = this.hdrTarget.texture;
+    this.renderPass(renderer, this.brightMat, this.bloomDownTargets[0]);
+
+    // Progressive downsample chain
+    for (let i = 1; i < this.bloomDownTargets.length; i++) {
+      const prev = this.bloomDownTargets[i - 1];
+      const cur = this.bloomDownTargets[i];
+      this.downMat.uniforms.uInput.value = prev.texture;
+      (this.downMat.uniforms.uTexelSize.value as THREE.Vector2).set(
+        1 / prev.width,
+        1 / prev.height
+      );
+      this.renderPass(renderer, this.downMat, cur);
+    }
+
+    // Progressive upsample + accumulate chain
+    const lastIdx = this.bloomDownTargets.length - 1;
+    let bloomTex: THREE.Texture = this.bloomDownTargets[lastIdx].texture;
+    for (let i = lastIdx - 1; i >= 0; i--) {
+      const higher = this.bloomDownTargets[i];
+      const dst = this.bloomUpTargets[i];
+      const srcTarget =
+        i === lastIdx - 1 ? this.bloomDownTargets[lastIdx] : this.bloomUpTargets[i + 1];
+      this.upMat.uniforms.uInput.value = srcTarget.texture;
+      this.upMat.uniforms.uHigher.value = higher.texture;
+      (this.upMat.uniforms.uTexelSize.value as THREE.Vector2).set(
+        1 / srcTarget.width,
+        1 / srcTarget.height
+      );
+      this.renderPass(renderer, this.upMat, dst);
+      bloomTex = dst.texture;
+    }
+
+    // Final AgX composite to default backbuffer
+    this.compositeMat.uniforms.uScene.value = this.hdrTarget.texture;
+    this.compositeMat.uniforms.uBloom.value = bloomTex;
+    this.compositeMat.uniforms.uVolumetric.value = useVol
+      ? this.volTarget!.texture
+      : this.dummyTex;
+    this.compositeMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
+    this.compositeMat.uniforms.uBloomStrength.value =
+      this.tier === 'ultra' ? 0.36 : 0.3;
+    this.compositeMat.uniforms.uExposure.value = this.exposure;
+
+    this.renderPass(renderer, this.compositeMat, null);
+  }
+
+  public dispose(): void {
+    this.disposeTargets();
+    this.quadGeo.dispose();
+    this.brightMat.dispose();
+    this.downMat.dispose();
+    this.upMat.dispose();
+    this.compositeMat.dispose();
+    this.dummyTex.dispose();
+  }
+
+  private renderPass(
+    renderer: THREE.WebGLRenderer,
+    material: THREE.Material,
+    target: THREE.WebGLRenderTarget | null
+  ): void {
+    this.quadMesh.material = material;
+    renderer.setRenderTarget(target);
+    renderer.render(this.quadScene, this.quadCamera);
+  }
+
+  private rebuildTargets(): void {
+    this.disposeTargets();
+    if (this.tier === 'lite') {
+      return;
+    }
+
+    const texType = this.halfFloatSupported
+      ? THREE.HalfFloatType
+      : THREE.UnsignedByteType;
+
+    // Main HDR scene target
+    if (this.tier === 'ultra') {
+      this.hdrDepthTex = new THREE.DepthTexture(this.width, this.height);
+      this.hdrDepthTex.format = THREE.DepthFormat;
+      this.hdrDepthTex.type = THREE.UnsignedIntType;
+      this.hdrDepthTex.minFilter = THREE.NearestFilter;
+      this.hdrDepthTex.magFilter = THREE.NearestFilter;
+    }
+
+    this.hdrTarget = new THREE.WebGLRenderTarget(this.width, this.height, {
+      type: texType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture: this.hdrDepthTex ?? undefined,
+    });
+
+    // Half-res volumetric raymarch buffer for Ultra
+    if (this.tier === 'ultra') {
+      const vw = Math.max(2, Math.floor(this.width * 0.5));
+      const vh = Math.max(2, Math.floor(this.height * 0.5));
+      this.volTarget = new THREE.WebGLRenderTarget(vw, vh, {
+        type: texType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+    }
+
+    // 5-mip Bloom on Balanced, 7-mip Bloom on Ultra
+    const mipCount = this.tier === 'ultra' ? 7 : 5;
+    let mw = Math.max(2, Math.floor(this.width * 0.5));
+    let mh = Math.max(2, Math.floor(this.height * 0.5));
+
+    for (let i = 0; i < mipCount; i++) {
+      this.bloomDownTargets.push(
+        new THREE.WebGLRenderTarget(mw, mh, {
+          type: texType,
+          format: THREE.RGBAFormat,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          depthBuffer: false,
+          stencilBuffer: false,
+        })
+      );
+      if (i < mipCount - 1) {
+        this.bloomUpTargets.push(
+          new THREE.WebGLRenderTarget(mw, mh, {
+            type: texType,
+            format: THREE.RGBAFormat,
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            depthBuffer: false,
+            stencilBuffer: false,
+          })
+        );
+      }
+      mw = Math.max(2, Math.floor(mw * 0.5));
+      mh = Math.max(2, Math.floor(mh * 0.5));
+    }
+  }
+
+  private disposeTargets(): void {
+    if (this.hdrDepthTex) {
+      this.hdrDepthTex.dispose();
+      this.hdrDepthTex = null;
+    }
+    if (this.hdrTarget) {
+      this.hdrTarget.dispose();
+      this.hdrTarget = null;
+    }
+    if (this.volTarget) {
+      this.volTarget.dispose();
+      this.volTarget = null;
+    }
+    for (const t of this.bloomDownTargets) t.dispose();
+    for (const t of this.bloomUpTargets) t.dispose();
+    this.bloomDownTargets.length = 0;
+    this.bloomUpTargets.length = 0;
+  }
+}

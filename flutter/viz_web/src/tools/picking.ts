@@ -1,0 +1,113 @@
+import * as THREE from 'three';
+import type { FixtureKey } from '../protocol';
+
+export type FixturePickHandler = (
+  fixtureId: string,
+  member: number,
+  additive: boolean
+) => void;
+
+const CLICK_MOVE_THRESHOLD_PX = 5;
+
+/**
+ * DPI-safe 3D fixture raycast picker.
+ * Always maps pointer events through canvas.getBoundingClientRect() in CSS pixels,
+ * so clicks land on the exact fixture at 100%, 125%, and 150% display scaling.
+ */
+export class FixturePicker {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly camera: THREE.Camera;
+  private readonly getPickables: () => THREE.Object3D[];
+  private readonly onPick: FixturePickHandler;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
+
+  private downX = 0;
+  private downY = 0;
+  private pointerDown = false;
+  private enabled = true;
+
+  private readonly onPointerDownBound: (ev: PointerEvent) => void;
+  private readonly onPointerUpBound: (ev: PointerEvent) => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    camera: THREE.Camera,
+    getPickables: () => THREE.Object3D[],
+    onPick: FixturePickHandler
+  ) {
+    this.canvas = canvas;
+    this.camera = camera;
+    this.getPickables = getPickables;
+    this.onPick = onPick;
+
+    this.onPointerDownBound = (ev: PointerEvent) => {
+      if (!this.enabled || ev.button !== 0) return;
+      this.pointerDown = true;
+      this.downX = ev.clientX;
+      this.downY = ev.clientY;
+    };
+
+    this.onPointerUpBound = (ev: PointerEvent) => {
+      if (!this.enabled || !this.pointerDown || ev.button !== 0) return;
+      this.pointerDown = false;
+      const dist = Math.hypot(ev.clientX - this.downX, ev.clientY - this.downY);
+      if (dist > CLICK_MOVE_THRESHOLD_PX) {
+        return;
+      }
+      this.pickAtClientCoords(
+        ev.clientX,
+        ev.clientY,
+        ev.shiftKey || ev.ctrlKey || ev.metaKey
+      );
+    };
+
+    this.canvas.addEventListener('pointerdown', this.onPointerDownBound);
+    this.canvas.addEventListener('pointerup', this.onPointerUpBound);
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+  }
+
+  public pickAtClientCoords(
+    clientX: number,
+    clientY: number,
+    additive: boolean
+  ): FixtureKey | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.getPickables(), true);
+
+    for (const hit of hits) {
+      const key = this.findFixtureKey(hit.object);
+      if (key) {
+        this.onPick(key.fixtureId, key.member, additive);
+        return key;
+      }
+    }
+    return null;
+  }
+
+  public dispose(): void {
+    this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+    this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
+  }
+
+  private findFixtureKey(obj: THREE.Object3D | null): FixtureKey | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const k = cur.userData?.fixtureKey as FixtureKey | undefined;
+      if (k && typeof k.fixtureId === 'string') {
+        return k;
+      }
+      cur = cur.parent;
+    }
+    return null;
+  }
+}

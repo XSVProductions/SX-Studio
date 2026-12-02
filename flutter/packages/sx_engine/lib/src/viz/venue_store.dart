@@ -42,6 +42,7 @@ class VizVenueGeometry {
     _indexed(venue.focusPoints, (f) => f.id);
     _indexed(venue.cameras, (c) => c.id);
     _indexed(venue.objects, (object) => object.id);
+    _indexed(venue.mvrFixtures, (fixture) => fixture.uuid);
     for (final rig in venue.rigs) {
       for (final placement in rig.placements.values) {
         placementPose(placement);

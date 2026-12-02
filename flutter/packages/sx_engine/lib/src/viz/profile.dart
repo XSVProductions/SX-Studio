@@ -6,6 +6,7 @@ import 'package:sx_api/sx_api.dart';
 import '../dmx/dmx_output.dart' show dmxFrameSize;
 import '../library/ofl_library.dart';
 import 'frame.dart';
+import 'gdtf.dart';
 
 /// A single inclusive range in an SX fixture function table.
 typedef VizFunction = ({String name, int lower, int upper});
@@ -26,13 +27,15 @@ class VizProfile {
     this.minBeam,
     this.maxBeam,
     this._physical, {
+    VizGdtf? gdtf,
     required bool reversePan,
     required bool reverseTilt,
-  }) : _reversePan = reversePan,
+  }) : _gdtf = gdtf,
+       _reversePan = reversePan,
        _reverseTilt = reverseTilt,
        _wheels = [
          for (final (ix, channel) in channels.indexed)
-           if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges),
+           if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges, gdtf?.wheels[ix]),
        ].take(2).toList() {
     for (final (index, channel) in channels.indexed) {
       (_offsets[channel.name] ??= []).add(index);
@@ -45,7 +48,7 @@ class VizProfile {
     _dimFine = _first(const ['udimmer', 'dimmer_fine', 'fine_dimmer']);
     _zoom = _first(const ['zoom', 'beam_zoom']);
     _shutter = _first(const ['shutter', 'strobe', 'strobe_dimmer', 'strobe_effect', 'rgb_mode_strobe_speed']);
-    _prisms = _Prism.fromChannels(channels);
+    _prisms = _Prism.fromChannels(channels, gdtf?.prisms ?? const []);
     mixer = ['cyan', 'magenta', 'yellow'].any(_offsets.containsKey) && !['red', 'green', 'blue'].any(_offsets.containsKey)
         ? 'cmy'
         : ['red', 'green', 'blue', 'white', 'amber', 'uv'].any(_offsets.containsKey)
@@ -59,7 +62,7 @@ class VizProfile {
   }
 
   /// Reads channel occurrences in order. Duplicate names retain their offsets.
-  factory VizProfile.parse(String name, List<String> lines, {OflFixture? physical}) {
+  factory VizProfile.parse(String name, List<String> lines, {OflFixture? physical, VizGdtf? gdtf}) {
     final channels = <VizChannel>[], attributes = <String, String>{};
     for (final line in lines) {
       final property = _property.firstMatch(line);
@@ -103,10 +106,16 @@ class VizProfile {
       return value != null && value.isFinite && value > 0 && value <= max ? value : fallback;
     }
 
-    final beam = physical?.beamAngle ?? angle('viewanglebeam', moving ? 24 : 35, 160);
+    final beam = gdtf?.beam ?? physical?.beamAngle ?? angle('viewanglebeam', moving ? 24 : 35, 160);
     // The single nominal angle in an SX profile does not give a zoom range.
     final zoom = channels.any((c) => c.name == 'zoom' || c.name == 'beam_zoom');
-    final minBeam = zoom && physical?.minBeamAngle != beam ? physical?.minBeamAngle ?? math.min(beam, 4) : beam;
+    final gdtfZoom = gdtf?.zoom;
+    final matchingZoom = gdtfZoom != null && channels.indexWhere((c) => c.name == 'zoom' || c.name == 'beam_zoom') == gdtfZoom.offset;
+    final minBeam = matchingZoom
+        ? math.min(gdtfZoom.from, gdtfZoom.to)
+        : zoom && physical?.minBeamAngle != beam
+        ? physical?.minBeamAngle ?? math.min(beam, 4)
+        : beam;
     return VizProfile._(
       name,
       channels,
@@ -115,8 +124,9 @@ class VizProfile {
       physical?.panAngle ?? angle('viewanglepan', 540, 1440),
       physical?.tiltAngle ?? angle('viewangletilt', 270, 720),
       minBeam,
-      beam,
+      matchingZoom ? math.max(gdtfZoom.from, gdtfZoom.to) : beam,
       physical,
+      gdtf: gdtf,
       reversePan: const ['true', '1', 'yes'].contains(attributes['viewreversepan']?.toLowerCase()),
       reverseTilt: const ['true', '1', 'yes'].contains(attributes['viewreversetilt']?.toLowerCase()),
     );
@@ -133,6 +143,7 @@ class VizProfile {
   final List<_Wheel> _wheels;
   late final List<_Prism> _prisms;
   final OflFixture? _physical;
+  final VizGdtf? _gdtf;
   final _offsets = <String, List<int>>{};
   late final int? _pan, _panFine, _tilt, _tiltFine, _dim, _dimFine, _zoom, _shutter;
   late final String mixer;
@@ -172,6 +183,7 @@ class VizProfile {
   }
 
   List<double> get _size {
+    if (_gdtf?.size case final size?) return vizVectorJson(size);
     if (_physical?.sizeMm case final size?) return [size.x / 1000, size.y / 1000, size.z / 1000];
     return switch (category) {
       'moving_head' => [.36, .60, .34],
@@ -193,15 +205,26 @@ class VizProfile {
     'tiltRangeDeg': _tilt == null ? 0 : tiltRange,
     'minBeamDeg': minBeam,
     'maxBeamDeg': maxBeam,
-    'maxFlux': _physical?.lumens ?? (category == 'moving_head' ? 14000 : 3100),
+    'maxFlux': _gdtf?.lumens ?? _physical?.lumens ?? (category == 'moving_head' ? 14000 : 3100),
     'rangeM': category == 'moving_head' ? 30 : 14,
     'castsShadow': category == 'moving_head' || category == 'wash',
     'throwsLight': channels.isNotEmpty,
     'pixelCount': pixelCount,
     'mixer': mixer,
-    'source': _physical == null || [_physical.sizeMm, _physical.lumens, _physical.beamAngle, _physical.panAngle, _physical.tiltAngle].every((v) => v == null)
+    'source': _gdtf != null
+        ? 'gdtf'
+        : _physical == null || [_physical.sizeMm, _physical.lumens, _physical.beamAngle, _physical.panAngle, _physical.tiltAngle].every((v) => v == null)
         ? 'fallback'
         : 'ofl',
+    if (_gdtf case final fixture?)
+      'gdtf': {
+        'name': fixture.name,
+        'mode': fixture.mode,
+        'beamAngleDeg': ?fixture.beam,
+        'weightKg': ?fixture.kilograms,
+        'powerWatts': ?fixture.watts,
+        'meshes': fixture.meshes,
+      },
     'wheel1': _wheels.isEmpty ? [] : _wheels[0].appearance,
     'wheel2': _wheels.length < 2 ? [] : _wheels[1].appearance,
   };
@@ -229,6 +252,7 @@ class VizProfile {
     final shutter = _shutter == null ? _open : _shutterAt(channels[_shutter], get(_shutter));
     final anchor = clock.update(shutter.mode, shutter.rate, nowMs);
     final zoom = _zoom;
+    final gdtfZoom = _gdtf?.zoom;
     _PrismSetting? prism;
     for (final channel in _prisms) {
       prism = channel.at(get);
@@ -240,7 +264,11 @@ class VizProfile {
       tiltDeg: axis(_tilt, _tiltFine, tiltRange),
       dimmer: _dim == null ? 1 : fraction(_dim, _dimFine),
       mix: [for (final offsets in _mix) offsets.isEmpty ? 0 : offsets.fold(0, (sum, index) => sum + get(index)) / (255 * offsets.length)],
-      beamDeg: zoom == null ? maxBeam : maxBeam + (minBeam - maxBeam) * fraction(zoom, null),
+      beamDeg: zoom == null
+          ? maxBeam
+          : gdtfZoom != null && gdtfZoom.offset == zoom
+          ? gdtfZoom.from + (gdtfZoom.to - gdtfZoom.from) * fraction(zoom, null)
+          : maxBeam + (minBeam - maxBeam) * fraction(zoom, null),
       wheel1: _wheels.isEmpty ? vizNoWheel : _wheels[0].at(get(_wheels[0].offset)),
       wheel2: _wheels.length < 2 ? vizNoWheel : _wheels[1].at(get(_wheels[1].offset)),
       shutter: shutter.mode,
@@ -258,12 +286,12 @@ class VizProfile {
 typedef _PrismSetting = ({int facets, bool linear, double spread, int rpm});
 
 class _Prism {
-  _Prism(this.offset, VizChannel channel, this.spinOffset, VizChannel? spinChannel) {
+  _Prism(this.offset, VizChannel channel, this.spinOffset, VizChannel? spinChannel, List<GdtfPrism> gdtf) {
     final channelName = snake(channel.name);
     final named = channel.ranges.map((range) => snake(range.name)).where(_facetToken.hasMatch).firstOrNull;
     final defaultLinear = channelName.contains('linear') || (named?.contains('linear') ?? false);
     final defaultFacets = _facets(channelName) ?? (named == null ? null : _facets(named)) ?? (defaultLinear ? 6 : 8);
-    for (final range in channel.ranges) {
+    for (final range in gdtf.isEmpty ? channel.ranges : const <VizFunction>[]) {
       final name = snake(range.name);
       final facets = _facets(name) ?? defaultFacets;
       if (_off.hasMatch(name) || facets < 2 || !_inserted.hasMatch(name)) continue;
@@ -271,6 +299,11 @@ class _Prism {
       final spread = double.tryParse(_spread.firstMatch(range.name)?[1] ?? '') ?? 0;
       for (var value = range.lower; value <= range.upper; value++) {
         _settings[value] = (facets: facets, linear: linear, spread: spread, rpm: _rpm(name, range, value));
+      }
+    }
+    for (final range in gdtf) {
+      for (var value = range.low; value <= range.high; value++) {
+        _settings[value] = (facets: range.facets, linear: range.linear, spread: range.spread, rpm: 0);
       }
     }
     for (final range in spinChannel?.ranges ?? const <VizFunction>[]) {
@@ -305,7 +338,7 @@ class _Prism {
     return sign * (fixed ?? estimate);
   }
 
-  static List<_Prism> fromChannels(List<VizChannel> channels) {
+  static List<_Prism> fromChannels(List<VizChannel> channels, List<GdtfPrism> gdtf) {
     final inserts = <int>[], rotations = <int>[];
     for (final (index, channel) in channels.indexed) {
       if (!_prism.hasMatch(channel.name) || _fine.hasMatch(channel.name)) continue;
@@ -313,7 +346,10 @@ class _Prism {
     }
     return [
       for (final (index, offset) in inserts.indexed)
-        _Prism(offset, channels[offset], rotations.elementAtOrNull(index), index < rotations.length ? channels[rotations[index]] : null),
+        _Prism(offset, channels[offset], rotations.elementAtOrNull(index), index < rotations.length ? channels[rotations[index]] : null, [
+          for (final range in gdtf)
+            if (range.offset == offset) range,
+        ]),
     ];
   }
 
@@ -372,18 +408,20 @@ class VizShutterClock {
 }
 
 class _Wheel {
-  _Wheel(this.offset, List<VizFunction> ranges) {
+  _Wheel(this.offset, List<VizFunction> ranges, List<GdtfColor>? gdtf) {
+    if (gdtf != null) {
+      for (final range in gdtf) {
+        _add(range.rgb, null, range.low, range.high);
+      }
+      return;
+    }
     for (final range in ranges) {
       final names = range.name.split(RegExp(r'[/+]'));
       final firstNamed = _colour(names.first);
       final first = firstNamed ?? _colour(names.last);
       if (first == null) continue;
       final second = names.length > 1 && firstNamed != null ? _colour(names.last) : null;
-      final id = appearance.length;
-      appearance.add({'id': id, 'colorA': first, 'colorB': second ?? first, 'splitMix': second == null ? 0 : .5});
-      for (var i = range.lower; i <= range.upper; i++) {
-        _map[i] = id;
-      }
+      _add(first, second, range.lower, range.upper);
     }
   }
 
@@ -392,6 +430,14 @@ class _Wheel {
   final _map = List.filled(256, vizNoWheel);
 
   int at(int value) => _map[value];
+
+  void _add(List<double> first, List<double>? second, int low, int high) {
+    final id = appearance.length;
+    appearance.add({'id': id, 'colorA': first, 'colorB': second ?? first, 'splitMix': second == null ? 0 : .5});
+    for (var i = low; i <= high; i++) {
+      _map[i] = id;
+    }
+  }
 }
 
 const _white = [1.0, 1.0, 1.0];

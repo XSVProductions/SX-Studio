@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
@@ -10,7 +11,9 @@ import '../../show/show_env.dart';
 import '../../show/text_files.dart';
 import '../../viz/aim.dart';
 import '../../viz/frame.dart';
+import '../../viz/gdtf.dart';
 import '../../viz/model_store.dart';
+import '../../viz/mvr.dart';
 import '../../viz/network_input.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
@@ -20,6 +23,8 @@ import '../engine.dart';
 void registerVizRoutes(Engine e) {
   final venues = VizVenueStore(e.settingsFolder);
   final models = VizModelStore(e.settingsFolder);
+  final gdtf = VizGdtfStore(e.settingsFolder, models);
+  final mvr = VizMvr(e.settingsFolder, venues, models, gdtf, webDir: e.config.webDir);
   e.provide(models);
   final settingsFile = File(p.join(e.settingsFolder, 'viz', 'input.json'));
   final network = VizNetworkInput(ownsArtNetPort: e.dmx.artNetOrigins.contains);
@@ -29,6 +34,7 @@ void registerVizRoutes(Engine e) {
     player: () => e.find<LabPlayer>()?.player,
     touch: e.lifetime.touch,
     library: e.find<FixtureLibrary>(),
+    gdtf: gdtf,
     input: _readInput(settingsFile),
     network: network,
   );
@@ -45,6 +51,33 @@ void registerVizRoutes(Engine e) {
   e.api.get('/api/viz/venues', (_) => venues.list());
   e.api.get('/api/viz/models', (_) => {'ok': true, 'models': models.list()});
   e.api.post(VizModelStore.importPath, (req) => _validate(() => {'ok': true, 'model': models.import(req.body).toJson()}));
+  e.api.post(
+    '/api/viz/gdtf/import',
+    phone: false,
+    (req) => _validate(() {
+      final id = req.body.str('modelId').trim().toLowerCase();
+      final patch = stream.scene((venueId: null, rigId: null)).patch;
+      if (!patch.slots.any((slot) => slot.modelId == id)) throw ToolError('Choose a fixture model in the current patch.');
+      final fixture = gdtf.save(id, _exchangeBytes(req.body), mode: req.body.strOrNull('mode'));
+      return {'ok': true, 'name': fixture.name, 'mode': fixture.mode, 'meshCount': fixture.meshes.length};
+    }),
+  );
+  e.api.post(
+    '/api/viz/mvr/import',
+    phone: false,
+    (req) => _validate(() {
+      final patch = stream.scene((venueId: null, rigId: null)).patch;
+      final result = mvr.import(req.body.str('name'), _exchangeBytes(req.body), patch);
+      return {'ok': true, 'venue': result.venue.toJson(), 'warnings': result.warnings};
+    }),
+  );
+  e.api.get(
+    '/api/viz/mvr/export',
+    (req) => _validate(() {
+      final scene = stream.scene((venueId: req.query['venueId'], rigId: req.query['rigId']));
+      return {'ok': true, 'name': '${scene.venue?.name ?? 'Venue'}.mvr', 'data': base64Encode(mvr.export(scene))};
+    }),
+  );
   e.api.get(
     '/api/viz/venue',
     (req) => _validate(() {
@@ -88,6 +121,14 @@ void registerVizRoutes(Engine e) {
     }
   });
   e.api.post('/api/viz/aim/release', (_) => aim.release());
+}
+
+Uint8List _exchangeBytes(Json body) {
+  final encoded = body.str('data');
+  if (encoded.length > ((vizExchangeMaxBytes + 2) ~/ 3) * 4) throw const FormatException('The archive exceeds 16 MB.');
+  final bytes = base64Decode(encoded);
+  if (bytes.length > vizExchangeMaxBytes) throw const FormatException('The archive exceeds 16 MB.');
+  return bytes;
 }
 
 VizInputSettings _readInput(File file) {

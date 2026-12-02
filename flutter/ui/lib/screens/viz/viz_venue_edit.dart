@@ -242,6 +242,7 @@ VizVenue vizCopy(
   v.focusPoints,
   cameras ?? v.cameras,
   objects: objects ?? v.objects,
+  mvrFixtures: v.mvrFixtures,
 );
 
 /// [v] with a new room. The default cameras follow the room; the dance floor

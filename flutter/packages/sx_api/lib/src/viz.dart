@@ -336,9 +336,53 @@ class VizModelFile {
   Json toJson() => {'modelRef': modelRef, 'name': name};
 }
 
+/// An MVR fixture retained alongside a venue, including unpatched devices.
+class VizMvrFixture {
+  const VizMvrFixture(this.uuid, this.name, this.pose, {this.address, this.patchMember, this.fixtureNumber, this.gdtfSpec, this.gdtfMode});
+
+  factory VizMvrFixture.fromJson(Json j) => VizMvrFixture(
+    _name(j, 'uuid'),
+    _name(j, 'name'),
+    VizPose.fromJson(j),
+    address: j.containsKey('address') ? _whole(j, 'address', min: 1, max: 0xffffffff) : null,
+    patchMember: j.objOrNull('patchMember') == null ? null : vizMemberId(j.obj('patchMember')),
+    fixtureNumber: j.strOrNull('fixtureNumber'),
+    gdtfSpec: j.strOrNull('gdtfSpec'),
+    gdtfMode: j.strOrNull('gdtfMode'),
+  );
+
+  final String uuid, name;
+  final VizPose pose;
+  final int? address;
+  final VizMemberId? patchMember;
+  final String? fixtureNumber, gdtfSpec, gdtfMode;
+
+  Json toJson() => {
+    'uuid': uuid,
+    'name': name,
+    ...pose.toJson(),
+    'address': ?address,
+    if (patchMember case final member?) 'patchMember': vizMemberJson(member),
+    'fixtureNumber': ?fixtureNumber,
+    'gdtfSpec': ?gdtfSpec,
+    'gdtfMode': ?gdtfMode,
+  };
+}
+
 /// The independently saved venue, including its room, rig placements and views.
 class VizVenue {
-  const VizVenue(this.id, this.name, this.revision, this.room, this.structures, this.rigs, this.focusPoints, this.cameras, {this.objects = const []});
+  const VizVenue(
+    this.id,
+    this.name,
+    this.revision,
+    this.room,
+    this.structures,
+    this.rigs,
+    this.focusPoints,
+    this.cameras, {
+    this.objects = const [],
+    this.mvrFixtures = const [],
+  });
 
   factory VizVenue.fromJson(Json j) {
     _whole(j, 'schemaVersion', min: 1, max: 1);
@@ -352,6 +396,7 @@ class VizVenue {
       _list(j, 'focusPoints', VizFocusPoint.fromJson),
       _list(j, 'cameras', VizCamera.fromJson),
       objects: j.containsKey('objects') ? _list(j, 'objects', VizObject.fromJson) : const [],
+      mvrFixtures: j.containsKey('mvrFixtures') ? _list(j, 'mvrFixtures', VizMvrFixture.fromJson) : const [],
     );
   }
 
@@ -363,9 +408,10 @@ class VizVenue {
   final List<VizFocusPoint> focusPoints;
   final List<VizCamera> cameras;
   final List<VizObject> objects;
+  final List<VizMvrFixture> mvrFixtures;
 
   /// A copy with the revision assigned by the laptop.
-  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras, objects: objects);
+  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras, objects: objects, mvrFixtures: mvrFixtures);
 
   Json toJson() => {
     'schemaVersion': 1,
@@ -378,6 +424,7 @@ class VizVenue {
     'focusPoints': [for (final f in focusPoints) f.toJson()],
     'cameras': [for (final c in cameras) c.toJson()],
     if (objects.isNotEmpty) 'objects': [for (final object in objects) object.toJson()],
+    if (mvrFixtures.isNotEmpty) 'mvrFixtures': [for (final fixture in mvrFixtures) fixture.toJson()],
   };
 }
 

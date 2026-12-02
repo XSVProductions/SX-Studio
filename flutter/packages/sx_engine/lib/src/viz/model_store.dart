@@ -94,6 +94,15 @@ class VizModelStore {
 
   static bool _regular(String path) => FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file;
 
+  /// Copies an existing model into an interchange archive.
+  Uint8List? asset(String ref) {
+    final name = vizUploadRef.firstMatch(ref)?[1];
+    if (name == null) return null;
+    final file = File(p.join(_directory.path, name));
+    if (!_regular(file.path) || file.lengthSync() > vizModelMaxBytes) return null;
+    return file.readAsBytesSync();
+  }
+
   static void _validate(String extension, Uint8List bytes) {
     if (extension == 'obj') {
       final obj = utf8.decode(bytes);

@@ -307,10 +307,15 @@ class Engine {
     var body = const <String, Object?>{};
     if (req.method == 'POST') {
       final String text;
-      if (psEq(path, VizModelStore.importPath)) {
+      final requestLimit = switch (route.path) {
+        VizModelStore.importPath => VizModelStore.maxRequestBytes,
+        '/api/viz/gdtf/import' || '/api/viz/mvr/import' => ((vizExchangeMaxBytes + 2) ~/ 3) * 4 + 4096,
+        _ => null,
+      };
+      if (requestLimit != null) {
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in req.read()) {
-          if (bytes.length + chunk.length > VizModelStore.maxRequestBytes) return _json({'ok': false, 'error': 'The model exceeds 2.75 MB.'}, 413);
+          if (bytes.length + chunk.length > requestLimit) return _json({'ok': false, 'error': 'The uploaded file is too large.'}, 413);
           bytes.add(chunk);
         }
         try {

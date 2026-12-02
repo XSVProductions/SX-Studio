@@ -28,6 +28,7 @@ import 'fixture_list.dart';
 import 'cues.dart';
 import 'effects.dart';
 import 'fixture_library.dart';
+import 'viz.dart';
 import 'viz_window.dart';
 
 /// Every area's routes. One line per area, each in its own file.
@@ -61,5 +62,6 @@ void registerRoutes(Engine e) {
   registerEffectsRoutes(e);
   registerCuesRoutes(e);
   registerFixtureLibraryRoutes(e);
+  registerVizRoutes(e);
   registerVizWindowRoutes(e);
 }

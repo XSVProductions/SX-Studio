@@ -43,6 +43,14 @@ class PlayerConfig {
   final String? sxShow;
 }
 
+/// One sample of the final bytes sent by the player, with its monotonic time.
+class PlayerFrameSample {
+  const PlayerFrameSample(this.clockMs, this.bytes);
+
+  final double clockMs;
+  final Uint8List bytes;
+}
+
 /// The SX Player: plays the show's scenes and movements straight to the DMX
 /// interface, 40 frames a second, with ShowXpress closed.
 ///
@@ -57,7 +65,7 @@ class PlayerConfig {
 ///
 /// Port of `player.ps1` (the running part) and `SxPlayer.Run`.
 class SxPlayer {
-  SxPlayer._(this.iface, this._commands, this._events, this._exit, this._isolate);
+  SxPlayer._(this.iface, this.patch, this._commands, this._events, this._exit, this._isolate);
 
   /// Opens the show and the interface and starts playing. Throws [DmxError]
   /// with the old player's `ERR` message when it can't.
@@ -72,7 +80,7 @@ class SxPlayer {
       exit.close();
       throw DmxError(first is String ? first : "The DMX output didn't start: $first");
     }
-    final player = SxPlayer._(first.iface, first.commands, events, exit, isolate);
+    final player = SxPlayer._(first.iface, Map.unmodifiable(first.patch), first.commands, events, exit, isolate);
     unawaited(player._listen(it));
     exit.listen((_) => player._ended());
     return player;
@@ -80,6 +88,10 @@ class SxPlayer {
 
   /// The interface's name, as the old player's `OK` line had it.
   final String iface;
+
+  /// The actual fixture IDs and addresses used by this player run.
+  final Map<String, int> patch;
+
   final SendPort _commands;
   final ReceivePort _events, _exit;
   final Isolate _isolate;
@@ -88,6 +100,23 @@ class SxPlayer {
   Map<String, Object?>? _status;
   final _statusListeners = <void Function(Map<String, Object?>)>[];
   var _sent = 0, _applied = 0;
+  Completer<PlayerFrameSample?>? _frameRequest;
+
+  /// Asks for one final frame. Concurrent callers share one outstanding sample.
+  /// Null means the output is lost or the player has stopped.
+  Future<PlayerFrameSample?> sampleFrame() {
+    if (!running || _stopping) return Future.value(null);
+    if (_frameRequest case final pending?) return pending.future;
+    final next = _frameRequest = Completer<PlayerFrameSample?>();
+    _commands.send(const _SampleFrame());
+    return next.future;
+  }
+
+  void _completeFrame(PlayerFrameSample? sample) {
+    final pending = _frameRequest;
+    _frameRequest = null;
+    pending?.complete(sample);
+  }
 
   /// False once the player has stopped, asked to or not.
   bool get running => !_done.isCompleted;
@@ -119,6 +148,8 @@ class SxPlayer {
         for (final f in _statusListeners) {
           f(st);
         }
+      } else if (m case _FrameResult(:final clockMs, :final data)) {
+        _completeFrame(data == null ? null : PlayerFrameSample(clockMs, data.materialize().asUint8List()));
       }
     }
   }
@@ -151,14 +182,26 @@ class SxPlayer {
   void _ended() {
     _exit.close();
     _events.close();
+    _completeFrame(null);
     if (!_done.isCompleted) _done.complete();
   }
 }
 
 class _Ready {
-  const _Ready(this.iface, this.commands);
+  const _Ready(this.iface, this.commands, this.patch);
   final String iface;
   final SendPort commands;
+  final Map<String, int> patch;
+}
+
+class _SampleFrame {
+  const _SampleFrame();
+}
+
+class _FrameResult {
+  const _FrameResult(this.clockMs, this.data);
+  final double clockMs;
+  final TransferableTypedData? data;
 }
 
 class _Quit {
@@ -261,6 +304,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
 
   final commands = ReceivePort();
   var run = true, applied = 0;
+  var sampleRequested = false;
   Timer? timer;
   var lost = false, reopening = false;
   var lastStat = -1000.0, lastDev = -1000.0, backAt = -1.0, retryAt = 0.0, lastAwake = -1e9;
@@ -326,6 +370,10 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
       unawaited(shutDown());
       return;
     }
+    if (m is _SampleFrame) {
+      sampleRequested = true;
+      return;
+    }
     core.apply(m as PlayerCommand, now());
     applied++;
     sendStatus();
@@ -350,7 +398,12 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
         if (t - backAt > 1500 && t >= retryAt) unawaited(reopen());
       }
     }
-    if (!lost && !reopening) out.send(o);
+    final outputReady = !lost && !reopening;
+    if (outputReady) out.send(o);
+    if (sampleRequested) {
+      sampleRequested = false;
+      owner.send(_FrameResult(t, outputReady ? TransferableTypedData.fromList([o]) : null));
+    }
     try {
       core.syncLeds(false, midi?.send);
     } on Object {
@@ -373,6 +426,6 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     timer = Timer(Duration(microseconds: (math.max(0.0, w) * 1000).round()), tick);
   }
 
-  owner.send(_Ready(out.name, commands.sendPort));
+  owner.send(_Ready(out.name, commands.sendPort, core.files.patch));
   tick();
 }

@@ -1,0 +1,359 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:shelf/shelf.dart';
+import 'package:shelf_web_socket/shelf_web_socket.dart';
+import 'package:sx_api/sx_api.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../library/fixture_library.dart';
+import '../library/ofl_library.dart';
+import '../player/sx_player.dart';
+import '../show/show_env.dart';
+import 'frame.dart';
+import 'scene.dart';
+import 'venue_store.dart';
+
+/// A saved scene selection, or the built-in sample room.
+typedef VizSelection = ({String? venueId, String? rigId});
+
+typedef _Ticket = ({VizSelection selection, bool phone, int expiresAt});
+typedef _Snapshot = ({int sequence, Uint8List bytes});
+typedef _Status = ({String state, String message});
+
+/// Read-only scene and live frame service, with bounded per-viewer buffering.
+class VizStream {
+  VizStream(this.venues, {required ShowEnv Function() show, required SxPlayer? Function() player, required void Function() touch, this.library})
+    : _show = show,
+      _player = player,
+      _touch = touch;
+
+  static const _ticketLifetime = 30000;
+  static const _tickHz = 20;
+  static const _policyClose = 4008;
+  static const _engineClose = 4001;
+  static const path = '/api/viz/stream';
+
+  final VizVenueStore venues;
+  final FixtureLibrary? library;
+  final ShowEnv Function() _show;
+  final SxPlayer? Function() _player;
+  final void Function() _touch;
+  final _random = Random.secure();
+  final _clock = Stopwatch()..start();
+  final _epoch = DateTime.now().toUtc().toIso8601String();
+  final _tickets = <String, _Ticket>{};
+  final _viewers = <_Viewer>{};
+  final _scenes = <VizSelection, VizScene>{};
+
+  Timer? _timer;
+  SxPlayer? _boundPlayer;
+  VizPatch? _patch;
+  String? _patchStamp;
+  VizScene? _decoder;
+  double? _clockOffset;
+  int _nextPatchCheck = 0, _generation = 0, _sequence = 0, _storeGeneration = -1;
+  bool _sampling = false;
+
+  /// Builds current scene metadata for a setup editor or a viewer.
+  VizScene scene(VizSelection selection) => _scene(selection, _readPatch());
+
+  VizScene _scene(VizSelection selection, VizPatch patch) {
+    final id = selection.venueId;
+    if (id == null && selection.rigId != null) throw ToolError('Choose a venue for this rig.');
+    final venue = id == null ? null : venues.read(id);
+    if (id != null && venue == null) throw ToolError('Venue not found.');
+    final rig = selection.rigId == null
+        ? venue?.rigs.where((rig) => rig.patchBinding == patch.binding).firstOrNull ?? venue?.rigs.firstOrNull
+        : venue?.rigs.where((rig) => rig.id == selection.rigId).firstOrNull;
+    if (selection.rigId != null && rig == null) throw ToolError('Rig not found in this venue.');
+    return VizScene(patch, venue, rig, _generation);
+  }
+
+  VizPatch _readPatch() {
+    OflLibrary? local;
+    try {
+      local = library?.load();
+    } on ToolError {
+      // The profile still provides a usable approximation offline.
+    }
+    try {
+      return VizPatch.read(_show(), library: local);
+    } on ToolError catch (e) {
+      return VizPatch.empty(e.message);
+    } on Exception {
+      return VizPatch.empty('The fixture patch could not be read.');
+    }
+  }
+
+  String? _stamp() {
+    try {
+      final env = _show();
+      final fixtures = Directory(env.path('fixtures'));
+      final files = [
+        env.file('fixtures.ini'),
+        env.file('rig_state.json'),
+        env.file('rig_test.json'),
+        if (library case final source?) File(source.downloadedPath),
+        if (library?.builtInPath case final builtIn?) File(builtIn),
+        if (fixtures.existsSync()) ...fixtures.listSync(followLinks: false).whereType<File>(),
+      ]..sort((a, b) => a.path.compareTo(b.path));
+      final result = StringBuffer(env.root);
+      for (final file in files) {
+        final info = file.statSync();
+        result.write('${file.path}:${info.modified.microsecondsSinceEpoch}:${info.size}\n');
+      }
+      return result.toString();
+    } on Exception {
+      return null;
+    }
+  }
+
+  /// Creates a short-lived single-use token scoped to this listener.
+  Json mint(VizSelection selection, {required bool phone}) {
+    // Resolve here so an invalid selection does not start a reconnect loop.
+    _scene(selection, _patch ?? _readPatch());
+    final now = _clock.elapsedMilliseconds;
+    _tickets.removeWhere((_, ticket) => ticket.expiresAt <= now);
+    if (_tickets.length >= 128) _tickets.remove(_tickets.keys.first);
+    final key = List.generate(24, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    _tickets[key] = (selection: selection, phone: phone, expiresAt: now + _ticketLifetime);
+    return {'ok': true, 'version': vizProtocolVersion, 'streamPath': '$path?ticket=$key', 'expiresInMs': _ticketLifetime};
+  }
+
+  /// Verifies an upgrade and consumes its listener-bound ticket on success.
+  FutureOr<Response> upgrade(Request request, {required bool phone}) {
+    if (request.method != 'GET') return _refuse(405, 'Wrong method.');
+    final origin = request.headers['origin'];
+    if (origin == null || origin != request.requestedUri.origin) return _refuse(403, 'Wrong visualiser origin.');
+    final key = request.url.queryParameters['ticket'];
+    final ticket = _tickets[key];
+    if (ticket == null || ticket.phone != phone || ticket.expiresAt <= _clock.elapsedMilliseconds) {
+      return _refuse(403, 'The visualiser ticket is no longer valid.');
+    }
+    if (_viewers.length >= 16) return _refuse(503, 'Too many visualiser windows are open.');
+    return webSocketHandler((channel, _) {
+      // The upgrade callback can run after another attempted upgrade.
+      if (_tickets.remove(key) != ticket || _viewers.length >= 16) {
+        unawaited(channel.sink.close(_policyClose, 'Ticket already used.'));
+        return;
+      }
+      _connect(channel, ticket);
+    }, allowedOrigins: [origin])(request);
+  }
+
+  static Response _refuse(int code, String reason) =>
+      Response(code, body: jsonEncode({'ok': false, 'error': reason}), headers: {'content-type': 'application/json', 'cache-control': 'no-store'});
+
+  void _connect(WebSocketChannel channel, _Ticket ticket) {
+    final viewer = _Viewer(channel, ticket.phone, ticket.selection, _clock.elapsedMilliseconds);
+    _viewers.add(viewer);
+    viewer.subscription = channel.stream.listen(
+      (Object? message) => _message(viewer, message),
+      onError: (Object _) => _remove(viewer),
+      onDone: () => _remove(viewer),
+      cancelOnError: true,
+    );
+    _touch();
+    viewer.send({'type': 'hello', 'version': vizProtocolVersion, 'source': 'player', 'epoch': _epoch, 'tickHz': _tickHz});
+    _refresh();
+    _sendScene(viewer);
+    if (_viewers.isNotEmpty) _timer ??= Timer.periodic(const Duration(milliseconds: 1000 ~/ _tickHz), (_) => _tick());
+  }
+
+  void _sendScene(_Viewer viewer) {
+    if (!_viewers.contains(viewer)) return;
+    if (viewer.scene != null && !viewer.sceneAcked) return;
+    try {
+      final scene = _scenes.putIfAbsent(viewer.selection, () => _scene(viewer.selection, _patch!));
+      if (identical(scene, viewer.scene)) return;
+      viewer
+        ..scene = scene
+        ..sceneAcked = false
+        ..status = null
+        ..inFlight = null
+        ..latest = null
+        ..awaitingSince = _clock.elapsedMilliseconds;
+      viewer.send(scene.toJson());
+    } on Exception {
+      _remove(viewer, closeCode: _policyClose, reason: 'The selected venue or rig is no longer available.');
+    }
+  }
+
+  void _message(_Viewer viewer, Object? message) {
+    if (!_viewers.contains(viewer)) return;
+    if (message is! String || message.length > 1024) {
+      _remove(viewer, closeCode: _policyClose, reason: 'Unsupported visualiser message.');
+      return;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(message);
+    } on FormatException {
+      _remove(viewer, closeCode: _policyClose, reason: 'Invalid visualiser message.');
+      return;
+    }
+    if (decoded is! Map<String, Object?>) return;
+    final scene = viewer.scene;
+    final now = _clock.elapsedMilliseconds;
+    switch (decoded['type']) {
+      case 'ping':
+        _touch();
+        viewer.lastHeard = now;
+      case 'scene.ack' when scene != null && !viewer.sceneAcked:
+        if (decoded['generation'] != scene.generation || decoded['patchRevision'] != scene.patch.revision) return;
+        viewer
+          ..sceneAcked = true
+          ..lastHeard = now;
+        if (scene.generation != _generation) _sendScene(viewer);
+      case 'frame.ack' when scene != null && viewer.inFlight != null:
+        if (decoded['generation'] != scene.generation || decoded['sequence'] != viewer.inFlight) return;
+        final latest = viewer.latest;
+        viewer
+          ..inFlight = null
+          ..latest = null
+          ..lastHeard = now;
+        if (latest != null) viewer.frame(latest, now);
+    }
+  }
+
+  void _refresh() {
+    final now = _clock.elapsedMilliseconds;
+    final player = _player();
+    final playerChanged = !identical(player, _boundPlayer);
+    var patchChanged = false;
+    if (_patch == null || playerChanged || now >= _nextPatchCheck) {
+      _nextPatchCheck = now + 1000;
+      final stamp = _stamp();
+      if (_patch == null || stamp == null || _patchStamp != stamp) {
+        _patchStamp = stamp;
+        final read = _readPatch(), before = _patch;
+        patchChanged = before == null || before.revision != read.revision;
+        if (patchChanged) _patch = read;
+      }
+    }
+    if (!playerChanged && !patchChanged && _storeGeneration == venues.generation) return;
+    if (playerChanged) _clockOffset = null;
+    _boundPlayer = player;
+    _storeGeneration = venues.generation;
+    _scenes.clear();
+    _generation = (_generation + 1) & 0xffffffff;
+    _sequence = 0;
+    _decoder = VizScene(_patch!, null, null, _generation);
+    for (final viewer in _viewers.toList()) {
+      _sendScene(viewer);
+    }
+  }
+
+  void _tick() {
+    if (_viewers.isEmpty) return;
+    _refresh();
+    final now = _clock.elapsedMilliseconds;
+    for (final viewer in _viewers.toList()) {
+      if (now - viewer.lastHeard > 35000 || ((!viewer.sceneAcked || viewer.inFlight != null) && now - viewer.awaitingSince > 10000)) {
+        _remove(viewer, closeCode: _policyClose, reason: 'Visualiser stopped responding.');
+      }
+    }
+    final player = _boundPlayer;
+    if (player == null || !player.running) {
+      _status((state: 'idle', message: 'SX Player is not sending DMX.'));
+    } else if (!_patch!.matches(player.patch)) {
+      _status((state: 'patchMismatch', message: 'Restart SX Player to use the current patch.'));
+    } else if (!_sampling && _viewers.any((v) => v.sceneAcked && v.scene?.generation == _generation)) {
+      unawaited(_sample(player, _generation));
+    }
+  }
+
+  Future<void> _sample(SxPlayer player, int generation) async {
+    _sampling = true;
+    try {
+      final sample = await player.sampleFrame();
+      if (_viewers.isEmpty || generation != _generation || !identical(_player(), player)) return;
+      if (sample == null) {
+        _status((state: 'outputLost', message: 'The DMX output is unavailable.'));
+        return;
+      }
+      _status((state: 'live', message: 'SX Player'));
+      final now = _clock.elapsedMicroseconds / 1000;
+      final offset = _clockOffset ??= now - sample.clockMs;
+      final clockMs = sample.clockMs + offset;
+      final sequence = _sequence = (_sequence + 1) & 0xffffffff;
+      final states = _decoder!.decode(sample.bytes, clockMs);
+      final bytes = encodeVizFrame(sequence: sequence, clockMs: clockMs, generation: generation, patchRevision: _patch!.revision, states: states);
+      for (final viewer in _viewers) {
+        if (viewer.sceneAcked && viewer.scene?.generation == generation) {
+          viewer.frame((sequence: sequence, bytes: bytes), now.floor());
+        }
+      }
+    } finally {
+      _sampling = false;
+    }
+  }
+
+  void _status(_Status status) {
+    for (final viewer in _viewers) {
+      if (viewer.status == status) continue;
+      if (status.state != 'live') viewer.latest = null;
+      viewer.status = status;
+      viewer.send({'type': 'status', 'state': status.state, 'message': status.message});
+    }
+  }
+
+  void _remove(_Viewer viewer, {int? closeCode, String? reason}) {
+    if (!_viewers.remove(viewer)) return;
+    if (!_viewers.any((other) => other.selection == viewer.selection)) _scenes.remove(viewer.selection);
+    unawaited(viewer.subscription.cancel());
+    unawaited(viewer.channel.sink.close(closeCode, reason).then<void>((_) {}, onError: (Object _) {}));
+    if (_viewers.isEmpty) {
+      _timer?.cancel();
+      _timer = null;
+      _nextPatchCheck = 0;
+    }
+  }
+
+  /// Revokes phone tickets and closes upgraded phone sessions immediately.
+  void revokePhones() {
+    _tickets.removeWhere((_, ticket) => ticket.phone);
+    for (final viewer in _viewers.where((v) => v.phone).toList()) {
+      _remove(viewer, closeCode: _policyClose, reason: 'Phone access was revoked.');
+    }
+  }
+
+  /// Stops polling and closes all viewers on engine shutdown.
+  void stop() {
+    _tickets.clear();
+    for (final viewer in _viewers.toList()) {
+      _remove(viewer, closeCode: _engineClose, reason: 'SX Studio is closing.');
+    }
+  }
+}
+
+class _Viewer {
+  _Viewer(this.channel, this.phone, this.selection, this.lastHeard);
+
+  final WebSocketChannel channel;
+  final bool phone;
+  final VizSelection selection;
+  late final StreamSubscription<Object?> subscription;
+  int lastHeard, awaitingSince = 0;
+  VizScene? scene;
+  _Status? status;
+  bool sceneAcked = false;
+  int? inFlight;
+  _Snapshot? latest;
+
+  void send(Json message) => channel.sink.add(jsonEncode(message));
+
+  void frame(_Snapshot snapshot, int now) {
+    if (inFlight != null) {
+      latest = snapshot;
+      return;
+    }
+    inFlight = snapshot.sequence;
+    awaitingSince = now;
+    channel.sink.add(snapshot.bytes);
+  }
+}

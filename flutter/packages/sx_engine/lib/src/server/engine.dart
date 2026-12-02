@@ -17,6 +17,7 @@ import '../sx/default_sx_app.dart';
 import '../sx/live_hold.dart';
 import '../sx/sx_app.dart';
 import '../ps_compat.dart';
+import '../viz/stream.dart';
 import 'api.dart';
 import 'lifetime.dart';
 import 'phone.dart';
@@ -182,6 +183,7 @@ class Engine {
   /// kept in [phoneError] for the Phone & iPad card.
   Future<void> setPhoneListener(bool on) async {
     if (!on) {
+      find<VizStream>()?.revokePhones();
       await _phoneServer?.close(force: true);
       _phoneServer = null;
       return;
@@ -259,6 +261,11 @@ class Engine {
 
   Future<Response> _handle(Request req, {required bool fromPhone}) async {
     final path = '/${req.url.path}';
+    // The stream uses the short-lived ticket in place of the general API key.
+    if (find<VizStream>() case final stream? when psEq(path, VizStream.path)) {
+      if (fromPhone && !phones.on) return _json({'ok': false, 'error': 'Phone access is turned off in SX Studio.'}, 403);
+      return await stream.upgrade(req, phone: fromPhone);
+    }
     final route = api.find(path);
     if (fromPhone) {
       // The phones' key only. The laptop's token means nothing on this port.

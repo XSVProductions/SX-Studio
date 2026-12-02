@@ -179,7 +179,7 @@ class ShowMaster implements SaveWatcher {
 
   static bool _skips(String path) {
     final p = path.toLowerCase();
-    return _skip.contains(p) || p.startsWith('/api/show-file/') || p.startsWith('/api/compare/');
+    return _skip.contains(p) || p.startsWith('/api/show-file/') || p.startsWith('/api/compare/') || p.startsWith('/api/viz/');
   }
 
   static String? _stampOf(String path) {

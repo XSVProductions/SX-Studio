@@ -15,6 +15,7 @@ import '../ps_body.dart';
 /// the Auto Show and `e.find<LabPlayerHooks>()` for settings.
 void registerLabRoutes(Engine e) {
   final lab = LabPlayer(e);
+  e.provide(lab);
   e.provide<PlayerControl>(lab);
   e.provide<LabPlayerHooks>(lab);
 

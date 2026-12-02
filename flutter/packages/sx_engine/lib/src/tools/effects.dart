@@ -10,6 +10,7 @@ import '../player/player_links.dart';
 import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
+import 'beam_layout.dart';
 import 'looks.dart';
 
 // THE EFFECTS TAB: 8 effect slots the SX Player runs on top of the scenes
@@ -27,7 +28,7 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
 /// The show's heads as the effects see them, and the groups offered: all of
 /// them, the moving heads, the colour mixing ones, and each model. A group
 /// of several fixtures with no ids of their own is left out, as Looks does.
-(FxRig, List<FxGroup>) effectsRig(ShowEnv env) {
+(FxRig, List<FxGroup>) effectsRig(ShowEnv env, {String? settingsFolder}) {
   final rig = looksRig(env);
   ModelCaps? capsOf(String model) => rig.models[model] ?? rig.models.entries.where((e) => e.key.toLowerCase() == model.toLowerCase()).firstOrNull?.value;
   final heads = <FxHead>[];
@@ -75,11 +76,19 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
   }
 
   final every = [for (var i = 0; i < heads.length; i++) i];
-  add('all', 'Every head', every);
-  add('movers', 'Moving heads', [
+  final movers = [
     for (final i in every)
       if (heads[i].moves) i,
-  ]);
+  ];
+  final byId = {for (final i in every) heads[i].id: i};
+  final moverIds = {for (final i in movers) heads[i].id};
+  final layout = readBeamLayout(env, rig.heads.where((h) => moverIds.contains(h.id)), settingsFolder: settingsFolder);
+  List<int> indices(List<String> ids) => [for (final id in ids) ?byId[id]];
+  add('all', 'Every head', every);
+  add('movers', 'Moving heads', movers);
+  add('left', 'Left', indices(layout.left));
+  add('right', 'Right', indices(layout.right));
+  add('extras', 'Extras', indices(layout.extras));
   add('color', 'Colour mixing heads', [
     for (final i in every)
       if (heads[i].color) i,
@@ -87,7 +96,18 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
   for (final MapEntry(:key, :value) in models.entries) {
     add('model:$key', key, value);
   }
-  return (FxRig(heads: heads, groups: groups, masters: _masters(env, rig, capsOf)), out);
+  final around = indices(layout.around), ordered = around.toSet();
+  final aroundGroups = <String, List<int>>{};
+  for (final MapEntry(:key, :value) in groups.entries) {
+    final members = value.toSet();
+    aroundGroups[key] = [
+      for (final i in around)
+        if (members.contains(i)) i,
+      for (final i in value)
+        if (!ordered.contains(i)) i,
+    ];
+  }
+  return (FxRig(heads: heads, groups: groups, masters: _masters(env, rig, capsOf), rightSide: layout.rightSide, aroundGroups: aroundGroups), out);
 }
 
 /// The show's dimmer master faders (type 0 in live.ini): fader to the
@@ -173,7 +193,7 @@ class EffectsControl implements PlayerEffectsLink {
     writeTextSafely(effectsFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
   }
 
-  /// The rig, read again when fixtures.ini or a fixture definition changed.
+  /// The rig, read again when its patch or placement files change.
   /// Returns true when it is new.
   bool _loadRig() {
     String key;
@@ -182,11 +202,16 @@ class EffectsControl implements PlayerEffectsLink {
       env = show();
       final ini = env.file('fixtures.ini'), live = env.file('Live/live.ini');
       final dir = Directory(env.path('fixtures'));
+      final venues = Directory(p.join(settingsFolder, 'viz', 'venues'));
       final stamps = [
         if (ini.existsSync()) ini.lastModifiedSync().microsecondsSinceEpoch,
         if (live.existsSync()) live.lastModifiedSync().microsecondsSinceEpoch,
         if (dir.existsSync())
           for (final f in dir.listSync().whereType<File>()) f.lastModifiedSync().microsecondsSinceEpoch,
+        for (final rel in ['Editor/2DView/fixtures.ini', 'rig_state.json', 'rig_test.json', 'rig_layout.json'])
+          if (env.file(rel).existsSync()) env.file(rel).lastModifiedSync().microsecondsSinceEpoch,
+        if (venues.existsSync())
+          for (final file in venues.listSync(followLinks: false).whereType<File>()) file.lastModifiedSync().microsecondsSinceEpoch,
       ];
       key = '${env.root}|${stamps.join(',')}';
     } on ToolError catch (e) {
@@ -198,7 +223,7 @@ class EffectsControl implements PlayerEffectsLink {
     }
     if (key == _rigKey && _rig != null) return false;
     try {
-      final (rig, groups) = effectsRig(env);
+      final (rig, groups) = effectsRig(env, settingsFolder: settingsFolder);
       _rig = rig;
       _groups = groups;
       _rigError = groups.isEmpty ? 'The show has no heads the effects can use.' : '';

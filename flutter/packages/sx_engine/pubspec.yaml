@@ -14,10 +14,12 @@ dependencies:
   shelf: ^1.4.0
   shelf_router: ^1.1.0
   shelf_static: ^1.1.0
+  shelf_web_socket: ^3.0.0
   sx_api:
     path: ../sx_api
   sx_release:
     path: ../sx_release
+  web_socket_channel: ^3.0.3
   xml: ^6.5.0
 
 dev_dependencies:

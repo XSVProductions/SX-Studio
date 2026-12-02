@@ -199,6 +199,9 @@ FixtureListInfo readFixtureList(ShowEnv env, {String message = ''}) {
   );
 }
 
+/// Reads patch rows in section order without scanning scenes or profiles.
+List<FixtureRow> readFixturePatch(ShowEnv env) => [for (final s in _Ini(_iniFile(env).path).fixtures) _row(s, const {}, const {})];
+
 _Sec _find(_Ini ini, String section, String id) {
   for (final s in ini.fixtures) {
     if (s.name.toLowerCase() == section.toLowerCase() && s['id'] == id) return s;

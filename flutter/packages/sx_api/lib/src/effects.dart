@@ -16,6 +16,9 @@ const fxKinds = {
 /// True for an effect that moves heads (pan and tilt).
 bool fxMoves(String kind) => const ['circle', 'pan', 'tilt', 'eight'].contains(kind);
 
+/// Orders available for a spread across the selected fixtures.
+const fxSpreadOrders = {'rig': 'Rig order', 'around': 'Around the room'};
+
 /// The speeds an effect can run at, in beats for one cycle. The APC40's knob
 /// steps through them.
 const fxRates = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
@@ -30,7 +33,16 @@ String fxRateText(double r) => switch (r) {
 
 /// One of the 8 effect slots (the APC40's 8 columns).
 class FxSlot {
-  const FxSlot({this.kind = 'pulse', this.group = 'all', this.rate = 4, this.size = 0.5, this.spread = 0, this.on = false});
+  const FxSlot({
+    this.kind = 'pulse',
+    this.group = 'all',
+    this.rate = 4,
+    this.size = 0.5,
+    this.spread = 0,
+    this.on = false,
+    this.mirror = false,
+    this.spreadOrder = 'rig',
+  });
 
   factory FxSlot.fromJson(Json j) => FxSlot(
     kind: fxKinds.containsKey(j.str('kind')) ? j.str('kind') : 'pulse',
@@ -39,6 +51,8 @@ class FxSlot {
     size: j.number('size').clamp(0, 1).toDouble(),
     spread: j.number('spread').clamp(0, 1).toDouble(),
     on: j.boolean('on'),
+    mirror: j.boolean('mirror'),
+    spreadOrder: fxSpreadOrders.containsKey(j.str('spreadOrder')) ? j.str('spreadOrder') : 'rig',
   );
 
   /// A key of [fxKinds].
@@ -59,23 +73,39 @@ class FxSlot {
 
   final bool on;
 
-  FxSlot copyWith({String? kind, String? group, double? rate, double? size, double? spread, bool? on}) => FxSlot(
+  /// Reflects the movement's pan offset for heads on the room's right.
+  final bool mirror;
+
+  /// How phase spread traverses the selected group.
+  final String spreadOrder;
+
+  FxSlot copyWith({String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
     kind: kind ?? this.kind,
     group: group ?? this.group,
     rate: rate ?? this.rate,
     size: size ?? this.size,
     spread: spread ?? this.spread,
     on: on ?? this.on,
+    mirror: mirror ?? this.mirror,
+    spreadOrder: spreadOrder ?? this.spreadOrder,
   );
 
-  Json toJson() => {'kind': kind, 'group': group, 'rate': rate, 'size': size, 'spread': spread, 'on': on};
+  Json toJson() => {'kind': kind, 'group': group, 'rate': rate, 'size': size, 'spread': spread, 'on': on, 'mirror': mirror, 'spreadOrder': spreadOrder};
 
   @override
   bool operator ==(Object other) =>
-      other is FxSlot && other.kind == kind && other.group == group && other.rate == rate && other.size == size && other.spread == spread && other.on == on;
+      other is FxSlot &&
+      other.kind == kind &&
+      other.group == group &&
+      other.rate == rate &&
+      other.size == size &&
+      other.spread == spread &&
+      other.on == on &&
+      other.mirror == mirror &&
+      other.spreadOrder == spreadOrder;
 
   @override
-  int get hashCode => Object.hash(kind, group, rate, size, spread, on);
+  int get hashCode => Object.hash(kind, group, rate, size, spread, on, mirror, spreadOrder);
 }
 
 /// A set of heads an effect can run on.

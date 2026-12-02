@@ -84,6 +84,9 @@ class OflFixture {
     required this.tiltAngle,
     required this.beamAngle,
     required this.manual,
+    this.minBeamAngle,
+    this.sizeMm,
+    this.lumens,
   });
 
   /// "maker-key/fixture-key", as in OFL's own links.
@@ -97,6 +100,15 @@ class OflFixture {
 
   /// Degrees, or null when the library doesn't say.
   final double? panAngle, tiltAngle, beamAngle;
+
+  /// Narrow end of the beam range, when available.
+  final double? minBeamAngle;
+
+  /// Physical width, height and depth in millimetres.
+  final VizVec? sizeMm;
+
+  /// Rated maximum luminous flux, when specified.
+  final double? lumens;
 
   /// The first manual link, or ''.
   final String manual;
@@ -193,14 +205,20 @@ class OflFixture {
       modes.add(OflMode(name: m.str('name'), shortName: m.str('shortName'), channels: out));
     }
 
-    final lens = j.obj('physical').obj('lens');
+    final physical = j.obj('physical');
+    final lens = physical.obj('lens');
     final beam = lens['degreesMinMax'] is List
         ? [
             for (final v in lens['degreesMinMax']! as List)
-              if (v is num) v.toDouble(),
+              if (v is num && v.isFinite && v > 0 && v <= 180) v.toDouble(),
           ]
         : const <double>[];
     final manuals = j.obj('links').strList('manual');
+    final dimensions = physical['dimensions'];
+    final size = dimensions is List<Object?> && dimensions.length == 3 && dimensions.every((v) => v is num && v.isFinite && v > 0)
+        ? (x: (dimensions[0] as num).toDouble(), y: (dimensions[1] as num).toDouble(), z: (dimensions[2] as num).toDouble())
+        : null;
+    final flux = physical.obj('bulb')['lumens'];
     return OflFixture(
       key: key,
       maker: maker,
@@ -213,6 +231,9 @@ class OflFixture {
       panAngle: pan,
       tiltAngle: tilt,
       beamAngle: beam.isEmpty ? null : beam.reduce((a, b) => a > b ? a : b),
+      minBeamAngle: beam.isEmpty ? null : beam.reduce((a, b) => a < b ? a : b),
+      sizeMm: size,
+      lumens: flux is num && flux.isFinite && flux > 0 ? flux.toDouble() : null,
       manual: manuals.isEmpty ? '' : manuals.first,
     );
   }

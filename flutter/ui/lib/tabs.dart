@@ -19,6 +19,7 @@ import 'screens/rig/rig_screen.dart';
 import 'screens/rt/rt_screen.dart';
 import 'screens/skip/skip_screen.dart';
 import 'screens/speed/speed_screen.dart';
+import 'screens/viz/viz_screen.dart';
 
 /// The groups the tab bar and the Home screen sort tabs into.
 enum TabGroup {
@@ -53,6 +54,7 @@ const tabs = [
   TabDef('auto', 'Auto Show', TabGroup.live, AutoScreen.new),
   TabDef('fx', 'Effects', TabGroup.live, FxScreen.new),
   TabDef('cues', 'Cues', TabGroup.live, CuesScreen.new),
+  TabDef('viz', '3D View', TabGroup.live, VizScreen.new),
   TabDef('rig', "Tonight's Rig", TabGroup.rig, RigScreen.new),
   TabDef('skip', 'Strobe', TabGroup.rig, SkipScreen.new),
   TabDef('apc', 'APC mini', TabGroup.rig, ApcScreen.new),

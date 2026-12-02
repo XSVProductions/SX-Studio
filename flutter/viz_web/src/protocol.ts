@@ -1,0 +1,898 @@
+/**
+ * Shared protocol v1 types, coordinate conventions, SceneEnvelope adapter,
+ * and binary snapshot codec matching C:/Users/m4lse/sx-3d/PROTOCOL.md.
+ *
+ * Coordinates: metres, +Y up, +Z towards the front (DJ/stage),
+ * origin (0, 0, 0) at the dance floor centre on the floor.
+ * Rotations are normalized XYZW quaternions [x, y, z, w].
+ */
+
+export type QualityTier = 'lite' | 'balanced' | 'ultra';
+export type RequestedTier = QualityTier | 'auto';
+export type HostMode = 'webview' | 'iframe' | 'window' | 'standalone';
+export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
+export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
+export type VizMode = 'live' | 'setup';
+export type SetupToolKind = 'select' | 'move' | 'rotate';
+export type LabelMode = 'off' | 'name' | 'id' | 'address' | 'selected';
+export type FixtureCategory =
+  | 'moving_head'
+  | 'wash'
+  | 'uplight'
+  | 'strobe'
+  | 'pixel_bar';
+export type ColorMixerKind = 'none' | 'rgb' | 'cmy';
+export type OpticsSourceKind = 'verified' | 'ofl' | 'fallback';
+
+export type Vec3 = [number, number, number];
+export type Quaternion = [number, number, number, number];
+
+export interface FixtureKey {
+  fixtureId: string;
+  member: number;
+}
+
+export function fixtureKeyString(key: FixtureKey): string {
+  return `${key.fixtureId}:${key.member}`;
+}
+
+export function fixtureKeysEqual(a: FixtureKey, b: FixtureKey): boolean {
+  return a.fixtureId === b.fixtureId && a.member === b.member;
+}
+
+// ---------------------------------------------------------------------------
+// PROTOCOL.md v1 SceneEnvelope types (engine -> renderer)
+// ---------------------------------------------------------------------------
+
+export interface WheelAppearance {
+  id: number;
+  colorA: Vec3;
+  colorB: Vec3;
+  splitMix: number;
+}
+
+export interface ProtocolFixtureModel {
+  id: string;
+  name: string;
+  category: FixtureCategory;
+  size: Vec3;
+  panRangeDeg: number;
+  tiltRangeDeg: number;
+  minBeamDeg: number;
+  maxBeamDeg: number;
+  maxFlux: number;
+  rangeM: number;
+  castsShadow: boolean;
+  throwsLight: boolean;
+  pixelCount: number;
+  mixer: ColorMixerKind;
+  source: OpticsSourceKind;
+  wheel1: WheelAppearance[];
+  wheel2: WheelAppearance[];
+}
+
+export interface ProtocolStructure {
+  id: string;
+  name: string;
+  kind: 'truss' | 'totem' | 'pipe' | 'stage' | 'booth' | 'table' | 'other';
+  position: Vec3;
+  rotation: Quaternion;
+  size: Vec3;
+}
+
+export interface ProtocolFixturePlacement {
+  fixtureId: string;
+  member: number;
+  name: string;
+  modelId: string;
+  address: number;
+  groups: string[];
+  position: Vec3;
+  rotation: Quaternion;
+  placement: 'placed' | 'approximate' | 'needsReview';
+  visible: boolean;
+}
+
+export interface ProtocolCameraSpec {
+  id: string;
+  name: string;
+  position: Vec3;
+  target: Vec3;
+  projection: 'perspective' | 'orthographic';
+  fovDeg: number;
+  orthoScaleM: number;
+}
+
+export interface ProtocolSceneBody {
+  venueId: string | null;
+  rigId: string | null;
+  name: string;
+  room: {
+    width: number;
+    length: number;
+    height: number;
+    danceFloorWidth: number;
+    danceFloorLength: number;
+  };
+  structures: ProtocolStructure[];
+  fixtures: ProtocolFixturePlacement[];
+  models: ProtocolFixtureModel[];
+  focusPoints: Array<{ id: string; name: string; position: Vec3 }>;
+  cameras: ProtocolCameraSpec[];
+  diagnostics: string[];
+}
+
+export interface SceneEnvelope {
+  type: 'scene';
+  version: 1;
+  generation: number;
+  patchRevision: number;
+  sceneRevision: number;
+  scene: ProtocolSceneBody;
+}
+
+// ---------------------------------------------------------------------------
+// Bridge inbound & outbound messages (Flutter <-> Renderer)
+// ---------------------------------------------------------------------------
+
+export interface ActiveSetMessage {
+  type: 'active.set';
+  active: boolean;
+}
+
+export interface ViewOptionsPayload {
+  tier?: RequestedTier;
+  fpsCap?: number;
+  haze?: number;
+  ambient?: number;
+  exposure?: number;
+  labels?: boolean;
+  labelMode?: LabelMode;
+  lineMode?: boolean;
+}
+
+export interface ViewOptionsMessage extends ViewOptionsPayload {
+  type: 'view.options';
+}
+
+export interface CameraPresetMessage {
+  type: 'camera.preset';
+  name: CameraPresetName | string;
+}
+
+export interface SelectSetMessage {
+  type: 'select.set';
+  ids: FixtureKey[];
+}
+
+export interface ModeSetMessage {
+  type: 'mode.set';
+  mode: VizMode;
+}
+
+export interface ToolSetMessage {
+  type: 'tool.set';
+  tool: SetupToolKind;
+}
+
+export interface SceneLoadMessage {
+  type: 'scene.load';
+  envelope?: SceneEnvelope;
+  scene?: VenueSceneSpec;
+  revision?: number;
+  patchRevision?: number;
+}
+
+export interface FixturePosePatch {
+  fixtureId: string;
+  member: number;
+  position?: Vec3;
+  rotation?: Quaternion;
+  mount?: MountKind;
+  parentId?: string | null;
+  distanceAlongM?: number;
+  hiddenByRig?: boolean;
+  throwsLight?: boolean;
+  locked?: boolean;
+}
+
+export interface ScenePatchMessage {
+  type: 'scene.patch';
+  revision?: number;
+  room?: Partial<RoomSpec>;
+  fixtures?: FixturePosePatch[];
+}
+
+export interface PreviewGhostItem {
+  label?: string;
+  position: Vec3;
+  rotation: Quaternion;
+  mount: MountKind;
+}
+
+export interface PreviewGhostMessage {
+  type: 'preview.ghost';
+  items: PreviewGhostItem[];
+}
+
+export interface StreamOpenMessage {
+  type: 'stream.open';
+  version: number;
+  streamPath: string;
+}
+
+export interface StreamCloseMessage {
+  type: 'stream.close';
+}
+
+export type InboundMessage =
+  | ActiveSetMessage
+  | ViewOptionsMessage
+  | CameraPresetMessage
+  | SelectSetMessage
+  | ModeSetMessage
+  | ToolSetMessage
+  | SceneLoadMessage
+  | ScenePatchMessage
+  | PreviewGhostMessage
+  | StreamOpenMessage
+  | StreamCloseMessage;
+
+export interface ReadyMessage {
+  type: 'ready';
+  webgl2: boolean;
+  renderer: string;
+  maxTextureUnits: number;
+  tier: QualityTier;
+}
+
+export interface PerfMessage {
+  type: 'perf';
+  fps: number;
+  frameMsP50: number;
+  frameMsP95: number;
+  tier: QualityTier;
+  drawCalls: number;
+}
+
+export interface PickFixtureMessage {
+  type: 'pick.fixture';
+  fixtureId: string;
+  member: number;
+  additive: boolean;
+}
+
+export interface ContextLostMessage {
+  type: 'contextLost';
+}
+
+export interface ErrorMessage {
+  type: 'error';
+  message: string;
+}
+
+export interface GizmoTransformPayload {
+  fixtureId: string;
+  member: number;
+  position: Vec3;
+  rotation: Quaternion;
+  mount: MountKind;
+  parentId: string | null;
+  distanceAlongM: number | null;
+}
+
+export interface GizmoDragMessage extends GizmoTransformPayload {
+  type: 'gizmo.drag';
+}
+
+export interface GizmoCommitMessage extends GizmoTransformPayload {
+  type: 'gizmo.commit';
+}
+
+export interface StreamTicketNeededMessage {
+  type: 'stream.ticketNeeded';
+}
+
+export interface StreamStatusMessage {
+  type: 'stream.status';
+  state:
+    | 'disconnected'
+    | 'connecting'
+    | 'connected'
+    | 'idle'
+    | 'live'
+    | 'patchMismatch'
+    | 'outputLost';
+  source?: string;
+  message?: string;
+  lastFrameAgeMs?: number;
+}
+
+export type OutboundMessage =
+  | ReadyMessage
+  | PerfMessage
+  | PickFixtureMessage
+  | ContextLostMessage
+  | ErrorMessage
+  | GizmoDragMessage
+  | GizmoCommitMessage
+  | StreamTicketNeededMessage
+  | StreamStatusMessage;
+
+// ---------------------------------------------------------------------------
+// Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)
+// ---------------------------------------------------------------------------
+
+export interface RoomSpec {
+  width: number;
+  length: number;
+  height: number;
+  danceFloorWidth: number;
+  danceFloorLength: number;
+  danceFloorOffsetX?: number;
+  danceFloorOffsetZ?: number;
+}
+
+export interface TrussSpec {
+  id: string;
+  name: string;
+  position: Vec3;
+  rotation?: Quaternion;
+  length: number;
+  orientation: 'x' | 'z' | 'vertical';
+  size: number;
+}
+
+export interface StructurePropSpec {
+  id: string;
+  name: string;
+  kind: 'dj_booth' | 'table_round' | 'table_rect' | 'stage' | 'speaker';
+  position: Vec3;
+  rotationY?: number;
+  width: number;
+  height: number;
+  depth: number;
+}
+
+export interface FocusPointSpec {
+  id: string;
+  name: string;
+  position: Vec3;
+}
+
+export interface FixturePhysicalSpec {
+  widthM?: number;
+  depthM?: number;
+  heightM?: number;
+  lensRadiusM?: number;
+  source?: OpticsSourceKind;
+}
+
+export interface FixtureSpec {
+  fixtureId: string;
+  member: number;
+  name: string;
+  modelId?: string;
+  dmxAddress?: number;
+  universe?: number;
+  category: FixtureCategory;
+  position: Vec3;
+  rotation: Quaternion;
+  mount: MountKind;
+  parentId?: string | null;
+  distanceAlongM?: number;
+  panRangeDeg: number;
+  tiltRangeDeg: number;
+  minBeamDeg: number;
+  maxBeamDeg: number;
+  maxFlux: number;
+  rangeM: number;
+  castsShadow: boolean;
+  throwsLight: boolean;
+  hiddenByRig?: boolean;
+  locked?: boolean;
+  pixelCount?: number;
+  physical?: FixturePhysicalSpec;
+}
+
+export interface FixtureDynamicState {
+  panRad: number;
+  tiltRad: number;
+  dimmer: number;
+  colorA: Vec3;
+  colorB: Vec3;
+  splitMix: number;
+  goboSlot: number;
+  goboAngle: number;
+  goboRpm: number;
+  prismFacets: number;
+  prismSpread: number;
+  prismAngle: number;
+  prismRpm: number;
+  zoomRad: number;
+  focus: number;
+  frost: number;
+  strobeHz: number;
+  strobeOn: boolean;
+  shutterMode?: number;
+  openDuty?: number;
+  shutterAnchorMs?: number;
+  pixels?: Vec3[];
+}
+
+export interface VenueSceneSpec {
+  venueId?: string | null;
+  rigId?: string | null;
+  name?: string;
+  generation?: number;
+  revision?: number;
+  patchRevision?: number;
+  room: RoomSpec;
+  trusses: TrussSpec[];
+  props?: StructurePropSpec[];
+  focusPoints?: FocusPointSpec[];
+  cameras?: ProtocolCameraSpec[];
+  fixtures: FixtureSpec[];
+  modelsById?: Map<string, ProtocolFixtureModel>;
+  diagnostics?: string[];
+}
+
+export function createDefaultFixtureState(): FixtureDynamicState {
+  return {
+    panRad: 0,
+    tiltRad: 0,
+    dimmer: 0,
+    colorA: [1, 1, 1],
+    colorB: [1, 1, 1],
+    splitMix: 0,
+    goboSlot: 0,
+    goboAngle: 0,
+    goboRpm: 0,
+    prismFacets: 1,
+    prismSpread: 0,
+    prismAngle: 0,
+    prismRpm: 0,
+    zoomRad: (16 * Math.PI) / 180,
+    focus: 0,
+    frost: 0,
+    strobeHz: 0,
+    strobeOn: true,
+  };
+}
+
+/**
+ * Single normalization function converting physical lumens (maxFlux from OFL/GDTF
+ * or engine fallback estimates) into shader radiance units.
+ * P3 can replace this with calibrated exposure-based photometry in one place.
+ */
+export function normalizeModelFlux(rawFlux: number): number {
+  if (!Number.isFinite(rawFlux) || rawFlux <= 0) return 12;
+  if (rawFlux > 100) {
+    return Math.min(32, Math.pow(rawFlux / 1000, 0.72) * 1.45);
+  }
+  return rawFlux;
+}
+
+/**
+ * Adapts a PROTOCOL.md v1 SceneEnvelope into our renderer's VenueSceneSpec.
+ * Follows the HUNG convention addendum: rotation is passed through verbatim
+ * and orientation is never inferred from mount kind.
+ */
+export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
+  const s = envelope.scene;
+  const modelsById = new Map<string, ProtocolFixtureModel>();
+  for (const m of s.models) {
+    modelsById.set(m.id, m);
+  }
+
+  const trusses: TrussSpec[] = [];
+  const props: StructurePropSpec[] = [];
+
+  for (const st of s.structures) {
+    const [sx, sy, sz] = st.size;
+    if (st.kind === 'truss' || st.kind === 'pipe' || st.kind === 'totem') {
+      const isVertical = st.kind === 'totem' || (sy > sx && sy > sz);
+      const orientation: 'x' | 'z' | 'vertical' = isVertical
+        ? 'vertical'
+        : sx >= sz
+          ? 'x'
+          : 'z';
+      const length = isVertical ? sy : Math.max(sx, sz);
+      const cross = isVertical
+        ? Math.max(sx, sz)
+        : st.kind === 'pipe'
+          ? 0.06
+          : Math.max(0.12, Math.min(sy, Math.min(sx, sz)));
+      trusses.push({
+        id: st.id,
+        name: st.name,
+        position: [...st.position] as Vec3,
+        rotation: [...st.rotation] as Quaternion,
+        length: Math.max(0.5, length),
+        orientation,
+        size: cross,
+      });
+    } else {
+      const kind =
+        st.kind === 'booth'
+          ? 'dj_booth'
+          : st.kind === 'stage'
+            ? 'stage'
+            : st.kind === 'table'
+              ? Math.abs(sx - sz) < 0.15
+                ? 'table_round'
+                : 'table_rect'
+              : 'speaker';
+      // Extract yaw around Y from quaternion [x, y, z, w]
+      const [qx, qy, qz, qw] = st.rotation;
+      const yaw = Math.atan2(
+        2 * (qw * qy + qx * qz),
+        1 - 2 * (qy * qy + qz * qz)
+      );
+      props.push({
+        id: st.id,
+        name: st.name,
+        kind,
+        position: [...st.position] as Vec3,
+        rotationY: yaw,
+        width: Math.max(0.1, sx),
+        height: Math.max(0.05, sy),
+        depth: Math.max(0.1, sz),
+      });
+    }
+  }
+
+  const fixtures: FixtureSpec[] = s.fixtures.map((f) => {
+    const model = modelsById.get(f.modelId);
+    const flatAddr = f.address > 0 ? f.address : 0;
+    const universe = flatAddr > 0 ? Math.floor((flatAddr - 1) / 512) + 1 : 0;
+    const channel = flatAddr > 0 ? ((flatAddr - 1) % 512) + 1 : 0;
+    const category = model?.category ?? 'moving_head';
+    return {
+      fixtureId: f.fixtureId,
+      member: f.member,
+      name: f.name,
+      modelId: f.modelId,
+      dmxAddress: channel || undefined,
+      universe: universe || undefined,
+      category,
+      position: [...f.position] as Vec3,
+      rotation: [...f.rotation] as Quaternion,
+      mount: 'world',
+      panRangeDeg: model?.panRangeDeg ?? 540,
+      tiltRangeDeg: model?.tiltRangeDeg ?? 270,
+      minBeamDeg: model?.minBeamDeg ?? 6,
+      maxBeamDeg: model?.maxBeamDeg ?? 28,
+      maxFlux: normalizeModelFlux(model?.maxFlux ?? 14),
+      rangeM: model?.rangeM ?? 16,
+      castsShadow: model?.castsShadow ?? true,
+      throwsLight: model?.throwsLight ?? true,
+      hiddenByRig: !f.visible,
+      pixelCount: model?.pixelCount ?? 1,
+      physical: model
+        ? {
+            widthM: model.size[0],
+            heightM: model.size[1],
+            depthM: model.size[2],
+            source: model.source,
+          }
+        : undefined,
+    };
+  });
+
+  return {
+    venueId: s.venueId,
+    rigId: s.rigId,
+    name: s.name,
+    generation: envelope.generation,
+    revision: envelope.sceneRevision,
+    patchRevision: envelope.patchRevision,
+    room: { ...s.room },
+    trusses,
+    props,
+    focusPoints: s.focusPoints.map((fp) => ({
+      id: fp.id,
+      name: fp.name,
+      position: [...fp.position] as Vec3,
+    })),
+    cameras: s.cameras.map((c) => ({
+      ...c,
+      position: [...c.position] as Vec3,
+      target: [...c.target] as Vec3,
+    })),
+    fixtures,
+    modelsById,
+    diagnostics: [...s.diagnostics],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// PROTOCOL.md v1 Binary Full Snapshot Codec (32 byte header + 64 byte records)
+// ---------------------------------------------------------------------------
+
+export const BINARY_FRAME_MAGIC = 0x5a565853; // 'SXVZ' little-endian
+export const BINARY_PROTOCOL_VERSION = 1;
+export const BINARY_HEADER_BYTES = 32;
+export const BINARY_FIXTURE_BYTES = 64;
+export const BINARY_MAX_FIXTURES = 8192;
+export const WHEEL_NONE_ID = 65535;
+
+export const FLAG_USABLE_DMX = 1 << 0;
+export const FLAG_APPROX_OPTICS = 1 << 1;
+export const FLAG_HIDDEN_BY_RIG = 1 << 2;
+export const FLAG_HAS_SHUTTER = 1 << 3;
+export const FLAG_HAS_DIMMER = 1 << 4;
+
+export interface BinaryFrameHeader {
+  version: number;
+  flags: number;
+  sequence: number;
+  clockMs: number;
+  fixtureCount: number;
+  generation: number;
+  patchRevision: number;
+  stride: number;
+}
+
+export interface BinaryFixtureRecord {
+  slotIndex: number;
+  flags: number;
+  panDeg: number;
+  tiltDeg: number;
+  dimmer: number;
+  c0: number;
+  c1: number;
+  c2: number;
+  white: number;
+  amber: number;
+  uv: number;
+  beamAngleDeg: number;
+  wheel1Id: number;
+  wheel2Id: number;
+  shutterMode: number;
+  strobeRateHz: number;
+  openDuty: number;
+  shutterAnchorMs: number;
+}
+
+export interface DecodedBinarySnapshot {
+  header: BinaryFrameHeader;
+  records: BinaryFixtureRecord[];
+}
+
+export function parseBinaryFrameHeader(
+  buffer: ArrayBuffer
+): BinaryFrameHeader | null {
+  if (buffer.byteLength < BINARY_HEADER_BYTES) {
+    return null;
+  }
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, true);
+  if (magic !== BINARY_FRAME_MAGIC) {
+    return null;
+  }
+  const version = view.getUint16(4, true);
+  if (version !== BINARY_PROTOCOL_VERSION) {
+    return null;
+  }
+  const flags = view.getUint16(6, true);
+  const sequence = view.getUint32(8, true);
+  const clockMs = view.getFloat64(12, true);
+  const fixtureCount = view.getUint16(20, true);
+  const generation = view.getUint32(22, true);
+  const patchRevision = view.getUint32(26, true);
+  const stride = view.getUint16(30, true);
+
+  if (
+    stride !== BINARY_FIXTURE_BYTES ||
+    fixtureCount > BINARY_MAX_FIXTURES ||
+    buffer.byteLength !== BINARY_HEADER_BYTES + fixtureCount * stride
+  ) {
+    return null;
+  }
+
+  return {
+    version,
+    flags,
+    sequence,
+    clockMs,
+    fixtureCount,
+    generation,
+    patchRevision,
+    stride,
+  };
+}
+
+export function decodeBinarySnapshot(
+  buffer: ArrayBuffer
+): DecodedBinarySnapshot | null {
+  const header = parseBinaryFrameHeader(buffer);
+  if (!header) return null;
+
+  const view = new DataView(buffer);
+  const records: BinaryFixtureRecord[] = new Array(header.fixtureCount);
+
+  for (let i = 0; i < header.fixtureCount; i++) {
+    const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
+    records[i] = {
+      slotIndex: i,
+      flags: view.getUint32(off + 0, true),
+      panDeg: view.getFloat32(off + 4, true),
+      tiltDeg: view.getFloat32(off + 8, true),
+      dimmer: view.getFloat32(off + 12, true),
+      c0: view.getFloat32(off + 16, true),
+      c1: view.getFloat32(off + 20, true),
+      c2: view.getFloat32(off + 24, true),
+      white: view.getFloat32(off + 28, true),
+      amber: view.getFloat32(off + 32, true),
+      uv: view.getFloat32(off + 36, true),
+      beamAngleDeg: view.getFloat32(off + 40, true),
+      wheel1Id: view.getUint16(off + 44, true),
+      wheel2Id: view.getUint16(off + 46, true),
+      shutterMode: view.getUint8(off + 48),
+      strobeRateHz: view.getFloat32(off + 52, true),
+      openDuty: view.getFloat32(off + 56, true),
+      shutterAnchorMs: view.getUint32(off + 60, true),
+    };
+  }
+
+  return { header, records };
+}
+
+export function encodeBinarySnapshot(
+  header: Omit<BinaryFrameHeader, 'fixtureCount' | 'stride' | 'version'>,
+  records: Omit<BinaryFixtureRecord, 'slotIndex'>[]
+): ArrayBuffer {
+  const buf = new ArrayBuffer(
+    BINARY_HEADER_BYTES + records.length * BINARY_FIXTURE_BYTES
+  );
+  const view = new DataView(buf);
+  view.setUint32(0, BINARY_FRAME_MAGIC, true);
+  view.setUint16(4, BINARY_PROTOCOL_VERSION, true);
+  view.setUint16(6, header.flags, true);
+  view.setUint32(8, header.sequence, true);
+  view.setFloat64(12, header.clockMs, true);
+  view.setUint16(20, records.length, true);
+  view.setUint32(22, header.generation, true);
+  view.setUint32(26, header.patchRevision, true);
+  view.setUint16(30, BINARY_FIXTURE_BYTES, true);
+
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
+    view.setUint32(off + 0, r.flags, true);
+    view.setFloat32(off + 4, r.panDeg, true);
+    view.setFloat32(off + 8, r.tiltDeg, true);
+    view.setFloat32(off + 12, r.dimmer, true);
+    view.setFloat32(off + 16, r.c0, true);
+    view.setFloat32(off + 20, r.c1, true);
+    view.setFloat32(off + 24, r.c2, true);
+    view.setFloat32(off + 28, r.white, true);
+    view.setFloat32(off + 32, r.amber, true);
+    view.setFloat32(off + 36, r.uv, true);
+    view.setFloat32(off + 40, r.beamAngleDeg, true);
+    view.setUint16(off + 44, r.wheel1Id, true);
+    view.setUint16(off + 46, r.wheel2Id, true);
+    view.setUint8(off + 48, r.shutterMode);
+    view.setUint8(off + 49, 0);
+    view.setUint8(off + 50, 0);
+    view.setUint8(off + 51, 0);
+    view.setFloat32(off + 52, r.strobeRateHz, true);
+    view.setFloat32(off + 56, r.openDuty, true);
+    view.setUint32(off + 60, r.shutterAnchorMs, true);
+  }
+  return buf;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Converts a decoded PROTOCOL.md v1 binary fixture record + model metadata
+ * into FixtureDynamicState for FixtureRig / StageLightSystem.
+ */
+export function resolveFixtureRecordToState(
+  rec: BinaryFixtureRecord,
+  model: ProtocolFixtureModel | undefined,
+  clockMs: number
+): FixtureDynamicState {
+  const mixer = model?.mixer ?? 'rgb';
+
+  // Base colour before wheel filters
+  let r = 1;
+  let g = 1;
+  let b = 1;
+
+  if (mixer === 'rgb') {
+    r = clamp01(rec.c0 + rec.white * 0.92 + rec.amber * 1.0 + rec.uv * 0.35);
+    g = clamp01(rec.c1 + rec.white * 0.92 + rec.amber * 0.55 + rec.uv * 0.05);
+    b = clamp01(rec.c2 + rec.white * 0.92 + rec.uv * 0.95);
+  } else if (mixer === 'cmy') {
+    r = clamp01((1 - rec.c0) + rec.white * 0.35 + rec.amber * 0.45);
+    g = clamp01((1 - rec.c1) + rec.white * 0.35 + rec.amber * 0.2);
+    b = clamp01((1 - rec.c2) + rec.white * 0.35 + rec.uv * 0.45);
+  }
+
+  let colorA: Vec3 = [r, g, b];
+  let colorB: Vec3 = [r, g, b];
+  let splitMix = 0;
+
+  if (model && rec.wheel1Id !== WHEEL_NONE_ID) {
+    const w1 = model.wheel1.find((w) => w.id === rec.wheel1Id);
+    if (w1) {
+      colorA = [r * w1.colorA[0], g * w1.colorA[1], b * w1.colorA[2]];
+      colorB = [r * w1.colorB[0], g * w1.colorB[1], b * w1.colorB[2]];
+      splitMix = clamp01(w1.splitMix);
+    }
+  }
+  if (model && rec.wheel2Id !== WHEEL_NONE_ID) {
+    const w2 = model.wheel2.find((w) => w.id === rec.wheel2Id);
+    if (w2) {
+      colorA = [
+        colorA[0] * w2.colorA[0],
+        colorA[1] * w2.colorA[1],
+        colorA[2] * w2.colorA[2],
+      ];
+      colorB = [
+        colorB[0] * w2.colorB[0],
+        colorB[1] * w2.colorB[1],
+        colorB[2] * w2.colorB[2],
+      ];
+      splitMix = Math.max(splitMix, clamp01(w2.splitMix));
+    }
+  }
+
+  // Evaluate shutter gating from shutterMode, strobeRateHz, openDuty, shutterAnchorMs
+  let strobeOn = true;
+  let dimmer = clamp01(rec.dimmer);
+  const duty = clamp01(rec.openDuty > 0 ? rec.openDuty : 0.35);
+
+  if ((rec.flags & FLAG_HIDDEN_BY_RIG) !== 0) {
+    dimmer = 0;
+    strobeOn = false;
+  } else if (rec.shutterMode === 1) {
+    strobeOn = false;
+  } else if (rec.shutterMode === 2 && rec.strobeRateHz > 0.05) {
+    const elapsedSec = Math.max(0, (clockMs - rec.shutterAnchorMs) * 0.001);
+    const phase = (elapsedSec * rec.strobeRateHz) % 1;
+    strobeOn = phase < duty;
+  } else if (rec.shutterMode === 3 && rec.strobeRateHz > 0.05) {
+    const elapsedSec = Math.max(0, (clockMs - rec.shutterAnchorMs) * 0.001);
+    const phase = (elapsedSec * rec.strobeRateHz) % 1;
+    const pulse = phase < 0.5 ? phase * 2 : (1 - phase) * 2;
+    dimmer *= 0.15 + 0.85 * pulse;
+    strobeOn = true;
+  } else if (rec.shutterMode === 4 && rec.strobeRateHz > 0.05) {
+    const elapsedSec = Math.max(0, (clockMs - rec.shutterAnchorMs) * 0.001);
+    const bucket = Math.floor(elapsedSec * rec.strobeRateHz);
+    const hash = Math.sin((bucket + 1) * 12.9898 + rec.slotIndex * 78.233) * 43758.5453;
+    strobeOn = hash - Math.floor(hash) < duty;
+  }
+
+  const beamDeg = rec.beamAngleDeg > 0.5 ? rec.beamAngleDeg : (model?.minBeamDeg ?? 16);
+
+  return {
+    panRad: (rec.panDeg * Math.PI) / 180,
+    tiltRad: (rec.tiltDeg * Math.PI) / 180,
+    dimmer,
+    colorA,
+    colorB,
+    splitMix,
+    goboSlot: 0,
+    goboAngle: 0,
+    goboRpm: 0,
+    prismFacets: 1,
+    prismSpread: 0,
+    prismAngle: 0,
+    prismRpm: 0,
+    zoomRad: (Math.max(2, Math.min(140, beamDeg)) * Math.PI) / 180,
+    focus: 0,
+    frost: 0,
+    strobeHz: rec.shutterMode === 2 ? rec.strobeRateHz : 0,
+    strobeOn,
+    shutterMode: rec.shutterMode,
+    openDuty: duty,
+    shutterAnchorMs: rec.shutterAnchorMs,
+  };
+}

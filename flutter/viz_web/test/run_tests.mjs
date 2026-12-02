@@ -1,0 +1,739 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+async function loadTsModule(relPath) {
+  const result = await esbuild.build({
+    entryPoints: [path.join(rootDir, relPath)],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+  });
+  const code = result.outputFiles[0].text;
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  return import(dataUrl);
+}
+
+const protocol = await loadTsModule('src/protocol.ts');
+const bridge = await loadTsModule('src/bridge.ts');
+const setup = await loadTsModule('src/tools/SetupTools.ts');
+const streamMod = await loadTsModule('src/stream.ts');
+const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
+
+let passed = 0;
+let failed = 0;
+
+function runTest(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`PASS: ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`FAIL: ${name}`);
+    console.error(err);
+  }
+}
+
+runTest('bridge rejects cross-origin and non-parent iframe messages', () => {
+  const selfWin = { id: 'self' };
+  const parentWin = { id: 'parent' };
+  const otherWin = { id: 'other' };
+
+  assert.equal(
+    bridge.isTrustedIframeEvent(
+      parentWin,
+      'http://127.0.0.1:47341',
+      selfWin,
+      parentWin,
+      'http://127.0.0.1:47341'
+    ),
+    true
+  );
+  assert.equal(
+    bridge.isTrustedIframeEvent(
+      parentWin,
+      'https://evil.example',
+      selfWin,
+      parentWin,
+      'http://127.0.0.1:47341'
+    ),
+    false
+  );
+  assert.equal(
+    bridge.isTrustedIframeEvent(
+      otherWin,
+      'http://127.0.0.1:47341',
+      selfWin,
+      parentWin,
+      'http://127.0.0.1:47341'
+    ),
+    false
+  );
+  assert.equal(
+    bridge.isTrustedIframeEvent(
+      selfWin,
+      'http://127.0.0.1:47341',
+      selfWin,
+      selfWin,
+      'http://127.0.0.1:47341'
+    ),
+    false
+  );
+});
+
+runTest('bridge validates PROTOCOL.md v1 stream.open, stream.close, and scene envelopes', () => {
+  const openMsg = bridge.validateInboundMessage({
+    type: 'stream.open',
+    version: 1,
+    streamPath: '/api/viz/stream?ticket=abc123',
+  });
+  assert.deepEqual(openMsg, {
+    type: 'stream.open',
+    version: 1,
+    streamPath: '/api/viz/stream?ticket=abc123',
+  });
+
+  const closeMsg = bridge.validateInboundMessage({ type: 'stream.close' });
+  assert.deepEqual(closeMsg, { type: 'stream.close' });
+
+  const opts = bridge.validateInboundMessage({
+    type: 'view.options',
+    tier: 'balanced',
+    haze: 2.5,
+    ambient: -0.3,
+    fpsCap: 30,
+    labelMode: 'address',
+  });
+  assert.deepEqual(opts, {
+    type: 'view.options',
+    tier: 'balanced',
+    haze: 1,
+    ambient: 0,
+    fpsCap: 30,
+    labelMode: 'address',
+  });
+
+  assert.equal(bridge.validateInboundMessage({ type: 'unknown' }), null);
+  assert.equal(bridge.validateInboundMessage({ type: 'stream.open', streamPath: '' }), null);
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'camera.preset', name: 'foh' }), {
+    type: 'camera.preset',
+    name: 'foh',
+  });
+  assert.equal(bridge.validateInboundMessage({ type: 'camera.preset', name: '<script>' }), null);
+});
+
+runTest('PROTOCOL.md v1 binary snapshot matches exact byte offsets (32B header + 64B records)', () => {
+  const buf = protocol.encodeBinarySnapshot(
+    {
+      flags: 0,
+      sequence: 77,
+      clockMs: 4250.5,
+      generation: 5,
+      patchRevision: 12,
+    },
+    [
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER | protocol.FLAG_HAS_SHUTTER,
+        panDeg: 90.0,
+        tiltDeg: -45.0,
+        dimmer: 0.75,
+        c0: 0.9,
+        c1: 0.4,
+        c2: 0.1,
+        white: 0.1,
+        amber: 0.0,
+        uv: 0.0,
+        beamAngleDeg: 18.5,
+        wheel1Id: 2,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 2,
+        strobeRateHz: 10.0,
+        openDuty: 0.4,
+        shutterAnchorMs: 4000,
+      },
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HIDDEN_BY_RIG,
+        panDeg: 0,
+        tiltDeg: 0,
+        dimmer: 1.0,
+        c0: 0,
+        c1: 0,
+        c2: 0,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 24.0,
+        wheel1Id: protocol.WHEEL_NONE_ID,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 1,
+        strobeRateHz: 0,
+        openDuty: 0,
+        shutterAnchorMs: 0,
+      },
+    ]
+  );
+
+  // Verify exact raw wire byte offsets per PROTOCOL.md table
+  assert.equal(buf.byteLength, 32 + 2 * 64);
+  const dv = new DataView(buf);
+  assert.equal(dv.getUint32(0, true), 0x5a565853);
+  assert.equal(dv.getUint16(4, true), 1);
+  assert.equal(dv.getUint16(6, true), 0);
+  assert.equal(dv.getUint32(8, true), 77);
+  assert.equal(dv.getFloat64(12, true), 4250.5);
+  assert.equal(dv.getUint16(20, true), 2);
+  assert.equal(dv.getUint32(22, true), 5);
+  assert.equal(dv.getUint32(26, true), 12);
+  assert.equal(dv.getUint16(30, true), 64);
+
+  // Record 0 byte offsets
+  assert.equal(dv.getFloat32(32 + 4, true), 90.0);
+  assert.equal(dv.getFloat32(32 + 8, true), -45.0);
+  assert.equal(dv.getFloat32(32 + 12, true), 0.75);
+  assert.equal(dv.getFloat32(32 + 40, true), 18.5);
+  assert.equal(dv.getUint16(32 + 44, true), 2);
+  assert.equal(dv.getUint16(32 + 46, true), 65535);
+  assert.equal(dv.getUint8(32 + 48), 2);
+  assert.equal(dv.getFloat32(32 + 52, true), 10.0);
+  assert.equal(dv.getUint32(32 + 60, true), 4000);
+
+  const decoded = protocol.decodeBinarySnapshot(buf);
+  assert.ok(decoded);
+  assert.equal(decoded.header.sequence, 77);
+  assert.equal(decoded.header.generation, 5);
+  assert.equal(decoded.header.patchRevision, 12);
+  assert.equal(decoded.records.length, 2);
+
+  // Resolve record 0 with wheel1 split color and RGB mixer
+  const model = {
+    id: 'm1',
+    name: 'Test Hybrid',
+    category: 'moving_head',
+    size: [0.3, 0.45, 0.28],
+    panRangeDeg: 540,
+    tiltRangeDeg: 270,
+    minBeamDeg: 5,
+    maxBeamDeg: 28,
+    maxFlux: 16,
+    rangeM: 16,
+    castsShadow: true,
+    throwsLight: true,
+    pixelCount: 1,
+    mixer: 'none',
+    source: 'ofl',
+    wheel1: [{ id: 2, colorA: [1, 0, 0.5], colorB: [0, 0.8, 1], splitMix: 0.5 }],
+    wheel2: [],
+  };
+  const st0 = protocol.resolveFixtureRecordToState(
+    decoded.records[0],
+    model,
+    decoded.header.clockMs
+  );
+  assert.ok(Math.abs(st0.panRad - Math.PI * 0.5) < 1e-5);
+  assert.ok(Math.abs(st0.tiltRad - -Math.PI * 0.25) < 1e-5);
+  assert.deepEqual(st0.colorA, [1, 0, 0.5]);
+  assert.deepEqual(st0.colorB, [0, 0.8, 1]);
+  assert.equal(st0.splitMix, 0.5);
+  assert.equal(st0.strobeHz, 10.0);
+
+  // Hidden-by-rig record 1 yields dimmer=0 and strobeOn=false
+  const st1 = protocol.resolveFixtureRecordToState(
+    decoded.records[1],
+    model,
+    decoded.header.clockMs
+  );
+  assert.equal(st1.dimmer, 0);
+  assert.equal(st1.strobeOn, false);
+
+  // Truncated or extra-byte buffers rejected cleanly
+  assert.equal(protocol.decodeBinarySnapshot(buf.slice(0, 60)), null);
+});
+
+runTest('SceneEnvelope adapter preserves world poses, multi-member keys, and models', () => {
+  const envelope = {
+    type: 'scene',
+    version: 1,
+    generation: 2,
+    patchRevision: 9,
+    sceneRevision: 4,
+    scene: {
+      venueId: 'v1',
+      rigId: 'r1',
+      name: 'Grand Hall',
+      room: {
+        width: 20,
+        length: 26,
+        height: 5,
+        danceFloorWidth: 9,
+        danceFloorLength: 9,
+      },
+      structures: [
+        {
+          id: 'truss1',
+          name: 'Front Truss',
+          kind: 'truss',
+          position: [0, 3.8, 4.0],
+          rotation: [0, 0, 0, 1],
+          size: [12, 0.3, 0.3],
+        },
+        {
+          id: 'booth1',
+          name: 'DJ Booth',
+          kind: 'booth',
+          position: [0, 0, 10],
+          rotation: [0, 0, 0, 1],
+          size: [3, 1.1, 1],
+        },
+      ],
+      fixtures: [
+        {
+          fixtureId: 'fx_up',
+          member: 0,
+          name: 'Uplight 1',
+          modelId: 'm_up',
+          address: 513, // universe 2, channel 1
+          groups: ['Uplights'],
+          position: [-9.5, 0.01, 0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: true,
+        },
+        {
+          fixtureId: 'fx_up',
+          member: 1,
+          name: 'Uplight 2',
+          modelId: 'm_up',
+          address: 513,
+          groups: ['Uplights'],
+          position: [9.5, 0.01, 0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: false,
+        },
+      ],
+      models: [
+        {
+          id: 'm_up',
+          name: 'Par RGBW',
+          category: 'uplight',
+          size: [0.22, 0.18, 0.22],
+          panRangeDeg: 0,
+          tiltRangeDeg: 0,
+          minBeamDeg: 36,
+          maxBeamDeg: 36,
+          maxFlux: 8,
+          rangeM: 6,
+          castsShadow: false,
+          throwsLight: true,
+          pixelCount: 1,
+          mixer: 'rgb',
+          source: 'ofl',
+          wheel1: [],
+          wheel2: [],
+        },
+      ],
+      focusPoints: [{ id: 'fp1', name: 'Center', position: [0, 0, 0] }],
+      cameras: [],
+      diagnostics: [],
+    },
+  };
+
+  const adapted = protocol.adaptSceneEnvelope(envelope);
+  assert.equal(adapted.room.width, 20);
+  assert.equal(adapted.trusses.length, 1);
+  assert.equal(adapted.trusses[0].orientation, 'x');
+  assert.equal(adapted.props?.length, 1);
+  assert.equal(adapted.fixtures.length, 2);
+  assert.equal(adapted.fixtures[0].mount, 'world');
+  assert.equal(adapted.fixtures[0].universe, 2);
+  assert.equal(adapted.fixtures[0].dmxAddress, 1);
+  assert.equal(adapted.fixtures[0].hiddenByRig, false);
+  assert.equal(adapted.fixtures[1].hiddenByRig, true);
+});
+
+runTest('setup snapping anchors to trusses, totems, and floor', () => {
+  const room = {
+    width: 18,
+    length: 24,
+    height: 4.5,
+    danceFloorWidth: 8.5,
+    danceFloorLength: 8.5,
+  };
+  const trusses = [
+    {
+      id: 'truss_front',
+      name: 'Front Truss',
+      position: [0, 3.5, 3.6],
+      length: 10,
+      orientation: 'x',
+      size: 0.3,
+    },
+    {
+      id: 'totem_left',
+      name: 'Left Totem',
+      position: [-4, 1.1, 6.4],
+      length: 2.2,
+      orientation: 'vertical',
+      size: 0.3,
+    },
+  ];
+
+  const s1 = setup.snapPositionToMounts([-1.5, 3.2, 3.75], trusses, room);
+  assert.equal(s1.snapped, true);
+  assert.equal(s1.parentId, 'truss_front');
+  assert.equal(s1.mount, 'hung');
+  assert.ok(Math.abs(s1.position[1] - 3.35) < 1e-5);
+  assert.ok(Math.abs(s1.distanceAlongM - 3.5) < 1e-5);
+
+  const s2 = setup.snapPositionToMounts([-3.9, 2.35, 6.5], trusses, room);
+  assert.equal(s2.snapped, true);
+  assert.equal(s2.parentId, 'totem_left');
+  assert.equal(s2.mount, 'upright');
+  assert.ok(Math.abs(s2.position[1] - 2.22) < 1e-5);
+
+  const s3 = setup.snapPositionToMounts([-8.2, 0.2, 1.0], trusses, room);
+  assert.equal(s3.snapped, true);
+  assert.equal(s3.parentId, null);
+  assert.equal(s3.mount, 'floor');
+  assert.ok(Math.abs(s3.position[1] - 0.01) < 1e-5);
+});
+
+runTest('VizStreamClient enforces handshake, acks, generation guard, and pause/resume ticket flow', () => {
+  // Minimal browser global stubs for Node unit testing
+  const sentFrames = [];
+  let wsInstance = null;
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.binaryType = '';
+      this.closed = false;
+      wsInstance = this;
+    }
+    send(data) {
+      sentFrames.push(JSON.parse(data));
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const prevWindow = globalThis.window;
+  const prevWS = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:47341' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+
+  try {
+    const statuses = [];
+    const scenes = [];
+    const errors = [];
+    let ticketRequests = 0;
+
+    const client = new streamMod.VizStreamClient({
+      onStatus: (s, src) => statuses.push({ s, src }),
+      onScene: (env) => scenes.push(env),
+      onTicketNeeded: () => { ticketRequests++; },
+      onError: (m) => errors.push(m),
+    });
+
+    // Cross-origin URL must be rejected before opening a socket
+    client.open('https://evil.example/api/viz/stream?ticket=bad');
+    assert.equal(wsInstance, null);
+    assert.equal(errors.length, 1);
+
+    // Same-origin relative path opens ws://
+    client.open('/api/viz/stream?ticket=good-1');
+    assert.ok(wsInstance);
+    assert.equal(wsInstance.url, 'ws://127.0.0.1:47341/api/viz/stream?ticket=good-1');
+    assert.equal(wsInstance.binaryType, 'arraybuffer');
+    wsInstance.onopen();
+
+    // Receive hello + scene envelope -> must emit scene.ack
+    wsInstance.onmessage({
+      data: JSON.stringify({ type: 'hello', version: 1, source: 'player', epoch: 'e1', tickHz: 20 }),
+    });
+    wsInstance.onmessage({
+      data: JSON.stringify({
+        type: 'scene',
+        version: 1,
+        generation: 3,
+        patchRevision: 11,
+        sceneRevision: 1,
+        scene: {
+          venueId: null,
+          rigId: null,
+          name: 'Test',
+          room: { width: 10, length: 12, height: 4, danceFloorWidth: 5, danceFloorLength: 5 },
+          structures: [],
+          fixtures: [],
+          models: [],
+          focusPoints: [],
+          cameras: [],
+          diagnostics: [],
+        },
+      }),
+    });
+
+    assert.equal(scenes.length, 1);
+    assert.deepEqual(sentFrames[0], { type: 'scene.ack', generation: 3, patchRevision: 11 });
+
+    // Stale-generation binary frame must be rejected (no frame.ack)
+    const staleBuf = protocol.encodeBinarySnapshot(
+      { flags: 0, sequence: 1, clockMs: 100, generation: 2, patchRevision: 11 },
+      []
+    );
+    wsInstance.onmessage({ data: staleBuf });
+    assert.equal(sentFrames.length, 1);
+    assert.equal(client.takeLatestSnapshot(), null);
+
+    // Matching-generation binary frame must be stored and acknowledged
+    const goodBuf = protocol.encodeBinarySnapshot(
+      { flags: 0, sequence: 5, clockMs: 250, generation: 3, patchRevision: 11 },
+      []
+    );
+    wsInstance.onmessage({ data: goodBuf });
+    assert.deepEqual(sentFrames[1], { type: 'frame.ack', generation: 3, sequence: 5 });
+    const taken = client.takeLatestSnapshot();
+    assert.ok(taken);
+    assert.equal(taken.header.sequence, 5);
+    assert.equal(client.takeLatestSnapshot(), null);
+
+    // active=false closes socket without requesting a ticket; active=true asks Flutter for a fresh ticket
+    client.setActive(false);
+    assert.equal(wsInstance.closed, true);
+    assert.equal(ticketRequests, 0);
+
+    client.setActive(true);
+    assert.equal(ticketRequests, 1);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.WebSocket = prevWS;
+  }
+});
+
+runTest('CMY mixer, wheel2 filter, and shutter modes 0-4 resolve deterministically', () => {
+  const model = {
+    id: 'cmy1',
+    name: 'CMY Spot',
+    category: 'moving_head',
+    size: [0.3, 0.45, 0.3],
+    panRangeDeg: 540,
+    tiltRangeDeg: 270,
+    minBeamDeg: 8,
+    maxBeamDeg: 30,
+    maxFlux: 15000,
+    rangeM: 18,
+    castsShadow: true,
+    throwsLight: true,
+    pixelCount: 1,
+    mixer: 'cmy',
+    source: 'ofl',
+    wheel1: [{ id: 1, colorA: [1, 1, 1], colorB: [1, 1, 1], splitMix: 0 }],
+    wheel2: [{ id: 3, colorA: [1, 0.5, 0.5], colorB: [1, 0.5, 0.5], splitMix: 0 }],
+  };
+  const baseRec = {
+    slotIndex: 0,
+    flags: protocol.FLAG_USABLE_DMX,
+    panDeg: 0,
+    tiltDeg: 0,
+    dimmer: 1.0,
+    c0: 0.0, // C=0 -> R=1
+    c1: 1.0, // M=1 -> G=0
+    c2: 1.0, // Y=1 -> B=0
+    white: 0,
+    amber: 0,
+    uv: 0,
+    beamAngleDeg: 12,
+    wheel1Id: 1,
+    wheel2Id: 3,
+    shutterMode: 0,
+    strobeRateHz: 0,
+    openDuty: 0.5,
+    shutterAnchorMs: 0,
+  };
+
+  const openSt = protocol.resolveFixtureRecordToState(baseRec, model, 500);
+  assert.deepEqual(openSt.colorA, [1, 0, 0]);
+  assert.equal(openSt.strobeOn, true);
+
+  const closedSt = protocol.resolveFixtureRecordToState({ ...baseRec, shutterMode: 1 }, model, 500);
+  assert.equal(closedSt.strobeOn, false);
+
+  const pulseSt = protocol.resolveFixtureRecordToState(
+    { ...baseRec, shutterMode: 3, strobeRateHz: 2, shutterAnchorMs: 0 },
+    model,
+    250 // half-cycle peak
+  );
+  assert.equal(pulseSt.strobeOn, true);
+  assert.ok(pulseSt.dimmer > 0.9);
+
+  const randSt = protocol.resolveFixtureRecordToState(
+    { ...baseRec, shutterMode: 4, strobeRateHz: 8, openDuty: 0.5, shutterAnchorMs: 0 },
+    model,
+    300
+  );
+  assert.equal(typeof randSt.strobeOn, 'boolean');
+});
+
+runTest('FixtureRig obeys canonical HUNG orientation (rotation-only, never infers from mount)', () => {
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures([
+    {
+      fixtureId: 'hung_head',
+      member: 0,
+      name: 'Hung Head',
+      category: 'moving_head',
+      position: [0, 3.5, 0],
+      rotation: [0, 0, 0, 1], // identity -> beam straight DOWN (-Y)
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 8,
+      maxBeamDeg: 28,
+      maxFlux: 14,
+      rangeM: 16,
+      castsShadow: true,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'floor_up',
+      member: 0,
+      name: 'Floor Uplight',
+      category: 'uplight',
+      position: [0, 0, 0],
+      rotation: [1, 0, 0, 0], // 180 deg turn about local X -> beam straight UP (+Y)
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 38,
+      maxBeamDeg: 38,
+      maxFlux: 8,
+      rangeM: 6,
+      castsShadow: false,
+      throwsLight: true,
+    },
+  ]);
+
+  const hung = rig.byKey.get('hung_head:0');
+  const floor = rig.byKey.get('floor_up:0');
+  assert.ok(hung && floor);
+
+  // Neutral pan=0, tilt=0: hung beam points (0, -1, 0); floor rotX(PI) beam points (0, +1, 0)
+  assert.ok(Math.abs(hung.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.y - -1) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.z) < 1e-4);
+
+  assert.ok(Math.abs(floor.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(floor.worldDir.y - 1) < 1e-4);
+  assert.ok(Math.abs(floor.worldDir.z) < 1e-4);
+
+  // Positive tilt (+90 deg) swings hung beam toward local +Z (front)
+  const states = new Map([
+    [
+      'hung_head:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        panRad: 0,
+        tiltRad: Math.PI * 0.5,
+      },
+    ],
+  ]);
+  rig.update(0, states, true);
+  assert.ok(Math.abs(hung.worldDir.x) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.y) < 1e-4);
+  assert.ok(Math.abs(hung.worldDir.z - 1) < 1e-4);
+
+  rig.dispose();
+});
+
+// Automatically validate Codex's shared golden files when present in repo or sibling worktree
+const goldenCandidates = [
+  path.resolve(rootDir, '../packages/sx_engine/test/viz_golden'),
+  'C:/Users/m4lse/sx-viz-p1-engine/flutter/packages/sx_engine/test/viz_golden',
+];
+const goldenDir = goldenCandidates.find((p) => fs.existsSync(p));
+if (goldenDir) {
+  runTest(`golden files in ${goldenDir} match expected.json byte-for-byte`, () => {
+    const sceneRaw = JSON.parse(
+      fs.readFileSync(path.join(goldenDir, 'scene.json'), 'utf8')
+    );
+    const expected = JSON.parse(
+      fs.readFileSync(path.join(goldenDir, 'expected.json'), 'utf8')
+    );
+    const binRaw = fs.readFileSync(path.join(goldenDir, 'frame.bin'));
+    const ab = binRaw.buffer.slice(
+      binRaw.byteOffset,
+      binRaw.byteOffset + binRaw.byteLength
+    );
+
+    const adapted = protocol.adaptSceneEnvelope(sceneRaw);
+    assert.equal(adapted.fixtures.length, expected.records.length);
+    // Physical 30000 lm normalizes cleanly into shader radiance units (~16.8)
+    assert.ok(adapted.fixtures[0].maxFlux > 10 && adapted.fixtures[0].maxFlux < 25);
+
+    const snap = protocol.decodeBinarySnapshot(ab);
+    assert.ok(snap, 'Failed to decode golden frame.bin');
+    assert.equal(snap.header.sequence, expected.sequence);
+    assert.equal(snap.header.clockMs, expected.clockMs);
+    assert.equal(snap.header.generation, expected.generation);
+    assert.equal(snap.header.patchRevision, expected.patchRevision);
+    assert.equal(snap.header.fixtureCount, expected.records.length);
+
+    for (let i = 0; i < expected.records.length; i++) {
+      const exp = expected.records[i];
+      const rec = snap.records[i];
+      assert.equal(rec.flags, exp.flags);
+      assert.equal(rec.panDeg, exp.panDeg);
+      assert.equal(rec.tiltDeg, exp.tiltDeg);
+      assert.equal(rec.dimmer, exp.dimmer);
+      assert.deepEqual(
+        [rec.c0, rec.c1, rec.c2, rec.white, rec.amber, rec.uv],
+        exp.mix
+      );
+      assert.equal(rec.beamAngleDeg, exp.beamDeg);
+      assert.equal(rec.wheel1Id, exp.wheel1);
+      assert.equal(rec.wheel2Id, exp.wheel2);
+      assert.equal(rec.shutterMode, exp.shutter);
+      assert.equal(rec.strobeRateHz, exp.rateHz);
+      assert.equal(rec.openDuty, exp.duty);
+      assert.equal(rec.shutterAnchorMs, exp.anchorMs);
+
+      const fx = adapted.fixtures[i];
+      const model = fx.modelId ? adapted.modelsById?.get(fx.modelId) : undefined;
+      const st = protocol.resolveFixtureRecordToState(
+        rec,
+        model,
+        snap.header.clockMs
+      );
+      if ((exp.flags & protocol.FLAG_HIDDEN_BY_RIG) !== 0) {
+        assert.equal(st.dimmer, 0);
+        assert.equal(st.strobeOn, false);
+      } else {
+        assert.equal(st.dimmer, exp.dimmer);
+        assert.equal(st.splitMix, 0.5);
+      }
+    }
+  });
+} else {
+  console.log('INFO: viz_golden directory not present yet; golden test skipped');
+}
+
+console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
+if (failed > 0) {
+  process.exit(1);
+}

@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../engine.dart';
 import '../../ps_compat.dart';
+import '../../viz/stream.dart';
 import '../phone.dart';
 
 /// The Phone & iPad card. Laptop only. Pairing itself
@@ -28,6 +29,7 @@ void registerPhoneRoutes(Engine e) {
   // "Unpair all phones": a new key, so every phone pairs again.
   e.api.post('/api/phone/unpair', phone: false, (req) {
     e.phones.unpair();
+    e.find<VizStream>()?.revokePhones();
     return phoneInfo(e);
   });
 }

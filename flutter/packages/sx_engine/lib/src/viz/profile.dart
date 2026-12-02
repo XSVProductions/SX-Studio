@@ -1,0 +1,278 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:sx_api/sx_api.dart';
+
+import '../library/ofl_library.dart';
+import 'frame.dart';
+
+/// A single inclusive range in an SX fixture function table.
+typedef VizFunction = ({String name, int lower, int upper});
+
+/// One channel at its original offset in the patch profile.
+typedef VizChannel = ({String name, List<VizFunction> ranges});
+
+/// The fixture's supported continuous attributes, shutters and wheel slots.
+/// Physical dimensions and unnamed colour values are display estimates.
+class VizProfile {
+  VizProfile._(this.name, this.channels, this.category, this.panRange, this.tiltRange, this.minBeam, this.maxBeam, this._physical)
+    : _wheels = [
+        for (final (ix, channel) in channels.indexed)
+          if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges),
+      ].take(2).toList() {
+    for (final (index, channel) in channels.indexed) {
+      (_offsets[channel.name] ??= []).add(index);
+    }
+    _pan = _first(const ['pan']);
+    _panFine = _first(const ['upan', 'pan_fine', 'fine_pan', 'pan_16bit']);
+    _tilt = _first(const ['tilt']);
+    _tiltFine = _first(const ['utilt', 'tilt_fine', 'fine_tilt', 'tilt_16bit']);
+    _dim = _first(const ['dimmer', 'intensity', 'master_dimmer']);
+    _dimFine = _first(const ['udimmer', 'dimmer_fine', 'fine_dimmer']);
+    _zoom = _first(const ['zoom', 'beam_zoom']);
+    _shutter = _first(const ['shutter', 'strobe', 'strobe_dimmer', 'strobe_effect', 'rgb_mode_strobe_speed']);
+    mixer = ['cyan', 'magenta', 'yellow'].any(_offsets.containsKey) && !['red', 'green', 'blue'].any(_offsets.containsKey)
+        ? 'cmy'
+        : ['red', 'green', 'blue', 'white', 'amber', 'uv'].any(_offsets.containsKey)
+        ? 'rgb'
+        : 'none';
+    final primaries = mixer == 'cmy' ? const ['cyan', 'magenta', 'yellow'] : const ['red', 'green', 'blue'];
+    _mix = [
+      for (final name in [...primaries, 'white', 'amber', 'uv']) _offsets[name] ?? const [],
+    ];
+    pixelCount = math.max(1, _mix.map((indexes) => indexes.length).reduce(math.max));
+  }
+
+  /// Reads channel occurrences in order. Duplicate names retain their offsets.
+  factory VizProfile.parse(String name, List<String> lines, {OflFixture? physical}) {
+    final channels = <VizChannel>[], attributes = <String, String>{};
+    for (final line in lines) {
+      final property = _property.firstMatch(line);
+      if (property != null) {
+        final key = property[1]!.trim().toLowerCase(), value = property[2]!.trim();
+        if (key == 'channel') {
+          channels.add((name: value.toLowerCase().replaceAll(RegExp(r'\s+'), '_'), ranges: <VizFunction>[]));
+        } else if (channels.isEmpty) {
+          attributes[key] = value;
+        }
+      } else if (channels.isNotEmpty) {
+        for (final match in _range.allMatches(line)) {
+          final lo = int.parse(match[2]!), hi = int.parse(match[3]!);
+          if (lo <= hi && hi <= 255) channels.last.ranges.add((name: match[1]!.trim().toLowerCase(), lower: lo, upper: hi));
+        }
+      }
+    }
+    final lower = name.toLowerCase();
+    final moving = channels.any((c) => c.name == 'pan' || c.name == 'tilt');
+    final segmented = channels.where((c) => c.name == 'red').length > 1;
+    final category = moving
+        ? 'moving_head'
+        : segmented
+        ? 'pixel_bar'
+        : lower.contains('strobe')
+        ? 'strobe'
+        : lower.contains('uplight')
+        ? 'uplight'
+        : 'wash';
+    double angle(String key, double fallback, double max) {
+      final value = double.tryParse(attributes[key] ?? '');
+      return value != null && value.isFinite && value > 0 && value <= max ? value : fallback;
+    }
+
+    final beam = physical?.beamAngle ?? angle('viewanglebeam', moving ? 24 : 35, 160);
+    // The single nominal angle in an SX profile does not give a zoom range.
+    final zoom = channels.any((c) => c.name == 'zoom' || c.name == 'beam_zoom');
+    final minBeam = zoom && physical?.minBeamAngle != beam ? physical?.minBeamAngle ?? math.min(beam, 4) : beam;
+    return VizProfile._(
+      name,
+      channels,
+      category,
+      physical?.panAngle ?? angle('viewanglepan', 540, 1440),
+      physical?.tiltAngle ?? angle('viewangletilt', 270, 720),
+      minBeam,
+      beam,
+      physical,
+    );
+  }
+
+  static final _property = RegExp(r'^\s*([^=,]+?)\s*=\s*(.*?)\s*$');
+  static final _range = RegExp(r'([^,]+?),\s*(\d{1,3}),\s*(\d{1,3})(?=\s|$)');
+
+  final String name, category;
+  final List<VizChannel> channels;
+  final double panRange, tiltRange, minBeam, maxBeam;
+  final List<_Wheel> _wheels;
+  final OflFixture? _physical;
+  final _offsets = <String, List<int>>{};
+  late final int? _pan, _panFine, _tilt, _tiltFine, _dim, _dimFine, _zoom, _shutter;
+  late final String mixer;
+  late final int pixelCount;
+  late final List<List<int>> _mix;
+
+  int? _first(List<String> names) {
+    for (final name in names) {
+      if (_offsets[name] case final found?) return found.first;
+    }
+    return null;
+  }
+
+  List<double> get _size {
+    if (_physical?.sizeMm case final size?) return [size.x / 1000, size.y / 1000, size.z / 1000];
+    return switch (category) {
+      'moving_head' => [.36, .60, .34],
+      'uplight' => [.17, .21, .17],
+      'pixel_bar' => [1.0, .18, .16],
+      'strobe' => [.40, .27, .24],
+      _ => [.27, .35, .29],
+    };
+  }
+
+  /// Metadata shared by all slots using this fixture mode.
+  Json modelJson(String id) => {
+    'id': id,
+    'name': name,
+    'category': category,
+    'size': _size,
+    'panRangeDeg': _pan == null ? 0 : panRange,
+    'tiltRangeDeg': _tilt == null ? 0 : tiltRange,
+    'minBeamDeg': minBeam,
+    'maxBeamDeg': maxBeam,
+    'maxFlux': _physical?.lumens ?? (category == 'moving_head' ? 14000 : 3100),
+    'rangeM': category == 'moving_head' ? 30 : 14,
+    'castsShadow': category == 'moving_head' || category == 'wash',
+    'throwsLight': channels.isNotEmpty,
+    'pixelCount': pixelCount,
+    'mixer': mixer,
+    'source': _physical == null ? 'fallback' : 'ofl',
+    'wheel1': _wheels.isEmpty ? [] : _wheels[0].appearance,
+    'wheel2': _wheels.length < 2 ? [] : _wheels[1].appearance,
+  };
+
+  /// Interprets the bytes after the player's output processing. Pan/tilt
+  /// inversion and position offsets are already in the scene/movement bytes.
+  FixtureState decode(Uint8List frame, int address, bool visible, VizShutterClock clock, double nowMs) {
+    final start = address - 1;
+    final valid = channels.isNotEmpty && start >= 0 && start + channels.length <= frame.length;
+    final flags =
+        (valid ? VizFlags.valid : 0) |
+        VizFlags.approximate |
+        (visible ? 0 : VizFlags.hidden) |
+        (_shutter == null ? 0 : VizFlags.shutter) |
+        (_dim == null ? 0 : VizFlags.dimmer);
+    if (!valid) return FixtureState(flags: flags, beamDeg: maxBeam);
+    int get(int i) => frame[start + i];
+    double fraction(int coarse, int? fine) => fine == null ? get(coarse) / 255 : ((get(coarse) << 8) | get(fine)) / 65535;
+    double axis(int? coarse, int? fine, double range) {
+      if (coarse == null) return 0;
+      final value = fine == null ? get(coarse) - 128 : ((get(coarse) << 8) | get(fine)) - 32768;
+      return range * .5 * value / (value < 0 ? (fine == null ? 128 : 32768) : (fine == null ? 127 : 32767));
+    }
+
+    final shutter = _shutter == null ? _open : _shutterAt(channels[_shutter], get(_shutter));
+    final anchor = clock.update(shutter.mode, shutter.rate, nowMs);
+    final zoom = _zoom;
+    return FixtureState(
+      flags: flags,
+      panDeg: axis(_pan, _panFine, panRange),
+      tiltDeg: axis(_tilt, _tiltFine, tiltRange),
+      dimmer: _dim == null ? 1 : fraction(_dim, _dimFine),
+      mix: [for (final offsets in _mix) offsets.isEmpty ? 0 : offsets.fold(0, (sum, index) => sum + get(index)) / (255 * offsets.length)],
+      beamDeg: zoom == null ? maxBeam : maxBeam + (minBeam - maxBeam) * fraction(zoom, null),
+      wheel1: _wheels.isEmpty ? vizNoWheel : _wheels[0].at(get(_wheels[0].offset)),
+      wheel2: _wheels.length < 2 ? vizNoWheel : _wheels[1].at(get(_wheels[1].offset)),
+      shutter: shutter.mode,
+      rateHz: shutter.rate,
+      duty: shutter.duty,
+      anchorMs: anchor,
+    );
+  }
+}
+
+typedef _Gate = ({VizShutter mode, double rate, double duty});
+const _open = (mode: VizShutter.open, rate: 0.0, duty: 1.0), _closed = (mode: VizShutter.closed, rate: 0.0, duty: 0.0);
+final _pulsed = RegExp(r'pulse|slow.open|slow.close|fast.open|fast.close');
+final _steady = RegExp(r'^(open|off|no[ _]?(function|effect)|stop)$');
+
+_Gate _shutterAt(VizChannel channel, int value) {
+  for (final r in channel.ranges) {
+    if (value < r.lower || value > r.upper) continue;
+    if (r.name == 'closed' || r.name == 'close' || r.name == 'blackout') return _closed;
+    if (_steady.hasMatch(r.name)) return _open;
+    final mode = r.name.contains('random')
+        ? VizShutter.random
+        : _pulsed.hasMatch(r.name)
+        ? VizShutter.pulse
+        : r.name.contains('strobe') || r.name.contains('speed')
+        ? VizShutter.strobe
+        : VizShutter.open;
+    if (mode == VizShutter.open) return _open;
+    final rate = r.lower == r.upper ? 6.0 : 1 + (value - r.lower) * 19 / (r.upper - r.lower);
+    return (mode: mode, rate: rate, duty: mode == VizShutter.pulse ? .5 : .25);
+  }
+  return _open;
+}
+
+/// Maintains an epoch-relative phase anchor across equivalent shutter states.
+class VizShutterClock {
+  VizShutter _mode = VizShutter.open;
+  double _rate = 0;
+  int _anchor = 0;
+
+  /// Anchors a mode change or a material change in strobe speed.
+  int update(VizShutter mode, double rate, double nowMs) {
+    if (mode != _mode || (rate - _rate).abs() >= .5) {
+      _mode = mode;
+      _rate = rate;
+      _anchor = nowMs.floor() & 0xffffffff;
+    }
+    return _anchor;
+  }
+}
+
+class _Wheel {
+  _Wheel(this.offset, List<VizFunction> ranges) {
+    for (final range in ranges) {
+      final names = range.name.split(RegExp(r'[/+]'));
+      final firstNamed = _colour(names.first);
+      final first = firstNamed ?? _colour(names.last);
+      if (first == null) continue;
+      final second = names.length > 1 && firstNamed != null ? _colour(names.last) : null;
+      final id = appearance.length;
+      appearance.add({'id': id, 'colorA': first, 'colorB': second ?? first, 'splitMix': second == null ? 0 : .5});
+      for (var i = range.lower; i <= range.upper; i++) {
+        _map[i] = id;
+      }
+    }
+  }
+
+  final int offset;
+  final appearance = <Json>[];
+  final _map = List.filled(256, vizNoWheel);
+
+  int at(int value) => _map[value];
+}
+
+const _white = [1.0, 1.0, 1.0];
+const _colours = <String, List<double>>{
+  'white': _white,
+  'open': _white,
+  'clear': _white,
+  'natural_white': [1, .91, .79],
+  'cold_white': [.71, .85, 1],
+  'red': [1, .025, .01],
+  'orange': [1, .19, .015],
+  'amber': [1, .32, .04],
+  'yellow': [1, .87, .03],
+  'dark_yellow': [.9, .6, .02],
+  'green': [.02, 1, .04],
+  'light_green': [.35, 1, .1],
+  'blue': [.03, .09, 1],
+  'cyan': [.03, .9, 1],
+  'pastel_sky_blue': [.27, .7, 1],
+  'purple': [.37, .035, 1],
+  'magenta': [1, .04, .65],
+  'pink': [1, .26, .60],
+  'uv': [.15, .015, .62],
+};
+
+List<double>? _colour(String name) => _colours[name.trim().replaceAll(' ', '_')];

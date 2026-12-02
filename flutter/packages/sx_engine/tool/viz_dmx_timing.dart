@@ -1,9 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
+import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/src/dmx/artnet.dart';
 import 'package:sx_engine/src/player/player_files.dart' show readPlayerPatch;
+import 'package:sx_engine/src/viz/stream.dart';
+import 'package:sx_engine/src/viz/venue_store.dart';
 import 'package:sx_engine/sx_engine.dart';
 
 const _tickUs = 25000;
@@ -33,6 +40,7 @@ Future<void> main(List<String> args) async {
     ..addOption('show', valueHelp: 'path', help: 'Required. Path to a disposable show copy.')
     ..addOption('sxshow', valueHelp: 'path', help: 'Optional .sxshow inside the show copy to play from.')
     ..addOption('seconds', defaultsTo: '60', help: 'Measurement duration, after a two-second warm-up.')
+    ..addFlag('stream-viewer', negatable: false, help: 'Connect a loopback viewer to the actual P1 WebSocket and acknowledge each decoded frame.')
     ..addMultiOption('look', splitCommas: false, help: 'Optional SX Player button title to turn on. Repeat for several looks.');
   try {
     final options = parser.parse(args);
@@ -45,14 +53,20 @@ Future<void> main(List<String> args) async {
     if (options.rest.isNotEmpty || show == null || show.isEmpty || seconds == null || seconds <= 0) {
       throw const FormatException('Pass --show and a positive whole number of --seconds.');
     }
-    await _measure(p.normalize(p.absolute(show)), options.option('sxshow'), Duration(seconds: seconds), options.multiOption('look'));
+    await _measure(
+      p.normalize(p.absolute(show)),
+      options.option('sxshow'),
+      Duration(seconds: seconds),
+      options.multiOption('look'),
+      streamViewer: options.flag('stream-viewer'),
+    );
   } on Object catch (error) {
     stderr.writeln(error);
     exitCode = 1;
   }
 }
 
-Future<void> _measure(String show, String? showFile, Duration duration, List<String> looks) async {
+Future<void> _measure(String show, String? showFile, Duration duration, List<String> looks, {required bool streamViewer}) async {
   final patchFile = p.join(show, 'fixtures.ini');
   if (!File(patchFile).existsSync()) throw const FormatException('The show copy has no fixtures.ini.');
   final sxShow = showFile == null ? null : p.normalize(p.absolute(showFile));
@@ -65,6 +79,7 @@ Future<void> _measure(String show, String? showFile, Duration duration, List<Str
   final socket = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
   Directory? temp;
   SxPlayer? player;
+  _TimingViewer? viewer;
   try {
     temp = await Directory.systemTemp.createTemp('sx-viz-timing-');
     final scene = File(p.join(temp.path, 'timing_probe.scex'));
@@ -119,6 +134,7 @@ Future<void> _measure(String show, String? showFile, Duration duration, List<Str
       );
       player.send(const SetOnCommand(slot));
       await _waitForCommand(player);
+      if (streamViewer) viewer = await _TimingViewer.connect(player, show, temp.path);
 
       stdout.writeln('Loopback Art-Net timing, universe ${universe + 1}, ${duration.inSeconds}s after warm-up. No lighting interface opened.');
       final beforeWarmup = warmupPackets;
@@ -128,6 +144,7 @@ Future<void> _measure(String show, String? showFile, Duration duration, List<Str
       }
       startsAt = clock.elapsedMicroseconds;
       endsAt = startsAt + duration.inMicroseconds;
+      final initialFrames = viewer?.frames ?? 0;
       await Future<void>.delayed(duration);
 
       final timing = summarizeTiming(timestamps);
@@ -137,16 +154,77 @@ Future<void> _measure(String show, String? showFile, Duration duration, List<Str
         'p99 ${timing.p99.toStringAsFixed(3)} ms, max ${timing.max.toStringAsFixed(3)} ms',
       );
       stdout.writeln('Missed ticks (estimated from long gaps): ${timing.missedTicks}; UDP sequence gaps: $sequenceGaps');
+      if (viewer case final current?) {
+        final viewed = current.frames - initialFrames;
+        if (viewed == 0) throw StateError('The WebSocket viewer got no fixture frames.');
+        stdout.writeln('Visualiser WebSocket: $viewed full frames acknowledged, ${current.slots} fixture slots.');
+      }
     } finally {
       await receive.cancel();
     }
   } finally {
     try {
-      await player?.stop();
+      await viewer?.stop();
     } finally {
-      socket.close();
-      await temp?.delete(recursive: true);
+      try {
+        await player?.stop();
+      } finally {
+        socket.close();
+        await temp?.delete(recursive: true);
+      }
     }
+  }
+}
+
+class _TimingViewer {
+  _TimingViewer(this._server, this._stream, this._socket);
+
+  final HttpServer _server;
+  final VizStream _stream;
+  final WebSocket _socket;
+  int slots = 0, frames = 0;
+
+  static Future<_TimingViewer> connect(SxPlayer player, String show, String temp) async {
+    final stream = VizStream(VizVenueStore(temp), show: () => ShowEnv(show), player: () => player, touch: () {});
+    final server = await shelf_io.serve(
+      (request) => '/${request.url.path}' == VizStream.path ? stream.upgrade(request, phone: false) : Response.notFound(''),
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    try {
+      final ticket = stream.mint((venueId: null, rigId: null), phone: false);
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      final uri = base.resolve(ticket.str('streamPath')).replace(scheme: 'ws');
+      final socket = await WebSocket.connect(uri.toString(), headers: {'Origin': base.origin});
+      final viewer = _TimingViewer(server, stream, socket);
+      socket.listen(viewer._accept);
+      return viewer;
+    } on Object {
+      stream.stop();
+      await server.close(force: true);
+      rethrow;
+    }
+  }
+
+  void _accept(Object? value) {
+    if (value case final String text) {
+      final Object? decoded = jsonDecode(text);
+      if (decoded is! Json || decoded['type'] != 'scene') return;
+      slots = decoded.obj('scene').list('fixtures', (j) => j).length;
+      _socket.add(jsonEncode({'type': 'scene.ack', 'generation': decoded['generation'], 'patchRevision': decoded['patchRevision']}));
+    } else if (value case final List<int> incoming when incoming.length >= 32) {
+      final bytes = incoming is Uint8List ? incoming : Uint8List.fromList(incoming);
+      final frame = ByteData.sublistView(bytes);
+      if (frame.getUint32(0, Endian.little) != 0x5a565853 || bytes.length != 32 + slots * 64) return;
+      frames++;
+      _socket.add(jsonEncode({'type': 'frame.ack', 'sequence': frame.getUint32(8, Endian.little), 'generation': frame.getUint32(22, Endian.little)}));
+    }
+  }
+
+  Future<void> stop() async {
+    _stream.stop();
+    await _socket.close();
+    await _server.close(force: true);
   }
 }
 

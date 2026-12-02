@@ -115,7 +115,11 @@ class VizPatch {
     final matches = library.entries.where((e) => name == normalize(e.name) || name == normalize('${e.maker} ${e.name}')).take(2).toList();
     if (matches.length != 1) return null;
     try {
-      return library.fixture(matches.single.key);
+      final fixture = library.fixture(matches.single.key);
+      if (fixture == null) return null;
+      return fixture.sizeMm != null || fixture.beamAngle != null || fixture.panAngle != null || fixture.tiltAngle != null || fixture.lumens != null
+          ? fixture
+          : null;
     } on FormatException {
       return null;
     }
@@ -157,10 +161,12 @@ class VizScene {
     final halfSpan = math.min(5.0, room.width * .42);
     final count = math.min(12, patch.slots.length);
     final x = count <= 1 ? 0.0 : -halfSpan + 2 * halfSpan * (index % count) / (count - 1);
-    final depth = room.length * .2;
+    final depth = math.min(4.0, room.length * .27);
+    final rows = (patch.slots.length / count).ceil();
+    final z = rows == 1 ? depth : depth * (1 - 2 * (index ~/ count) / (rows - 1));
     final floor = slot.profile.category == 'uplight';
     final y = floor ? .13 : math.min(3.38, room.height * .77);
-    return VizPose((x: x, y: y, z: index ~/ 12 % 2 == 0 ? depth : -depth), floor ? (x: 1, y: 0, z: 0, w: 0) : vizIdentity.rotation);
+    return VizPose((x: x, y: y, z: z), floor ? (x: 1, y: 0, z: 0, w: 0) : vizIdentity.rotation);
   }
 
   static List<String> _groups(String text) {

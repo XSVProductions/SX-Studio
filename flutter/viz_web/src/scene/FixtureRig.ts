@@ -297,9 +297,26 @@ export class FixtureRig {
       cur.strobeHz = target.strobeHz;
       cur.pixels = target.pixels;
 
-      if (target.strobeHz > 0.1) {
+      // Advance shutter / strobe smoothly at native display refresh
+      if (target.shutterMode === 1) {
+        cur.strobeOn = false;
+      } else if (target.strobeHz > 0.1) {
+        const duty =
+          target.openDuty !== undefined && target.openDuty > 0
+            ? target.openDuty
+            : 0.36;
         fx.strobePhase = (fx.strobePhase + target.strobeHz * safeDt) % 1;
-        cur.strobeOn = fx.strobePhase < 0.36;
+        if (target.shutterMode === 3) {
+          // Smooth pulse modulation
+          const pulse =
+            fx.strobePhase < 0.5
+              ? fx.strobePhase * 2
+              : (1 - fx.strobePhase) * 2;
+          cur.dimmer = target.dimmer * (0.15 + 0.85 * pulse);
+          cur.strobeOn = true;
+        } else {
+          cur.strobeOn = fx.strobePhase < duty;
+        }
       } else {
         fx.strobePhase = 0;
         cur.strobeOn = target.strobeOn;

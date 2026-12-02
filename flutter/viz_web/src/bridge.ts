@@ -287,11 +287,14 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       return out;
     }
     case 'camera.preset': {
-      if (
-        typeof obj.name === 'string' &&
-        VALID_PRESETS.has(obj.name as CameraPresetName)
-      ) {
-        return { type: 'camera.preset', name: obj.name as CameraPresetName };
+      if (typeof obj.name === 'string') {
+        const trimmed = obj.name.trim();
+        if (
+          VALID_PRESETS.has(trimmed as CameraPresetName) ||
+          (trimmed.length > 0 && trimmed.length <= 64 && /^[a-zA-Z0-9 _-]+$/.test(trimmed))
+        ) {
+          return { type: 'camera.preset', name: trimmed };
+        }
       }
       return null;
     }

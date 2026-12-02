@@ -467,6 +467,7 @@ class VizApp {
 
     if (this.cameraRig && this.venue) {
       this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
+      this.cameraRig.setNamedCameras(spec.cameras ?? []);
     }
 
     if (this.setupTools) {
@@ -679,21 +680,31 @@ class VizApp {
     }
   }
 
-  private applyCameraPreset(name: CameraPresetName): void {
+  private applyCameraPreset(name: string): void {
     if (!this.cameraRig) return;
-    let fitObjs: THREE.Object3D[] | undefined;
-    if (name === 'fit' && this.rig) {
-      if (this.selectedIds.length > 0) {
-        fitObjs = [];
-        for (const id of this.selectedIds) {
-          const fx = this.rig.byKey.get(fixtureKeyString(id));
-          if (fx) fitObjs.push(fx.root);
+    if (
+      name === 'home' ||
+      name === 'top' ||
+      name === 'front' ||
+      name === 'side' ||
+      name === 'fit'
+    ) {
+      let fitObjs: THREE.Object3D[] | undefined;
+      if (name === 'fit' && this.rig) {
+        if (this.selectedIds.length > 0) {
+          fitObjs = [];
+          for (const id of this.selectedIds) {
+            const fx = this.rig.byKey.get(fixtureKeyString(id));
+            if (fx) fitObjs.push(fx.root);
+          }
+        } else {
+          fitObjs = this.rig.getPickableObjects();
         }
-      } else {
-        fitObjs = this.rig.getPickableObjects();
       }
+      this.cameraRig.applyPreset(name, true, fitObjs);
+      return;
     }
-    this.cameraRig.applyPreset(name, true, fitObjs);
+    this.cameraRig.applyNamedCamera(name, true);
   }
 
   private handleFixturePicked(

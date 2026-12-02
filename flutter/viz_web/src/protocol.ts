@@ -157,7 +157,7 @@ export interface ViewOptionsMessage extends ViewOptionsPayload {
 
 export interface CameraPresetMessage {
   type: 'camera.preset';
-  name: CameraPresetName;
+  name: CameraPresetName | string;
 }
 
 export interface SelectSetMessage {
@@ -431,6 +431,7 @@ export interface VenueSceneSpec {
   trusses: TrussSpec[];
   props?: StructurePropSpec[];
   focusPoints?: FocusPointSpec[];
+  cameras?: ProtocolCameraSpec[];
   fixtures: FixtureSpec[];
   modelsById?: Map<string, ProtocolFixtureModel>;
   diagnostics?: string[];
@@ -588,6 +589,11 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       id: fp.id,
       name: fp.name,
       position: [...fp.position] as Vec3,
+    })),
+    cameras: s.cameras.map((c) => ({
+      ...c,
+      position: [...c.position] as Vec3,
+      target: [...c.target] as Vec3,
     })),
     fixtures,
     modelsById,

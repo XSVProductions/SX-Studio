@@ -193,15 +193,47 @@ export class Fallback2D {
       room.danceFloorLength * scale
     );
 
-    // DJ booth label at front (+Z)
-    const [djx, djy] = toScreen(0, room.length * 0.5 - 2.2);
-    ctx.fillStyle = '#2b3447';
-    ctx.fillRect(djx - 1.5 * scale, djy - 0.5 * scale, 3 * scale, 1 * scale);
-    ctx.fillStyle = '#8fa4c6';
-    ctx.font = '600 11px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('DJ / FRONT (+Z)', djx, djy);
+    // Props (DJ booth, tables, stage) or default DJ booth label at front (+Z)
+    if (this.spec.props && this.spec.props.length > 0) {
+      for (const prop of this.spec.props) {
+        const [px, py] = toScreen(prop.position[0], prop.position[2]);
+        ctx.fillStyle = prop.kind.startsWith('table') ? '#354054' : '#2b3447';
+        ctx.strokeStyle = '#4c5c78';
+        ctx.lineWidth = 1;
+        if (prop.kind === 'table_round') {
+          ctx.beginPath();
+          ctx.arc(px, py, (prop.width * 0.5) * scale, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          const pw = prop.width * scale;
+          const pd = prop.depth * scale;
+          ctx.fillRect(px - pw * 0.5, py - pd * 0.5, pw, pd);
+          ctx.strokeRect(px - pw * 0.5, py - pd * 0.5, pw, pd);
+        }
+      }
+    } else {
+      const [djx, djy] = toScreen(0, room.length * 0.5 - 2.2);
+      ctx.fillStyle = '#2b3447';
+      ctx.fillRect(djx - 1.5 * scale, djy - 0.5 * scale, 3 * scale, 1 * scale);
+      ctx.fillStyle = '#8fa4c6';
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('DJ / FRONT (+Z)', djx, djy);
+    }
+
+    // Named focus points
+    if (this.spec.focusPoints && this.spec.focusPoints.length > 0) {
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.25;
+      for (const fp of this.spec.focusPoints) {
+        const [fpx, fpy] = toScreen(fp.position[0], fp.position[2]);
+        ctx.beginPath();
+        ctx.arc(fpx, fpy, 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
 
     // Trusses
     for (const truss of this.spec.trusses) {
@@ -222,10 +254,11 @@ export class Fallback2D {
       }
     }
 
-    // Fixtures + projected 2D cones
+    // Fixtures + projected 2D cones (respecting hiddenByRig)
     this.hits = [];
     for (let fi = 0; fi < this.spec.fixtures.length; fi++) {
       const fixture = this.spec.fixtures[fi];
+      if (fixture.hiddenByRig) continue;
       const key = fixtureKeyString(fixture);
       const state = states.get(key);
       const [fx, fy] = toScreen(fixture.position[0], fixture.position[2]);

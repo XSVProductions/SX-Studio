@@ -121,6 +121,11 @@ runTest('bridge validates PROTOCOL.md v1 stream.open, stream.close, and scene en
 
   assert.equal(bridge.validateInboundMessage({ type: 'unknown' }), null);
   assert.equal(bridge.validateInboundMessage({ type: 'stream.open', streamPath: '' }), null);
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'camera.preset', name: 'foh' }), {
+    type: 'camera.preset',
+    name: 'foh',
+  });
+  assert.equal(bridge.validateInboundMessage({ type: 'camera.preset', name: '<script>' }), null);
 });
 
 runTest('PROTOCOL.md v1 binary snapshot matches exact byte offsets (32B header + 64B records)', () => {

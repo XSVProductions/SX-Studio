@@ -1,6 +1,8 @@
 /// Wire types and the HTTP client shared by the SX Studio engine and UI.
 library;
 
+export 'src/viz.dart';
+
 export 'src/auto.dart';
 export 'src/apc.dart';
 export 'src/apc40.dart';

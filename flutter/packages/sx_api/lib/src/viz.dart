@@ -1,0 +1,322 @@
+import 'dart:math' as math;
+
+import 'client.dart';
+import 'json.dart';
+
+/// A point or dimension in metres in the visualiser coordinate system.
+typedef VizVec = ({double x, double y, double z});
+
+/// A normalized rotation in XYZW order.
+typedef VizQuaternion = ({double x, double y, double z, double w});
+
+/// An SX patch member's stable identity.
+typedef VizMemberId = ({String fixtureId, int member});
+
+/// Identity pose used for a new room anchor.
+const vizIdentity = VizPose((x: 0, y: 0, z: 0), (x: 0, y: 0, z: 0, w: 1));
+
+/// Reads a finite vector with exactly three components.
+VizVec vizVector(Json json, String key) {
+  final v = _components(json, key, 3);
+  return (x: v[0], y: v[1], z: v[2]);
+}
+
+/// Serializes a vector in XYZ order.
+List<double> vizVectorJson(VizVec value) => [value.x, value.y, value.z];
+
+List<double> _components(Json json, String key, int length) {
+  final value = json[key];
+  if (value is! List<Object?> || value.length != length) throw FormatException('$key needs $length components.');
+  if (value.any((v) => v is! num || !v.isFinite)) throw FormatException('$key needs finite numbers.');
+  return [for (final v in value) (v as num).toDouble()];
+}
+
+String _name(Json json, String key) {
+  if (json[key] is! String) throw FormatException('$key needs text.');
+  final value = json.str(key).trim();
+  if (value.isEmpty || value.length > 160) throw FormatException('$key needs 1 to 160 characters.');
+  return value;
+}
+
+int _whole(Json json, String key, {int min = 0, int max = 0xffffffff}) {
+  final value = json[key];
+  if (value is! int || value < min || value > max) throw FormatException('$key needs a whole number between $min and $max.');
+  return json.integer(key);
+}
+
+double _range(Json json, String key, double min, double max) {
+  if (json[key] is! num) throw FormatException('$key needs a number.');
+  final value = json.number(key);
+  if (!value.isFinite || value < min || value > max) throw FormatException('$key needs a number between $min and $max.');
+  return value;
+}
+
+List<T> _list<T>(Json json, String key, T Function(Json) parse) {
+  if (json[key] is! List<Object?>) throw FormatException('$key needs an array.');
+  return List.unmodifiable(json.list(key, parse));
+}
+
+/// A local or resolved world pose.
+class VizPose {
+  const VizPose(this.position, this.rotation);
+
+  factory VizPose.fromJson(Json json) {
+    final q = _components(json, 'rotation', 4);
+    final norm = math.sqrt(q.fold<double>(0, (sum, v) => sum + v * v));
+    if (!norm.isFinite || norm < 1e-9) throw const FormatException('Rotation needs a nonzero quaternion.');
+    return VizPose(vizVector(json, 'position'), (x: q[0] / norm, y: q[1] / norm, z: q[2] / norm, w: q[3] / norm));
+  }
+
+  final VizVec position;
+  final VizQuaternion rotation;
+
+  /// Applies a child pose in this pose's local coordinate system.
+  VizPose compose(VizPose local) {
+    final a = rotation, b = local.rotation, v = local.position;
+    final tx = 2 * (a.y * v.z - a.z * v.y), ty = 2 * (a.z * v.x - a.x * v.z), tz = 2 * (a.x * v.y - a.y * v.x);
+    return VizPose(
+      (
+        x: position.x + v.x + a.w * tx + a.y * tz - a.z * ty,
+        y: position.y + v.y + a.w * ty + a.z * tx - a.x * tz,
+        z: position.z + v.z + a.w * tz + a.x * ty - a.y * tx,
+      ),
+      (
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+      ),
+    );
+  }
+
+  Json toJson() => {
+    'position': vizVectorJson(position),
+    'rotation': [rotation.x, rotation.y, rotation.z, rotation.w],
+  };
+}
+
+/// Dimensions for an SX-owned room and dance floor.
+class VizRoom {
+  const VizRoom(this.width, this.length, this.height, this.danceFloorWidth, this.danceFloorLength);
+
+  factory VizRoom.fromJson(Json j) {
+    final width = _range(j, 'width', .1, 1000), length = _range(j, 'length', .1, 1000);
+    return VizRoom(width, length, _range(j, 'height', .1, 1000), _range(j, 'danceFloorWidth', .1, width), _range(j, 'danceFloorLength', .1, length));
+  }
+
+  final double width, length, height, danceFloorWidth, danceFloorLength;
+
+  Json toJson() => {'width': width, 'length': length, 'height': height, 'danceFloorWidth': danceFloorWidth, 'danceFloorLength': danceFloorLength};
+}
+
+/// Kinds of venue structures available to the P1 setup editor.
+enum VizStructureKind { truss, totem, pipe, stage, booth, table, other }
+
+/// A point or a line along the mount's local positive X axis.
+class VizMount {
+  const VizMount(this.id, this.pose, this.length);
+
+  factory VizMount.fromJson(Json j) {
+    final length = switch (j.str('kind')) {
+      'point' => 0.0,
+      'line' => _range(j, 'length', .001, 1000),
+      _ => throw const FormatException('A mount must be a point or a line.'),
+    };
+    return VizMount(_name(j, 'id'), VizPose.fromJson(j), length);
+  }
+
+  final String id;
+  final VizPose pose;
+  final double length;
+
+  Json toJson() => {'id': id, 'kind': length == 0 ? 'point' : 'line', ...pose.toJson(), if (length != 0) 'length': length};
+}
+
+/// A structure measured in its parent's space, or in the room if unparented.
+class VizStructure {
+  const VizStructure(this.id, this.name, this.kind, this.parentId, this.pose, this.size, this.mounts);
+
+  factory VizStructure.fromJson(Json j) {
+    final size = vizVector(j, 'size');
+    if ([size.x, size.y, size.z].any((v) => v <= 0 || v > 1000)) throw const FormatException('A structure needs positive dimensions.');
+    final kind = VizStructureKind.values.asNameMap()[j.str('kind')];
+    if (kind == null) throw const FormatException('Unknown structure kind.');
+    return VizStructure(_name(j, 'id'), _name(j, 'name'), kind, j.strOrNull('parentId'), VizPose.fromJson(j), size, _list(j, 'mounts', VizMount.fromJson));
+  }
+
+  final String id, name;
+  final VizStructureKind kind;
+  final String? parentId;
+  final VizPose pose;
+  final VizVec size;
+  final List<VizMount> mounts;
+
+  Json worldJson(VizPose world) => {'id': id, 'name': name, 'kind': kind.name, 'size': vizVectorJson(size), ...world.toJson()};
+
+  Json toJson() => {
+    ...worldJson(pose),
+    'parentId': parentId,
+    'mounts': [for (final mount in mounts) mount.toJson()],
+  };
+}
+
+/// Offset in metres from a structure mount, along its local X axis.
+class VizAttachment {
+  const VizAttachment(this.structureId, this.mountId, this.distance);
+
+  factory VizAttachment.fromJson(Json j) => VizAttachment(_name(j, 'structureId'), _name(j, 'mountId'), _range(j, 'distance', 0, 1000));
+
+  final String structureId, mountId;
+  final double distance;
+
+  Json toJson() => {'structureId': structureId, 'mountId': mountId, 'distance': distance};
+}
+
+/// A member's measured mount, local pose and optional visual calibration.
+class VizPlacement {
+  const VizPlacement(this.member, this.pose, this.attachment, this.calibration);
+
+  factory VizPlacement.fromJson(Json j) => VizPlacement(
+    _whole(j, 'member', max: 8191),
+    VizPose.fromJson(j),
+    j.objOrNull('attachment') == null ? null : VizAttachment.fromJson(j.obj('attachment')),
+    j.objOrNull('calibration') == null ? null : VizPose.fromJson(j.obj('calibration')),
+  );
+
+  final int member;
+  final VizPose pose;
+  final VizAttachment? attachment;
+  final VizPose? calibration;
+
+  Json toJson() => {'member': member, ...pose.toJson(), 'attachment': attachment?.toJson(), 'calibration': calibration?.toJson()};
+}
+
+/// The venue geometry is reusable across show patches and rig configurations.
+class VizRig {
+  const VizRig(this.id, this.name, this.patchBinding, this.placements);
+
+  factory VizRig.fromJson(Json j) {
+    final byId = j.obj('placements');
+    final placements = <VizMemberId, VizPlacement>{};
+    for (final fixtureId in byId.keys) {
+      if (fixtureId.isEmpty || fixtureId.length > 160) throw const FormatException('Invalid fixture ID.');
+      for (final placement in _list(byId, fixtureId, VizPlacement.fromJson)) {
+        final key = (fixtureId: fixtureId, member: placement.member);
+        if (placements.containsKey(key)) throw const FormatException('A fixture member is placed twice.');
+        placements[key] = placement;
+      }
+    }
+    return VizRig(_name(j, 'id'), _name(j, 'name'), _name(j, 'patchBinding'), Map.unmodifiable(placements));
+  }
+
+  final String id, name, patchBinding;
+  final Map<VizMemberId, VizPlacement> placements;
+
+  Json toJson() {
+    final byId = <String, List<Json>>{};
+    placements.forEach((id, placement) => (byId[id.fixtureId] ??= []).add(placement.toJson()));
+    return {'id': id, 'name': name, 'patchBinding': patchBinding, 'placements': byId};
+  }
+}
+
+/// A precise point such as the centre of the dance floor.
+class VizFocusPoint {
+  const VizFocusPoint(this.id, this.name, this.position);
+
+  factory VizFocusPoint.fromJson(Json j) => VizFocusPoint(_name(j, 'id'), _name(j, 'name'), vizVector(j, 'position'));
+
+  final String id, name;
+  final VizVec position;
+  Json toJson() => {'id': id, 'name': name, 'position': vizVectorJson(position)};
+}
+
+/// A named perspective or orthographic camera with its look target.
+class VizCamera {
+  const VizCamera(this.id, this.name, this.position, this.target, this.orthographic, this.fovDeg, this.orthoScaleM);
+
+  factory VizCamera.fromJson(Json j) {
+    final orthographic = switch (j.str('projection')) {
+      'perspective' => false,
+      'orthographic' => true,
+      _ => throw const FormatException('Unknown camera projection.'),
+    };
+    return VizCamera(
+      _name(j, 'id'),
+      _name(j, 'name'),
+      vizVector(j, 'position'),
+      vizVector(j, 'target'),
+      orthographic,
+      _range(j, 'fovDeg', 1, 179),
+      _range(j, 'orthoScaleM', .01, 1000),
+    );
+  }
+
+  final String id, name;
+  final VizVec position, target;
+  final bool orthographic;
+  final double fovDeg, orthoScaleM;
+  Json toJson() => {
+    'id': id,
+    'name': name,
+    'position': vizVectorJson(position),
+    'target': vizVectorJson(target),
+    'projection': orthographic ? 'orthographic' : 'perspective',
+    'fovDeg': fovDeg,
+    'orthoScaleM': orthoScaleM,
+  };
+}
+
+/// The independently saved venue, including its room, rig placements and views.
+class VizVenue {
+  const VizVenue(this.id, this.name, this.revision, this.room, this.structures, this.rigs, this.focusPoints, this.cameras);
+
+  factory VizVenue.fromJson(Json j) {
+    _whole(j, 'schemaVersion', min: 1, max: 1);
+    return VizVenue(
+      _name(j, 'id'),
+      _name(j, 'name'),
+      _whole(j, 'revision'),
+      VizRoom.fromJson(j.obj('room')),
+      _list(j, 'structures', VizStructure.fromJson),
+      _list(j, 'rigs', VizRig.fromJson),
+      _list(j, 'focusPoints', VizFocusPoint.fromJson),
+      _list(j, 'cameras', VizCamera.fromJson),
+    );
+  }
+
+  final String id, name;
+  final int revision;
+  final VizRoom room;
+  final List<VizStructure> structures;
+  final List<VizRig> rigs;
+  final List<VizFocusPoint> focusPoints;
+  final List<VizCamera> cameras;
+
+  /// A copy with the revision assigned by the laptop.
+  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras);
+
+  Json toJson() => {
+    'schemaVersion': 1,
+    'id': id,
+    'name': name,
+    'revision': revision,
+    'room': room.toJson(),
+    'structures': [for (final s in structures) s.toJson()],
+    'rigs': [for (final r in rigs) r.toJson()],
+    'focusPoints': [for (final f in focusPoints) f.toJson()],
+    'cameras': [for (final c in cameras) c.toJson()],
+  };
+}
+
+/// The shared SX client calls for the visualiser.
+extension VizClient on SxClient {
+  Future<Json> vizVenues() => get('/api/viz/venues', (j) => j);
+  Future<Json> vizVenue(String id) => get('/api/viz/venue', (j) => j, query: {'id': id});
+  Future<Json> vizScene({String? venueId, String? rigId}) =>
+      get('/api/viz/scene', (j) => j, query: {if (venueId != null) 'venueId': venueId, if (rigId != null) 'rigId': rigId});
+  Future<Json> saveVizVenue(VizVenue venue, int expectedRevision) =>
+      post('/api/viz/venue/save', {'venue': venue.toJson(), 'expectedRevision': expectedRevision}, (j) => j);
+  Future<Json> deleteVizVenue(String id, int expectedRevision) => post('/api/viz/venue/delete', {'id': id, 'expectedRevision': expectedRevision}, (j) => j);
+  Future<Json> vizTicket({String? venueId, String? rigId}) =>
+      post('/api/viz/stream/ticket', {'version': 1, 'source': 'player', if (venueId != null) 'venueId': venueId, if (rigId != null) 'rigId': rigId}, (j) => j);
+}

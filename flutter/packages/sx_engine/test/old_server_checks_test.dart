@@ -119,6 +119,8 @@ void main() {
         '/api/library/fixture',
         '/api/library/update',
         '/api/fixtures/add-library',
+        // The pop-out opens a window on the laptop.
+        '/api/viz/window',
       });
     });
 

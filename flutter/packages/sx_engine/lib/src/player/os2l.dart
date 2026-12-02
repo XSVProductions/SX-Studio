@@ -55,17 +55,22 @@ class Os2lListener {
   String peer = '';
 
   void _serve(Socket c) {
-    final who = c.remoteAddress.address.replaceAll('::ffff:', '');
     _clients.add(c);
-    peer = who;
+    _peer();
+    final local = _local(c);
     final acc = StringBuffer();
+    void one(String j) {
+      if (local && _remoteBeats(j)) return;
+      onMessage(j);
+    }
+
     c
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen(
           (chunk) {
             acc.write(chunk);
-            final rest = splitJsonObjects(acc.toString(), onMessage);
+            final rest = splitJsonObjects(acc.toString(), one);
             acc.clear();
             if (rest != null) acc.write(rest);
           },
@@ -75,10 +80,30 @@ class Os2lListener {
         );
   }
 
+  /// A beat from this computer (the music detector) while VirtualDJ on
+  /// another computer is connected: VirtualDJ's beat grid wins, so the two
+  /// never fight over the beat.
+  bool _remoteBeats(String j) => j.contains('"beat"') && _clients.any((c) => !_local(c));
+
+  /// The address without the `::ffff:` an IPv4 caller gets on the dual stack listener.
+  static String _addr(Socket c) => c.remoteAddress.address.replaceAll('::ffff:', '');
+
+  /// A caller on this computer, the music detector or a local VirtualDJ.
+  static bool _local(Socket c) => InternetAddress.tryParse(_addr(c))?.isLoopback ?? false;
+
+  /// Shows the DJ laptop's address before this computer's own sender.
+  void _peer() {
+    Socket? best;
+    for (final c in _clients) {
+      if (best == null || (_local(best) && !_local(c))) best = c;
+    }
+    peer = best == null ? '' : _addr(best);
+  }
+
   void _gone(Socket c) {
     if (!_clients.remove(c)) return;
     c.destroy();
-    if (_clients.isEmpty) peer = '';
+    _peer();
   }
 
   Future<void> stop() async {

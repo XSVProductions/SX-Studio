@@ -28,9 +28,9 @@ class LiveDmx {
 
   /// Opens the output and starts sending. Throws [DmxError] when the
   /// interface can't be opened.
-  static Future<LiveDmx> start(DmxSpec spec) async {
+  static Future<LiveDmx> start(DmxSpec spec, {SendPort? artNetOriginRelay}) async {
     final fromSender = ReceivePort();
-    await Isolate.spawn(_sender, (spec, fromSender.sendPort));
+    await Isolate.spawn(_sender, (spec, fromSender.sendPort, artNetOriginRelay));
     final events = StreamIterator(fromSender);
     await events.moveNext();
     final first = events.current;
@@ -79,11 +79,11 @@ class _Glide {
   double target;
 }
 
-Future<void> _sender((DmxSpec, SendPort) args) async {
-  final (spec, toOwner) = args;
+Future<void> _sender((DmxSpec, SendPort, SendPort?) args) async {
+  final (spec, toOwner, artNetOriginRelay) = args;
   final DmxOutput out;
   try {
-    out = await openDmx(spec);
+    out = await openDmx(spec, artNetOriginRelay: artNetOriginRelay);
   } on DmxError catch (e) {
     toOwner.send(e.message);
     return;

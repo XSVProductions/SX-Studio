@@ -50,7 +50,7 @@ float sxSampleShadowTile( int tileIndex, vec3 worldPos, vec3 worldNormal, vec3 l
   if ( uShadowsEnabled < 0.5 || tileIndex < 0 || tileIndex >= ${MAX_SHADOW_TILES} ) {
     return 1.0;
   }
-  vec3 biasedPos = worldPos + worldNormal * 0.035;
+  vec3 biasedPos = worldPos + worldNormal * 0.028;
   vec4 clip = uShadowMatrices[tileIndex] * vec4( biasedPos, 1.0 );
   if ( clip.w <= 0.0001 ) return 1.0;
   vec3 ndc = clip.xyz / clip.w;
@@ -64,10 +64,10 @@ float sxSampleShadowTile( int tileIndex, vec3 worldPos, vec3 worldNormal, vec3 l
   float row = float( tileIndex / 4 );
   vec2 atlasUv = ( vec2( col, row ) + tileUv ) * 0.25;
   float ndotl = max( dot( worldNormal, -lightDir ), 0.0 );
-  float bias = max( 0.0008, 0.003 * ( 1.0 - ndotl ) );
+  float bias = max( 0.0005, 0.0022 * ( 1.0 - ndotl ) );
 
-  // 4-tap PCF for soft shadow edges
-  float o = uShadowTexelSize * 1.15;
+  // 4-tap PCF for crisp yet smooth shadow edges
+  float o = uShadowTexelSize * 1.1;
   float vis = 0.0;
   vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2( -o, -o ) ).r ) ? 1.0 : 0.0;
   vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2(  o, -o ) ).r ) ? 1.0 : 0.0;
@@ -103,8 +103,15 @@ void sxEvalStageLights(
   inout vec3 directSpec
 ) {
   float rough = clamp( roughness, 0.08, 1.0 );
-  float specPow = mix( 96.0, 6.0, rough * rough );
+  float specPow = mix( 110.0, 8.0, rough * rough );
   float specNorm = ( specPow + 8.0 ) / 25.13274;
+
+  // High-lux response for dark marley/stage floors and walls while preserving surface color/grid detail
+  float maxAlb = max( diffuseAlbedo.r, max( diffuseAlbedo.g, diffuseAlbedo.b ) );
+  vec3 albTint = maxAlb > 0.005 ? diffuseAlbedo / maxAlb : vec3( 1.0 );
+  vec3 stageAlbedo = max( diffuseAlbedo, albTint * 0.085 );
+
+  bool isCeilingFacing = worldNormal.y < -0.35;
 
   for ( int i = 0; i < 64; i++ ) {
     if ( i >= uStageLightCount ) break;
@@ -124,6 +131,15 @@ void sxEvalStageLights(
     float rangeM = max( t7.y, 0.5 );
     if ( distSq >= rangeM * rangeM || distSq < 0.0004 ) continue;
 
+    vec4 t3 = texelFetch( uStageLightState, ivec2( 3, i ), 0 );
+
+    // Subtle indirect bounce spill on dark ceiling decking & rigging grid from active rig fixtures
+    if ( isCeilingFacing ) {
+      float spillAtten = 1.0 / ( 1.8 + 0.085 * distSq );
+      float ceilingFactor = clamp( -worldNormal.y, 0.0, 1.0 );
+      directDiff += t3.rgb * ( intensity * spillAtten * ceilingFactor * 0.011 ) * stageAlbedo;
+    }
+
     float dist = sqrt( distSq );
     vec3 rayDir = toFrag / dist;
     float ndotl = dot( worldNormal, -rayDir );
@@ -142,10 +158,10 @@ void sxEvalStageLights(
     float prismSpread = t6.z;
     float prismRot = t6.w;
 
-    // Expand cull cone when multi-facet prism is active
-    float maxCosBound = prismFacets > 1.5
-      ? max( -0.2, cos( acos( clamp( cosOuter, -1.0, 1.0 ) ) + prismSpread ) )
-      : cosOuter;
+    // Expand cull cone to include optical penumbra / atmospheric spill pool around every beam
+    float outerAngle = acos( clamp( cosOuter, -1.0, 1.0 ) );
+    float spillAngle = min( 1.44, outerAngle * 1.65 + 0.065 + ( prismFacets > 1.5 ? prismSpread : 0.0 ) );
+    float maxCosBound = cos( spillAngle );
     float cosTheta = dot( rayDir, beamDir );
     if ( cosTheta < maxCosBound ) continue;
 
@@ -153,40 +169,78 @@ void sxEvalStageLights(
     float zAxis = max( dot( toFrag, beamDir ), 0.01 );
     vec2 localProj = vec2( dot( toFrag, beamRight ), dot( toFrag, beamUp ) ) / zAxis;
 
-    vec4 t3 = texelFetch( uStageLightState, ivec2( 3, i ), 0 );
     vec4 t4 = texelFetch( uStageLightState, ivec2( 4, i ), 0 );
     vec4 t5 = texelFetch( uStageLightState, ivec2( 5, i ), 0 );
 
     float tanOuter = sqrt( max( 1.0 - cosOuter * cosOuter, 0.0001 ) ) / max( cosOuter, 0.05 );
     float tanInner = sqrt( max( 1.0 - cosInner * cosInner, 0.0001 ) ) / max( cosInner, 0.05 );
     float focusLod = t4.w;
-    float frost = t7.z;
-    float effInner = mix( tanInner, tanOuter * 0.25, frost );
+    float edgeSoftness = clamp( t7.z, 0.0, 1.0 );
+    // Hard optical edge (edgeSoftness ~ 0) preserves razor-crisp spot/gobo boundary;
+    // soft/frosted edge (edgeSoftness ~ 1) creates a velvety wash pool with wider penumbra.
+    float effInner = min( tanInner, tanOuter * 0.985 );
+    float spillWeight = mix( 0.075, 0.42, edgeSoftness );
+    float poolOuter = max( tanOuter * mix( 1.24, 1.82, edgeSoftness ), 0.065 );
 
     float beamMask = 0.0;
+    float spillPool = 0.0;
+    bool isLinearPrism = ( flags & 8 ) != 0;
     if ( prismFacets > 1.5 ) {
       int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
-      float facetGain = 1.0 / sqrt( float( facets ) );
+      float facetGain = 1.0 / pow( float( facets ), 0.42 );
       float offsetTan = tan( prismSpread );
+      float facetOuter = max( tanOuter * 0.92, 0.045 );
+      float facetInner = min( effInner * 0.92, facetOuter * 0.98 );
+      float facetPoolR = max( facetOuter * mix( 1.25, 1.75, edgeSoftness ), 0.075 );
       for ( int k = 0; k < 8; k++ ) {
         if ( k >= facets ) break;
-        float fa = prismRot + ( float( k ) / float( facets ) ) * 6.2831853;
-        vec2 fProj = localProj - vec2( cos( fa ), sin( fa ) ) * offsetTan;
+        vec2 fOffset;
+        if ( isLinearPrism ) {
+          float u = ( float( k ) / max( float( facets - 1 ), 1.0 ) ) * 2.0 - 1.0;
+          fOffset = vec2( cos( prismRot ), sin( prismRot ) ) * ( u * offsetTan );
+        } else {
+          float fa = prismRot + ( float( k ) / float( facets ) ) * 6.2831853;
+          fOffset = vec2( cos( fa ), sin( fa ) ) * offsetTan;
+        }
+        vec2 fProj = localProj - fOffset;
         float rTan = length( fProj );
-        float spot = 1.0 - smoothstep( effInner, tanOuter, rTan );
+        float spot = 1.0 - smoothstep( facetInner, facetOuter, rTan );
         if ( spot > 0.001 ) {
-          float g = sxSampleGobo( fProj, tanOuter, t5, t6.x, focusLod );
-          beamMask += spot * g * facetGain;
+          float g = sxSampleGobo( fProj, facetOuter, t5, t6.x, focusLod );
+          float goboFloor = mix( 0.05, 0.24, edgeSoftness );
+          float goboField = mix( goboFloor, 1.0, g );
+          beamMask += spot * goboField * facetGain;
+        }
+        if ( rTan < facetPoolR * 1.3 ) {
+          float pr = rTan / facetPoolR;
+          spillPool += exp( -3.0 * pr * pr ) * ( spillWeight * 0.65 ) * facetGain;
         }
       }
+      // Unified soft floor bounce halo spanning the prism cluster
+      float envR = length( localProj ) / max( offsetTan + facetOuter * 1.35, 0.12 );
+      spillPool += exp( -2.4 * envR * envR ) * ( spillWeight * 0.55 );
     } else {
       float rTan = length( localProj );
       float spot = 1.0 - smoothstep( effInner, tanOuter, rTan );
+      float rFrac = clamp( rTan / max( tanOuter, 0.001 ), 0.0, 1.0 );
+      // Flat uniform field on hard profiles vs cosine-peaked IES falloff on soft washes
+      float iesField = mix( 1.0, pow( max( 0.0, 1.0 - rFrac * rFrac ), 0.68 ), edgeSoftness * 0.78 );
       float g = sxSampleGobo( localProj, tanOuter, t5, t6.x, focusLod );
-      beamMask = spot * g;
+      float hasGobo = step( 0.0001, t5.z );
+      float goboFloor = mix( 0.04, 0.24, edgeSoftness );
+      float goboField = mix( 1.0, mix( goboFloor, 1.0, g ), hasGobo );
+      beamMask = spot * iesField * goboField;
+      // Soft atmospheric penumbra pool with smooth Gaussian falloff
+      float pr = rTan / poolOuter;
+      spillPool = exp( -2.85 * pr * pr ) * spillWeight;
     }
 
-    if ( beamMask <= 0.001 ) continue;
+    // Smoothly taper spill pool to zero before the cull cone boundary so floor pools never show a ring edge
+    float boundFade = smoothstep( maxCosBound, min( 0.999, maxCosBound + 0.085 ), cosTheta );
+    spillPool *= boundFade;
+
+    float totalMask = beamMask + spillPool;
+    if ( totalMask <= 0.002 ) continue;
 
     // Shadow atlas lookup (slots 0..15)
     int shadowTile = int( floor( t7.x + 0.5 ) );
@@ -199,18 +253,21 @@ void sxEvalStageLights(
       : 0.0;
     vec3 lightCol = mix( t3.rgb, t4.rgb, splitFactor );
 
-    // Smooth inverse-square attenuation with range window
+    // Calibrated inverse-square photometric attenuation (1 / (d0^2 + d^2)) with smooth range window
     float rangeRatio = clamp( dist / rangeM, 0.0, 1.0 );
-    float window = 1.0 - rangeRatio * rangeRatio;
-    float atten = ( window * window ) / ( 1.0 + 0.16 * distSq );
+    float rSq = rangeRatio * rangeRatio;
+    float window = clamp( 1.0 - rSq * rSq, 0.0, 1.0 );
+    float atten = ( window * window ) / ( 1.32 + 0.145 * distSq );
 
-    vec3 radiance = lightCol * ( intensity * atten * beamMask * shadow );
-    directDiff += radiance * ( ndotl * 0.31830989 ) * diffuseAlbedo;
+    vec3 radiance = lightCol * ( intensity * atten * totalMask * shadow * 4.55 );
+    // Slight hot center boost inside the direct beam core for realistic high-lux pools
+    vec3 coreLift = vec3( beamMask * beamMask * 0.11 * intensity * atten * shadow );
+    directDiff += ( radiance + coreLift ) * ( ndotl * 0.31830989 ) * stageAlbedo;
 
     vec3 halfVec = normalize( -rayDir + viewDirW );
     float ndoth = max( dot( worldNormal, halfVec ), 0.0 );
     float specAmt = pow( ndoth, specPow ) * specNorm * ndotl;
-    directSpec += radiance * specAmt * specColor;
+    directSpec += radiance * specAmt * max( specColor, vec3( 0.06 ) ) * 1.45;
   }
 }
 `;

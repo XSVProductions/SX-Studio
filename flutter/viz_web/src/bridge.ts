@@ -1,17 +1,19 @@
-import type {
-  CameraPresetName,
-  FixtureKey,
-  FixturePosePatch,
-  InboundMessage,
-  LabelMode,
-  MountKind,
-  OutboundMessage,
-  PreviewGhostItem,
-  RequestedTier,
-  SceneEnvelope,
-  SetupToolKind,
-  VenueSceneSpec,
-  VizMode,
+import {
+  HAZE_PRESET_VALUES,
+  type CameraPresetName,
+  type FixtureKey,
+  type FixturePosePatch,
+  type HazePreset,
+  type InboundMessage,
+  type LabelMode,
+  type MountKind,
+  type OutboundMessage,
+  type PreviewGhostItem,
+  type RequestedTier,
+  type SceneEnvelope,
+  type SetupToolKind,
+  type VenueSceneSpec,
+  type VizMode,
 } from './protocol';
 
 declare global {
@@ -34,6 +36,26 @@ declare global {
       getStats?: () => unknown;
       forceContextLoss?: () => void;
       setMockPhase?: (index: number | null) => void;
+      setPreviewStates?: (
+        statesByKey: Record<string, Partial<import('./protocol').FixtureDynamicState>>,
+        snap?: boolean
+      ) => void;
+      setCameraPose?: (
+        position: [number, number, number],
+        target: [number, number, number]
+      ) => void;
+      setAimMode?: (enabled: boolean) => void;
+      aimAtPoint?: (x: number, y: number, z: number) => void;
+      getCameraPose?: () => {
+        position: [number, number, number];
+        target: [number, number, number];
+        fovDeg: number;
+      } | null;
+      captureSnapshot?: (triggerDownload?: boolean) => unknown;
+      startRecording?: (fps?: number) => boolean;
+      stopRecording?: () => Promise<unknown>;
+      getLastMediaExport?: () => unknown;
+      setPresentationMode?: (enabled: boolean) => void;
     };
   }
 }
@@ -55,6 +77,13 @@ const VALID_TIERS = new Set<RequestedTier>([
   'ultra',
 ]);
 
+const VALID_HAZE_PRESETS = new Set<HazePreset>([
+  'off',
+  'light',
+  'medium',
+  'heavy',
+]);
+
 const VALID_LABEL_MODES = new Set<LabelMode>([
   'off',
   'name',
@@ -64,7 +93,7 @@ const VALID_LABEL_MODES = new Set<LabelMode>([
 ]);
 
 const VALID_MODES = new Set<VizMode>(['live', 'setup']);
-const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate']);
+const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
   'upright',
@@ -265,6 +294,21 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
         out.haze = Math.max(0, Math.min(1, obj.haze));
+      } else if (
+        typeof obj.haze === 'string' &&
+        VALID_HAZE_PRESETS.has(obj.haze as HazePreset)
+      ) {
+        const preset = obj.haze as HazePreset;
+        out.hazePreset = preset;
+        out.haze = HAZE_PRESET_VALUES[preset];
+      }
+      if (
+        typeof obj.hazePreset === 'string' &&
+        VALID_HAZE_PRESETS.has(obj.hazePreset as HazePreset)
+      ) {
+        const preset = obj.hazePreset as HazePreset;
+        out.hazePreset = preset;
+        out.haze = HAZE_PRESET_VALUES[preset];
       }
       if (typeof obj.ambient === 'number' && Number.isFinite(obj.ambient)) {
         out.ambient = Math.max(0, Math.min(1, obj.ambient));
@@ -283,6 +327,9 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.lineMode === 'boolean') {
         out.lineMode = obj.lineMode;
+      }
+      if (typeof obj.showPeople === 'boolean') {
+        out.showPeople = obj.showPeople;
       }
       return out;
     }
@@ -462,6 +509,75 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
     }
     case 'stream.close': {
       return { type: 'stream.close' };
+    }
+    case 'aim.set': {
+      if (typeof obj.enabled !== 'boolean') return null;
+      const out: InboundMessage = { type: 'aim.set', enabled: obj.enabled };
+      if (obj.target === null) {
+        out.target = null;
+      } else if (isFiniteTuple3(obj.target)) {
+        out.target = obj.target;
+      }
+      if (typeof obj.aimPath === 'string' && obj.aimPath.startsWith('/')) {
+        out.aimPath = obj.aimPath;
+      }
+      return out;
+    }
+    case 'media.snapshot': {
+      return { type: 'media.snapshot' };
+    }
+    case 'media.record': {
+      if (obj.action !== 'start' && obj.action !== 'stop') return null;
+      const fps =
+        typeof obj.fps === 'number' && Number.isFinite(obj.fps)
+          ? Math.max(15, Math.min(30, obj.fps))
+          : undefined;
+      return { type: 'media.record', action: obj.action, fps };
+    }
+    case 'camera.path': {
+      const action = obj.action;
+      if (
+        action !== 'addKey' &&
+        action !== 'clear' &&
+        action !== 'play' &&
+        action !== 'stop' &&
+        action !== 'setKeys'
+      ) {
+        return null;
+      }
+      const keys = Array.isArray(obj.keys)
+        ? obj.keys
+            .filter(
+              (raw): raw is Record<string, unknown> =>
+                Boolean(raw) && typeof raw === 'object'
+            )
+            .filter(
+              (r) => isFiniteTuple3(r.position) && isFiniteTuple3(r.target)
+            )
+            .map((r) => ({
+              position: r.position as [number, number, number],
+              target: r.target as [number, number, number],
+              fovDeg:
+                typeof r.fovDeg === 'number' && Number.isFinite(r.fovDeg)
+                  ? Math.max(15, Math.min(100, r.fovDeg))
+                  : undefined,
+              durationSec:
+                typeof r.durationSec === 'number' &&
+                Number.isFinite(r.durationSec)
+                  ? Math.max(0.2, Math.min(60, r.durationSec))
+                  : undefined,
+            }))
+        : undefined;
+      return {
+        type: 'camera.path',
+        action,
+        keys,
+        loop: typeof obj.loop === 'boolean' ? obj.loop : undefined,
+      };
+    }
+    case 'view.presentation': {
+      if (typeof obj.enabled !== 'boolean') return null;
+      return { type: 'view.presentation', enabled: obj.enabled };
     }
     default:
       return null;

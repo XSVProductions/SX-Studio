@@ -14,6 +14,7 @@ import '../library/ofl_library.dart';
 import '../player/sx_player.dart';
 import '../show/show_env.dart';
 import 'frame.dart';
+import 'network_input.dart';
 import 'scene.dart';
 import 'venue_store.dart';
 
@@ -26,10 +27,18 @@ typedef _Status = ({String state, String message});
 
 /// Read-only scene and live frame service, with bounded per-viewer buffering.
 class VizStream {
-  VizStream(this.venues, {required ShowEnv Function() show, required SxPlayer? Function() player, required void Function() touch, this.library})
-    : _show = show,
-      _player = player,
-      _touch = touch;
+  VizStream(
+    this.venues, {
+    required ShowEnv Function() show,
+    required SxPlayer? Function() player,
+    required void Function() touch,
+    this.library,
+    this.network,
+    VizInputSettings input = const VizInputSettings(),
+  }) : _show = show,
+       _player = player,
+       _touch = touch,
+       _input = input;
 
   static const _ticketLifetime = 30000;
   static const _tickHz = 20;
@@ -39,6 +48,7 @@ class VizStream {
 
   final VizVenueStore venues;
   final FixtureLibrary? library;
+  final VizNetworkInput? network;
   final ShowEnv Function() _show;
   final SxPlayer? Function() _player;
   final void Function() _touch;
@@ -54,9 +64,23 @@ class VizStream {
   VizPatch? _patch;
   String? _patchStamp;
   VizScene? _decoder;
+  _Snapshot? _samplePreview;
+  VizInputSettings _input;
+  VizInputMode? _networkMode;
+  bool _inputChanged = false;
   double? _clockOffset;
   int _nextPatchCheck = 0, _generation = 0, _sequence = 0, _storeGeneration = -1;
   bool _sampling = false;
+
+  /// The persisted visual input selection currently in use.
+  VizInputSettings get input => _input;
+
+  /// Applies input settings without opening an output or touching a show.
+  Future<void> setInput(VizInputSettings settings) async {
+    _input = settings;
+    _inputChanged = true;
+    if (_viewers.isNotEmpty) await network?.listen(settings);
+  }
 
   /// Builds current scene metadata for a setup editor or a viewer.
   VizScene scene(VizSelection selection) => _scene(selection, _readPatch());
@@ -149,6 +173,7 @@ class VizStream {
       Response(code, body: jsonEncode({'ok': false, 'error': reason}), headers: {'content-type': 'application/json', 'cache-control': 'no-store'});
 
   void _connect(WebSocketChannel channel, _Ticket ticket) {
+    if (network case final input? when _viewers.isEmpty) unawaited(input.listen(_input));
     final viewer = _Viewer(channel, ticket.phone, ticket.selection, _clock.elapsedMilliseconds);
     _viewers.add(viewer);
     viewer.subscription = channel.stream.listen(
@@ -159,7 +184,7 @@ class VizStream {
     );
     _touch();
     viewer.send({'type': 'hello', 'version': vizProtocolVersion, 'source': 'player', 'epoch': _epoch, 'tickHz': _tickHz});
-    _refresh();
+    _refresh(_networkMode);
     _sendScene(viewer);
     if (_viewers.isNotEmpty) _timer ??= Timer.periodic(const Duration(milliseconds: 1000 ~/ _tickHz), (_) => _tick());
   }
@@ -173,6 +198,7 @@ class VizStream {
       viewer
         ..scene = scene
         ..sceneAcked = false
+        ..previewSent = false
         ..status = null
         ..inFlight = null
         ..latest = null
@@ -220,7 +246,7 @@ class VizStream {
     }
   }
 
-  void _refresh() {
+  void _refresh(VizInputMode? networkMode) {
     final now = _clock.elapsedMilliseconds;
     final player = _player();
     final playerChanged = !identical(player, _boundPlayer);
@@ -235,11 +261,15 @@ class VizStream {
         if (patchChanged) _patch = read;
       }
     }
-    if (!playerChanged && !patchChanged && _storeGeneration == venues.generation) return;
-    if (playerChanged) _clockOffset = null;
+    final sourceChanged = _networkMode != networkMode || _inputChanged;
+    if (!playerChanged && !patchChanged && !sourceChanged && _storeGeneration == venues.generation) return;
+    if (playerChanged || sourceChanged) _clockOffset = null;
+    _networkMode = networkMode;
+    _inputChanged = false;
     _boundPlayer = player;
     _storeGeneration = venues.generation;
     _scenes.clear();
+    _samplePreview = null;
     _generation = (_generation + 1) & 0xffffffff;
     _sequence = 0;
     _decoder = VizScene(_patch!, null, null, _generation);
@@ -250,20 +280,51 @@ class VizStream {
 
   void _tick() {
     if (_viewers.isEmpty) return;
-    _refresh();
+    final player = _player();
+    final external = switch (_input.mode) {
+      VizInputMode.artnet || VizInputMode.sacn => network?.frame(_input.mode),
+      VizInputMode.auto when player?.running != true => network?.frame(VizInputMode.sacn) ?? network?.frame(VizInputMode.artnet),
+      _ => null,
+    };
+    _refresh(external?.mode);
     final now = _clock.elapsedMilliseconds;
     for (final viewer in _viewers.toList()) {
       if (now - viewer.lastHeard > 35000 || ((!viewer.sceneAcked || viewer.inFlight != null) && now - viewer.awaitingSince > 10000)) {
         _remove(viewer, closeCode: _policyClose, reason: 'Visualiser stopped responding.');
       }
     }
-    final player = _boundPlayer;
-    if (player == null || !player.running) {
-      _status((state: 'idle', message: 'SX Player is not sending DMX.'));
+    final ready = _viewers.any((v) => v.sceneAcked && v.scene?.generation == _generation);
+    if (external != null) {
+      _status((state: 'live', message: external.name));
+      if (ready) _publish(external.bytes, now.toDouble(), universeMask: external.universeMask);
+    } else if (_input.mode == VizInputMode.artnet || _input.mode == VizInputMode.sacn) {
+      final mode = _input.mode;
+      final name = mode == VizInputMode.artnet ? 'Art-Net' : 'sACN';
+      _status((state: 'idle', message: network?.errorFor(mode) ?? 'Waiting for $name.'));
+    } else if (player == null || !player.running) {
+      _idle(now);
     } else if (!_patch!.matches(player.patch)) {
       _status((state: 'patchMismatch', message: 'Restart SX Player to use the current patch.'));
-    } else if (!_sampling && _viewers.any((v) => v.sceneAcked && v.scene?.generation == _generation)) {
+    } else if (!_sampling && ready) {
       unawaited(_sample(player, _generation));
+    }
+  }
+
+  void _idle(int now) {
+    for (final viewer in _viewers) {
+      final scene = viewer.scene;
+      final preview = scene?.sampleLighting;
+      _setStatus(viewer, (
+        state: 'idle',
+        message: preview == null ? 'SX Player is not sending DMX.' : 'Sample lighting preview. SX Player is not sending DMX.',
+      ));
+      if (preview == null || viewer.previewSent || !viewer.sceneAcked || scene!.generation != _generation) continue;
+      final snapshot = _samplePreview ??= (
+        sequence: ++_sequence,
+        bytes: encodeVizFrame(sequence: _sequence, clockMs: now.toDouble(), generation: _generation, patchRevision: scene.patch.revision, states: preview),
+      );
+      viewer.previewSent = true;
+      viewer.frame(snapshot, now);
     }
   }
 
@@ -280,26 +341,33 @@ class VizStream {
       final now = _clock.elapsedMicroseconds / 1000;
       final offset = _clockOffset ??= now - sample.clockMs;
       final clockMs = sample.clockMs + offset;
-      final sequence = _sequence = (_sequence + 1) & 0xffffffff;
-      final states = _decoder!.decode(sample.bytes, clockMs);
-      final bytes = encodeVizFrame(sequence: sequence, clockMs: clockMs, generation: generation, patchRevision: _patch!.revision, states: states);
-      for (final viewer in _viewers) {
-        if (viewer.sceneAcked && viewer.scene?.generation == generation) {
-          viewer.frame((sequence: sequence, bytes: bytes), now.floor());
-        }
-      }
+      _publish(sample.bytes, clockMs);
     } finally {
       _sampling = false;
     }
   }
 
+  void _publish(Uint8List frame, double clockMs, {int universeMask = 0xffff}) {
+    final sequence = _sequence = (_sequence + 1) & 0xffffffff;
+    final states = _decoder!.decode(frame, clockMs, universeMask: universeMask);
+    final bytes = encodeVizFrame(sequence: sequence, clockMs: clockMs, generation: _generation, patchRevision: _patch!.revision, states: states);
+    final now = _clock.elapsedMilliseconds;
+    for (final viewer in _viewers) {
+      if (viewer.sceneAcked && viewer.scene?.generation == _generation) viewer.frame((sequence: sequence, bytes: bytes), now);
+    }
+  }
+
   void _status(_Status status) {
     for (final viewer in _viewers) {
-      if (viewer.status == status) continue;
-      if (status.state != 'live') viewer.latest = null;
-      viewer.status = status;
-      viewer.send({'type': 'status', 'state': status.state, 'message': status.message});
+      _setStatus(viewer, status);
     }
+  }
+
+  void _setStatus(_Viewer viewer, _Status status) {
+    if (viewer.status == status) return;
+    if (status.state != 'live') viewer.latest = null;
+    viewer.status = status;
+    viewer.send({'type': 'status', 'state': status.state, 'message': status.message});
   }
 
   void _remove(_Viewer viewer, {int? closeCode, String? reason}) {
@@ -308,6 +376,7 @@ class VizStream {
     unawaited(viewer.subscription.cancel());
     unawaited(viewer.channel.sink.close(closeCode, reason).then<void>((_) {}, onError: (Object _) {}));
     if (_viewers.isEmpty) {
+      network?.close();
       _timer?.cancel();
       _timer = null;
       _nextPatchCheck = 0;
@@ -342,6 +411,7 @@ class _Viewer {
   VizScene? scene;
   _Status? status;
   bool sceneAcked = false;
+  bool previewSent = false;
   int? inFlight;
   _Snapshot? latest;
 

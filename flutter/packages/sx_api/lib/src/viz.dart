@@ -12,6 +12,12 @@ typedef VizQuaternion = ({double x, double y, double z, double w});
 /// An SX patch member's stable identity.
 typedef VizMemberId = ({String fixtureId, int member});
 
+/// Reads a fixture reference sent by a visualiser viewer.
+VizMemberId vizMemberId(Json json) => (fixtureId: _name(json, 'fixtureId'), member: _whole(json, 'member', max: 8191));
+
+/// Encodes a fixture reference for selection and aiming.
+Json vizMemberJson(VizMemberId fixture) => {'fixtureId': fixture.fixtureId, 'member': fixture.member};
+
 /// Identity pose used for a new room anchor.
 const vizIdentity = VizPose((x: 0, y: 0, z: 0), (x: 0, y: 0, z: 0, w: 1));
 
@@ -308,15 +314,64 @@ class VizVenue {
   };
 }
 
+/// Where the visualiser reads DMX. Auto prefers the running SX Player.
+enum VizInputMode { player, artnet, sacn, auto }
+
+/// Protocol universes in patch order. The first maps to patch universe 1.
+class VizInputSettings {
+  const VizInputSettings({this.mode = VizInputMode.player, this.artnetUniverses = const [0], this.sacnUniverses = const [1], this.merge = false});
+
+  factory VizInputSettings.fromJson(Json json) {
+    final mode = VizInputMode.values.asNameMap()[json.str('mode')];
+    if (mode == null) throw const FormatException('Choose a visualiser input.');
+    List<int> universes(String key, int first, int last) {
+      final raw = json[key];
+      if (raw is! List<Object?> || raw.isEmpty || raw.length > 16 || raw.any((n) => n is! int || n < first || n > last)) {
+        throw FormatException('Enter 1 to 16 universes between $first and $last.');
+      }
+      final values = raw.cast<int>();
+      if (values.toSet().length != values.length) throw const FormatException('Each input universe must be different.');
+      return List.unmodifiable(values);
+    }
+
+    return VizInputSettings(
+      mode: mode,
+      artnetUniverses: universes('artnetUniverses', 0, 32767),
+      sacnUniverses: universes('sacnUniverses', 1, 63999),
+      merge: json.boolean('merge'),
+    );
+  }
+
+  final VizInputMode mode;
+  final List<int> artnetUniverses, sacnUniverses;
+  final bool merge;
+
+  Json toJson() => {'mode': mode.name, 'artnetUniverses': artnetUniverses, 'sacnUniverses': sacnUniverses, 'merge': merge};
+}
+
 /// The shared SX client calls for the visualiser.
 extension VizClient on SxClient {
+  Future<VizInputSettings> vizInput() => get('/api/viz/input', (j) => VizInputSettings.fromJson(j.obj('settings')));
+  Future<VizInputSettings> saveVizInput(VizInputSettings settings) =>
+      post('/api/viz/input/save', {'settings': settings.toJson()}, (j) => VizInputSettings.fromJson(j.obj('settings')));
   Future<Json> vizVenues() => get('/api/viz/venues', (j) => j);
   Future<Json> vizVenue(String id) => get('/api/viz/venue', (j) => j, query: {'id': id});
-  Future<Json> vizScene({String? venueId, String? rigId}) =>
-      get('/api/viz/scene', (j) => j, query: {if (venueId != null) 'venueId': venueId, if (rigId != null) 'rigId': rigId});
+  Future<Json> vizScene({String? venueId, String? rigId}) => get('/api/viz/scene', (j) => j, query: {'venueId': ?venueId, 'rigId': ?rigId});
   Future<Json> saveVizVenue(VizVenue venue, int expectedRevision) =>
       post('/api/viz/venue/save', {'venue': venue.toJson(), 'expectedRevision': expectedRevision}, (j) => j);
   Future<Json> deleteVizVenue(String id, int expectedRevision) => post('/api/viz/venue/delete', {'id': id, 'expectedRevision': expectedRevision}, (j) => j);
   Future<Json> vizTicket({String? venueId, String? rigId}) =>
-      post('/api/viz/stream/ticket', {'version': 1, 'source': 'player', if (venueId != null) 'venueId': venueId, if (rigId != null) 'rigId': rigId}, (j) => j);
+      post('/api/viz/stream/ticket', {'version': 1, 'source': 'player', 'venueId': ?venueId, 'rigId': ?rigId}, (j) => j);
+}
+
+/// Authenticated calls for shared fixture selection and the aim programmer.
+extension VizAimClient on SxClient {
+  Future<Json> vizSelection() => get('/api/viz/selection', (j) => j);
+  Future<Json> setVizSelection(List<VizMemberId> fixtures) => post('/api/viz/selection/set', {'fixtures': fixtures.map(vizMemberJson).toList()}, (j) => j);
+  Future<Json> vizAim({required String venueId, String? rigId, required VizVec target, List<VizMemberId>? fixtures, bool commit = false}) => post(
+    '/api/viz/aim',
+    {'version': 1, 'venueId': venueId, 'rigId': ?rigId, 'target': vizVectorJson(target), 'fixtures': ?fixtures?.map(vizMemberJson).toList(), 'commit': commit},
+    (j) => j,
+  );
+  Future<Json> releaseVizAim() => post('/api/viz/aim/release', {}, (j) => j);
 }

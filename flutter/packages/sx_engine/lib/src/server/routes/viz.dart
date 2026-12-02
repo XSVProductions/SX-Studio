@@ -1,9 +1,16 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../../library/fixture_library.dart';
 import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
+import '../../show/text_files.dart';
+import '../../viz/aim.dart';
 import '../../viz/frame.dart';
+import '../../viz/network_input.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
 import '../engine.dart';
@@ -11,9 +18,27 @@ import '../engine.dart';
 /// Registers the venue library and the SX Player's read-only visual feed.
 void registerVizRoutes(Engine e) {
   final venues = VizVenueStore(e.settingsFolder);
-  final stream = VizStream(venues, show: e.show, player: () => e.find<LabPlayer>()?.player, touch: e.lifetime.touch, library: e.find<FixtureLibrary>());
+  final settingsFile = File(p.join(e.settingsFolder, 'viz', 'input.json'));
+  final network = VizNetworkInput(ownsArtNetPort: e.dmx.artNetOrigins.contains);
+  final stream = VizStream(
+    venues,
+    show: e.show,
+    player: () => e.find<LabPlayer>()?.player,
+    touch: e.lifetime.touch,
+    library: e.find<FixtureLibrary>(),
+    input: _readInput(settingsFile),
+    network: network,
+  );
   e.provide(stream);
   e.onStop(stream.stop);
+  e.api.get('/api/viz/input', (_) => {'ok': true, 'settings': stream.input.toJson()});
+  e.api.post('/api/viz/input/save', (req) async {
+    final settings = _inputSettings(req.body.obj('settings'));
+    settingsFile.parent.createSync(recursive: true);
+    writeTextSafely(settingsFile.path, '${jsonEncode(settings.toJson())}\n', bom: false);
+    await stream.setInput(settings);
+    return {'ok': true, 'settings': stream.input.toJson()};
+  });
   e.api.get('/api/viz/venues', (_) => venues.list());
   e.api.get(
     '/api/viz/venue',
@@ -47,6 +72,35 @@ void registerVizRoutes(Engine e) {
       return stream.mint((venueId: req.body.strOrNull('venueId'), rigId: req.body.strOrNull('rigId')), phone: req.fromPhone);
     }),
   );
+  final aim = VizAim(scene: stream.scene, show: e.show, player: () => e.find<LabPlayer>()?.player);
+  e.api.get('/api/viz/selection', (_) => aim.selection);
+  e.api.post('/api/viz/selection/set', (req) => _validate(() => aim.setSelection(req.body)));
+  e.api.post('/api/viz/aim', (req) async {
+    try {
+      return await aim.aim(req.body);
+    } on FormatException catch (error) {
+      throw ToolError(error.message);
+    }
+  });
+  e.api.post('/api/viz/aim/release', (_) => aim.release());
+}
+
+VizInputSettings _readInput(File file) {
+  try {
+    final Object? settings = jsonDecode(file.readAsStringSync());
+    if (settings is Json) return VizInputSettings.fromJson(settings);
+  } on Exception {
+    // A missing or damaged preference uses the local player.
+  }
+  return const VizInputSettings();
+}
+
+VizInputSettings _inputSettings(Json json) {
+  try {
+    return VizInputSettings.fromJson(json);
+  } on FormatException catch (error) {
+    throw ToolError(error.message);
+  }
 }
 
 Json _validate(Json Function() run) {

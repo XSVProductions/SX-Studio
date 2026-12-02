@@ -1,0 +1,166 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/src/viz/aim.dart';
+import 'package:sx_engine/src/viz/profile.dart';
+import 'package:sx_engine/src/viz/scene.dart';
+import 'package:sx_engine/sx_engine.dart';
+import 'package:test/test.dart';
+
+const _a = (fixtureId: '100', member: 0), _other = (fixtureId: '100', member: 1);
+const _venue = 'cbcf2e18-71e5-4e11-bb4a-db56e63a17cf';
+const _target = (x: 0.0, y: 0.0, z: 3.0);
+
+void main() {
+  test('world targets resolve against a hung, yawed or upright mount', () {
+    const center = (x: 0.0, y: 3.0, z: 0.0);
+    const hung = VizPose(center, (x: 0, y: 0, z: 0, w: 1));
+    const q = .7071067811865476;
+    const yawed = VizPose(center, (x: 0, y: q, z: 0, w: q));
+    const upright = VizPose((x: 0, y: 0, z: 0), (x: 1, y: 0, z: 0, w: 0));
+    final forward = aimAngles(hung, _target, panRange: 540, tiltRange: 180)!;
+    expect(forward.pan, closeTo(0, 1e-9));
+    expect(forward.tilt, closeTo(45, 1e-9));
+    final behind = aimAngles(hung, (x: 0, y: 0, z: -3), panRange: 180, tiltRange: 180)!;
+    expect(behind.pan, closeTo(0, 1e-9));
+    expect(behind.tilt, closeTo(-45, 1e-9));
+    final turned = aimAngles(yawed, (x: 3, y: 0, z: 0), panRange: 540, tiltRange: 180)!;
+    expect(turned.pan, closeTo(0, 1e-9));
+    expect(turned.tilt, closeTo(45, 1e-9));
+    expect(aimAngles(upright, (x: 0, y: 3, z: 0), panRange: 540, tiltRange: 180)!.tilt, 0);
+    expect(aimAngles(hung, center, panRange: 540, tiltRange: 180), isNull);
+    expect(aimAngles(hung, (x: 0, y: 4, z: 0), panRange: 540, tiltRange: 270), isNull);
+  });
+
+  test('pan and tilt write the fixture offsets with coarse resolution and XOR inversion', () {
+    final profile = VizProfile.parse('Spot', ['ViewReversePan = TRUE', 'Channel = tilt', 'Channel = dimmer', 'Channel = pan']);
+    expect(profile.aimWrites(511, 0, 0, reversePan: false, reverseTilt: true), {513: 127, 511: 127});
+    expect(profile.aimWrites(511, 0, 0, reversePan: true, reverseTilt: false), {513: 128, 511: 128});
+  });
+
+  test('selection is shared and live aim overrides movement only until Release', () async {
+    final root = Directory.systemTemp.createTempSync('sx_viz_aim_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    void write(String relative, String body) {
+      final file = File(p.join(root.path, relative));
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(body);
+    }
+
+    write('fixtures/$model140.txt', '''
+ViewAnglePan = 540
+ViewAngleTilt = 180
+ViewReversePan = TRUE
+Channel = pan
+Channel = upan
+Channel = tilt
+Channel = utilt
+Channel = dimmer
+''');
+    write('fixtures.ini', '''
+[Fixture1]
+address = 1
+id = 100
+model = $model140
+name = Truss head
+quantity = 2
+''');
+    write('flip_state.json', '{"heads":{"100":{"tilt":true}}}');
+    write('Live/live.ini', '[Live]\n');
+    write('scenes/running.scex', '''
+<Scene><Steps><Step length="100"><Fixture id="100">
+<Channel index="0" value="31"/><Channel index="1" value="77"/>
+<Channel index="2" value="63"/><Channel index="3" value="88"/>
+<Channel index="4" value="170"/>
+</Fixture></Step></Steps></Scene>
+''');
+    final showFiles = {for (final entity in root.listSync(recursive: true).whereType<File>()) entity.path: entity.readAsBytesSync()};
+    final sx = _TestSx();
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'aim-test', showPath: root.path, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    await engine.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'aim-test');
+    final other = SxClient(client.base, token: 'aim-test');
+    addTearDown(() async {
+      client.close();
+      other.close();
+      await engine.stop();
+    });
+    final patch = VizPatch.read(ShowEnv(root.path));
+    const rotation = (x: 0.0, y: 0.0, z: 0.0, w: 1.0);
+    final venue = VizVenue(
+      _venue,
+      'Hall',
+      0,
+      const VizRoom(18, 24, 4.5, 10, 12),
+      const [],
+      [
+        VizRig('main', 'Main', patch.binding, const {
+          _a: VizPlacement(0, VizPose((x: 0, y: 3, z: 0), rotation), null, null),
+          _other: VizPlacement(1, VizPose((x: 5, y: 3, z: 0), rotation), null, null),
+        }),
+      ],
+      const [],
+      const [],
+    );
+    await client.saveVizVenue(venue, 0);
+    final first = await client.setVizSelection([_a]);
+    expect(first.integer('revision'), 1);
+    expect((await other.vizSelection()).list('fixtures', vizMemberId), [_a]);
+    expect((await other.setVizSelection([_a])).integer('revision'), 1);
+
+    final dry = await other.vizAim(venueId: _venue, target: _target);
+    expect(dry.boolean('applied'), false);
+    final aimed = dry.list('aimed', (j) => j).single;
+    expect(aimed.number('tiltDeg'), closeTo(45, .0001));
+    expect(aimed.list('channels', (j) => (j.integer('address'), j.integer('value'))), [(1, 127), (2, 255), (3, 63), (4, 255)]);
+    await expectLater(other.vizAim(venueId: _venue, target: _target, fixtures: [_a, _other]), throwsA(_errorContaining('shared DMX address')));
+    await expectLater(other.vizAim(venueId: _venue, target: _target, commit: true), throwsA(_errorContaining('Start SX Player')));
+    await expectLater(other.vizAim(venueId: _venue, target: (x: 50, y: 0, z: 0)), throwsA(_errorContaining('inside the venue')));
+
+    final lab = engine.find<LabPlayer>()!;
+    writePlayFromShowFile(engine.settingsFolder, false);
+    expect((await lab.start(root.path))['ok'], true);
+    final player = lab.player!;
+    Future<List<int>> output() async => (await player.sampleFrame())!.bytes.sublist(0, 5);
+    player.send(PlayOn('current', p.join(root.path, 'scenes', 'running.scex')));
+    const current = [31, 77, 63, 88, 170];
+    expect(await output(), current);
+    expect((await client.vizAim(venueId: _venue, target: _target, commit: true))['applied'], true);
+    const programmed = [127, 255, 63, 255, 170];
+    expect(await output(), programmed);
+    player.send(const BlackoutCommand(true));
+    expect(await output(), [0, 0, 0, 0, 0]);
+    player.send(const BlackoutCommand(false));
+    expect(await output(), programmed);
+    await other.releaseVizAim();
+    expect(await output(), current);
+    await other.releaseVizAim();
+    expect(await output(), current);
+    for (final MapEntry(:key, :value) in showFiles.entries) {
+      expect(File(key).readAsBytesSync(), value);
+    }
+    sx.running = true;
+    await expectLater(client.vizAim(venueId: _venue, target: _target, commit: true), throwsA(_errorContaining('Close ShowXpress')));
+    sx.running = false;
+    write('rig_state.json', '{"hung":["200"]}');
+    await expectLater(client.vizAim(venueId: _venue, target: _target, commit: true), throwsA(_errorContaining("Tonight's Rig")));
+    expect(await output(), current);
+  });
+}
+
+Matcher _errorContaining(String text) => isA<ApiException>().having((error) => error.message, 'message', contains(text));
+
+class _TestSx implements SxApp {
+  @override
+  bool running = false;
+
+  @override
+  Future<ToolResult> launch() async => const ToolResult(ok: true);
+
+  @override
+  Future<ToolResult> close({bool force = false}) async => const ToolResult(ok: true);
+}

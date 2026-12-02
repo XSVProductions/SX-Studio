@@ -32,12 +32,19 @@ class FixtureState {
     this.rateHz = 0,
     this.duty = 1,
     this.anchorMs = 0,
+    this.prismFacets = 0,
+    this.prismLinear = false,
+    this.prismSpreadDeg = 0,
+    this.prismSpinRpm = 0,
   });
 
   final int flags, wheel1, wheel2, anchorMs;
   final double panDeg, tiltDeg, dimmer, beamDeg, rateHz, duty;
   final List<double> mix;
   final VizShutter shutter;
+  final int prismFacets, prismSpinRpm;
+  final bool prismLinear;
+  final double prismSpreadDeg;
 }
 
 /// Encodes a full v1 frame in the scene's slot order.
@@ -73,6 +80,13 @@ Uint8List encodeVizFrame({
       ..setFloat32(at + 52, state.rateHz, endian)
       ..setFloat32(at + 56, state.duty, endian)
       ..setUint32(at + 60, state.anchorMs, endian);
+    if (state.prismFacets >= 2) {
+      final spread = state.prismSpreadDeg;
+      data
+        ..setUint8(at + 49, state.prismFacets.clamp(2, 8) | (state.prismLinear ? 0x80 : 0))
+        ..setUint8(at + 50, spread.isFinite && spread > 0 ? (spread.clamp(0, 63.75) * 4).round().clamp(1, 255) : 0)
+        ..setInt8(at + 51, state.prismSpinRpm.clamp(-127, 127));
+    }
     for (var channel = 0; channel < 6; channel++) {
       data.setFloat32(at + 16 + channel * 4, state.mix[channel], endian);
     }

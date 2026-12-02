@@ -27,6 +27,7 @@ class _Engine {
   final posts = <(String, Json)>[];
   final scenes = <Map<String, String>>[];
   Json? saved;
+  List<Json> selected = [];
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
 
@@ -74,12 +75,20 @@ class _Engine {
         };
       }(),
       '/api/viz/stream/ticket' => {'ok': true, 'version': 1, 'streamPath': '/api/viz/stream?ticket=one', 'expiresInMs': 30000},
+      '/api/viz/input' => {'ok': true, 'settings': const VizInputSettings().toJson()},
+      '/api/viz/input/save' => {'ok': true, 'settings': posts.last.$2['settings']},
       '/api/viz/venue/save' => () {
         final v = Map.of((posts.last.$2['venue']! as Map).cast<String, Object?>());
         v['revision'] = (posts.last.$2['expectedRevision']! as int) + 1;
         saved = v;
         return {'ok': true, 'venue': v};
       }(),
+      '/api/viz/selection' => {'ok': true, 'revision': 0, 'fixtures': selected},
+      '/api/viz/selection/set' => () {
+        selected = posts.last.$2.list('fixtures', (j) => j);
+        return {'ok': true, 'revision': 1, 'fixtures': selected};
+      }(),
+      '/api/viz/aim/release' => {'ok': true},
       _ => {'ok': false, 'error': 'not in this test'},
     };
     return http.Response(jsonEncode(answer), 200);
@@ -130,6 +139,26 @@ void main() {
     expect(find.text('10.66 ft'), findsOneWidget); // 3.25 m up
     expect(find.text('Hybrid, Moving head'), findsOneWidget);
     expect(find.text('Rough spot, not placed yet'), findsOneWidget);
+    expect(engine.selected.map(vizMemberId), [(fixtureId: 'hybrid-a', member: 0)]);
+    await end(tester, app);
+  });
+
+  testWidgets('saves the selected network input and ordered universes with merge off', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Viz input');
+    await tester.pumpAndSettle();
+    await tap(tester, 'SX Player');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Art-Net');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '3, 8');
+    await tap(tester, 'Save');
+    await tester.pumpAndSettle();
+    final saved = engine.posts.singleWhere((post) => post.$1 == '/api/viz/input/save').$2.obj('settings');
+    expect(saved['mode'], 'artnet');
+    expect(saved['artnetUniverses'], [3, 8]);
+    expect(saved['merge'], false);
     await end(tester, app);
   });
 
@@ -177,6 +206,21 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'Hall B');
     await tap(tester, 'OK');
     expect(find.text('VENUE'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('reads another viewer selection and can release the live aim', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    engine.selected = [vizMemberJson((fixtureId: 'hybrid-b', member: 0))];
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('10.66 ft'), findsOneWidget);
+    await tap(tester, 'Aim live');
+    expect(find.text('Select the fixtures and click a surface to aim live.'), findsOneWidget);
+    await tap(tester, 'Release aim');
+    expect(engine.posts.map((post) => post.$1), contains('/api/viz/aim/release'));
+    expect(find.text('Aim released.'), findsOneWidget);
     await end(tester, app);
   });
 }

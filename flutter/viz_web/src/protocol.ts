@@ -9,11 +9,33 @@
 
 export type QualityTier = 'lite' | 'balanced' | 'ultra';
 export type RequestedTier = QualityTier | 'auto';
+export type HazePreset = 'off' | 'light' | 'medium' | 'heavy';
+
+export const HAZE_PRESET_VALUES: Record<HazePreset, number> = {
+  off: 0.0,
+  light: 0.22,
+  medium: 0.56,
+  heavy: 0.96,
+};
+
+export function hazeValueToPreset(value: number): HazePreset {
+  if (value <= 0.02) return 'off';
+  if (value <= 0.38) return 'light';
+  if (value <= 0.76) return 'medium';
+  return 'heavy';
+}
 export type HostMode = 'webview' | 'iframe' | 'window' | 'standalone';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
 export type VizMode = 'live' | 'setup';
-export type SetupToolKind = 'select' | 'move' | 'rotate';
+export type SetupToolKind = 'select' | 'move' | 'rotate' | 'aim';
+export type AimSurfaceKind =
+  | 'floor'
+  | 'wall'
+  | 'stage'
+  | 'structure'
+  | 'prop'
+  | 'ceiling';
 export type LabelMode = 'off' | 'name' | 'id' | 'address' | 'selected';
 export type FixtureCategory =
   | 'moving_head'
@@ -144,11 +166,13 @@ export interface ViewOptionsPayload {
   tier?: RequestedTier;
   fpsCap?: number;
   haze?: number;
+  hazePreset?: HazePreset;
   ambient?: number;
   exposure?: number;
   labels?: boolean;
   labelMode?: LabelMode;
   lineMode?: boolean;
+  showPeople?: boolean;
 }
 
 export interface ViewOptionsMessage extends ViewOptionsPayload {
@@ -225,6 +249,42 @@ export interface StreamCloseMessage {
   type: 'stream.close';
 }
 
+export interface AimSetMessage {
+  type: 'aim.set';
+  enabled: boolean;
+  target?: Vec3 | null;
+  aimPath?: string;
+}
+
+export interface MediaSnapshotMessage {
+  type: 'media.snapshot';
+}
+
+export interface MediaRecordMessage {
+  type: 'media.record';
+  action: 'start' | 'stop';
+  fps?: number;
+}
+
+export interface CameraPathKeyframeSpec {
+  position: Vec3;
+  target: Vec3;
+  fovDeg?: number;
+  durationSec?: number;
+}
+
+export interface CameraPathMessage {
+  type: 'camera.path';
+  action: 'addKey' | 'clear' | 'play' | 'stop' | 'setKeys';
+  keys?: CameraPathKeyframeSpec[];
+  loop?: boolean;
+}
+
+export interface ViewPresentationMessage {
+  type: 'view.presentation';
+  enabled: boolean;
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
@@ -236,7 +296,12 @@ export type InboundMessage =
   | ScenePatchMessage
   | PreviewGhostMessage
   | StreamOpenMessage
-  | StreamCloseMessage;
+  | StreamCloseMessage
+  | AimSetMessage
+  | MediaSnapshotMessage
+  | MediaRecordMessage
+  | CameraPathMessage
+  | ViewPresentationMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -308,6 +373,51 @@ export interface StreamStatusMessage {
   lastFrameAgeMs?: number;
 }
 
+export interface ViewHazeMessage {
+  type: 'view.haze';
+  preset: HazePreset;
+  haze: number;
+}
+
+export interface AimTargetMessage {
+  type: 'aim.target';
+  target: Vec3;
+  normal: Vec3;
+  surface: AimSurfaceKind;
+  fixtures: FixtureKey[];
+  commit: boolean;
+}
+
+export interface MediaExportMessage {
+  type: 'media.export';
+  exportId: string;
+  kind: 'snapshot' | 'video';
+  mimeType: string;
+  filename: string;
+  byteLength: number;
+  chunkIndex: number;
+  chunkCount: number;
+  dataBase64: string;
+}
+
+export interface MediaStatusMessage {
+  type: 'media.status';
+  recording: boolean;
+  elapsedSec: number;
+  mimeType?: string;
+}
+
+export interface CameraPathStateMessage {
+  type: 'camera.pathState';
+  playing: boolean;
+  keyCount: number;
+}
+
+export interface ViewPresentationChangedMessage {
+  type: 'view.presentationChanged';
+  enabled: boolean;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -317,7 +427,13 @@ export type OutboundMessage =
   | GizmoDragMessage
   | GizmoCommitMessage
   | StreamTicketNeededMessage
-  | StreamStatusMessage;
+  | StreamStatusMessage
+  | ViewHazeMessage
+  | AimTargetMessage
+  | MediaExportMessage
+  | MediaStatusMessage
+  | CameraPathStateMessage
+  | ViewPresentationChangedMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)
@@ -331,11 +447,16 @@ export interface RoomSpec {
   danceFloorLength: number;
   danceFloorOffsetX?: number;
   danceFloorOffsetZ?: number;
+  stageWidth?: number;
+  stageLength?: number;
+  stageHeight?: number;
+  stageOffsetZ?: number;
 }
 
 export interface TrussSpec {
   id: string;
   name: string;
+  kind?: 'truss' | 'pipe' | 'totem';
   position: Vec3;
   rotation?: Quaternion;
   length: number;
@@ -346,7 +467,7 @@ export interface TrussSpec {
 export interface StructurePropSpec {
   id: string;
   name: string;
-  kind: 'dj_booth' | 'table_round' | 'table_rect' | 'stage' | 'speaker';
+  kind: 'dj_booth' | 'table_round' | 'table_rect' | 'stage' | 'speaker' | 'person';
   position: Vec3;
   rotationY?: number;
   width: number;
@@ -409,9 +530,12 @@ export interface FixtureDynamicState {
   prismSpread: number;
   prismAngle: number;
   prismRpm: number;
+  prismLinear?: boolean;
   zoomRad: number;
   focus: number;
   frost: number;
+  iris?: number;
+  beamEdge?: number;
   strobeHz: number;
   strobeOn: boolean;
   shutterMode?: number;
@@ -452,9 +576,12 @@ export function createDefaultFixtureState(): FixtureDynamicState {
     prismSpread: 0,
     prismAngle: 0,
     prismRpm: 0,
+    prismLinear: false,
     zoomRad: (16 * Math.PI) / 180,
     focus: 0,
     frost: 0,
+    iris: 1.0,
+    beamEdge: 0.14,
     strobeHz: 0,
     strobeOn: true,
   };
@@ -506,6 +633,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       trusses.push({
         id: st.id,
         name: st.name,
+        kind: st.kind,
         position: [...st.position] as Vec3,
         rotation: [...st.rotation] as Quaternion,
         length: Math.max(0.5, length),
@@ -622,6 +750,15 @@ export const FLAG_APPROX_OPTICS = 1 << 1;
 export const FLAG_HIDDEN_BY_RIG = 1 << 2;
 export const FLAG_HAS_SHUTTER = 1 << 3;
 export const FLAG_HAS_DIMMER = 1 << 4;
+/**
+ * Optional backward-compatible V3 optics bitfield in flags high 24 bits:
+ * - bit 5 (FLAG_HAS_OPTICS): 1 when iris/frost/beamEdge bytes are populated.
+ * - bits 8..15: irisByte (0..255 -> iris 0.12..1.0, 255 = full open)
+ * - bits 16..23: frostByte (0..255 -> frost 0.0..1.0)
+ * - bits 24..31: edgeByte (0..255 -> beamEdge 0.0 hard..1.0 soft)
+ * Legacy v1 streams leave bits 5..31 as 0 and preserve viz_golden byte-for-byte.
+ */
+export const FLAG_HAS_OPTICS = 1 << 5;
 
 export interface BinaryFrameHeader {
   version: number;
@@ -653,6 +790,13 @@ export interface BinaryFixtureRecord {
   strobeRateHz: number;
   openDuty: number;
   shutterAnchorMs: number;
+  prismFacets?: number;
+  prismLinear?: boolean;
+  prismSpreadDeg?: number;
+  prismRpm?: number;
+  iris?: number;
+  frost?: number;
+  beamEdge?: number;
 }
 
 export interface DecodedBinarySnapshot {
@@ -714,9 +858,31 @@ export function decodeBinarySnapshot(
 
   for (let i = 0; i < header.fixtureCount; i++) {
     const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
+    const prismByte = view.getUint8(off + 49);
+    const rawFacets = prismByte & 0x0f;
+    const prismFacets = rawFacets >= 2 ? Math.min(8, rawFacets) : 1;
+    const prismLinear = (prismByte & 0x80) !== 0;
+    const spreadByte = view.getUint8(off + 50);
+    const prismSpreadDeg =
+      prismFacets >= 2
+        ? spreadByte > 0
+          ? spreadByte * 0.25
+          : prismLinear
+            ? 14
+            : 10
+        : 0;
+    const prismRpm = prismFacets >= 2 ? view.getInt8(off + 51) : 0;
+    const rawFlags = view.getUint32(off + 0, true);
+    const hasOptics = (rawFlags & FLAG_HAS_OPTICS) !== 0;
+    const iris = hasOptics
+      ? 0.12 + (((rawFlags >>> 8) & 0xff) / 255) * 0.88
+      : undefined;
+    const frost = hasOptics ? ((rawFlags >>> 16) & 0xff) / 255 : undefined;
+    const beamEdge = hasOptics ? ((rawFlags >>> 24) & 0xff) / 255 : undefined;
+
     records[i] = {
       slotIndex: i,
-      flags: view.getUint32(off + 0, true),
+      flags: rawFlags,
       panDeg: view.getFloat32(off + 4, true),
       tiltDeg: view.getFloat32(off + 8, true),
       dimmer: view.getFloat32(off + 12, true),
@@ -733,6 +899,11 @@ export function decodeBinarySnapshot(
       strobeRateHz: view.getFloat32(off + 52, true),
       openDuty: view.getFloat32(off + 56, true),
       shutterAnchorMs: view.getUint32(off + 60, true),
+      prismFacets,
+      prismLinear,
+      prismSpreadDeg,
+      prismRpm,
+      ...(hasOptics ? { iris, frost, beamEdge } : {}),
     };
   }
 
@@ -760,7 +931,25 @@ export function encodeBinarySnapshot(
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
-    view.setUint32(off + 0, r.flags, true);
+    let packedFlags = r.flags >>> 0;
+    const hasOpticsFields =
+      r.iris !== undefined ||
+      r.frost !== undefined ||
+      r.beamEdge !== undefined;
+    if (hasOpticsFields) {
+      const irisNorm = clamp01(((r.iris ?? 1.0) - 0.12) / 0.88);
+      const irisByte = Math.round(irisNorm * 255) & 0xff;
+      const frostByte = Math.round(clamp01(r.frost ?? 0) * 255) & 0xff;
+      const edgeByte = Math.round(clamp01(r.beamEdge ?? 0.14) * 255) & 0xff;
+      packedFlags =
+        ((packedFlags & 0xdf) |
+          FLAG_HAS_OPTICS |
+          (irisByte << 8) |
+          (frostByte << 16) |
+          (edgeByte << 24)) >>>
+        0;
+    }
+    view.setUint32(off + 0, packedFlags, true);
     view.setFloat32(off + 4, r.panDeg, true);
     view.setFloat32(off + 8, r.tiltDeg, true);
     view.setFloat32(off + 12, r.dimmer, true);
@@ -774,9 +963,22 @@ export function encodeBinarySnapshot(
     view.setUint16(off + 44, r.wheel1Id, true);
     view.setUint16(off + 46, r.wheel2Id, true);
     view.setUint8(off + 48, r.shutterMode);
-    view.setUint8(off + 49, 0);
-    view.setUint8(off + 50, 0);
-    view.setUint8(off + 51, 0);
+    const pFacets =
+      r.prismFacets !== undefined && r.prismFacets >= 2
+        ? Math.min(8, Math.round(r.prismFacets))
+        : 0;
+    const prismByte = pFacets >= 2 ? pFacets | (r.prismLinear ? 0x80 : 0) : 0;
+    const spreadByte =
+      pFacets >= 2 && r.prismSpreadDeg !== undefined && r.prismSpreadDeg > 0
+        ? Math.max(1, Math.min(255, Math.round(r.prismSpreadDeg * 4)))
+        : 0;
+    const rpmByte =
+      pFacets >= 2 && r.prismRpm !== undefined
+        ? Math.max(-127, Math.min(127, Math.round(r.prismRpm)))
+        : 0;
+    view.setUint8(off + 49, prismByte);
+    view.setUint8(off + 50, spreadByte);
+    view.setInt8(off + 51, rpmByte);
     view.setFloat32(off + 52, r.strobeRateHz, true);
     view.setFloat32(off + 56, r.openDuty, true);
     view.setUint32(off + 60, r.shutterAnchorMs, true);
@@ -871,6 +1073,32 @@ export function resolveFixtureRecordToState(
   }
 
   const beamDeg = rec.beamAngleDeg > 0.5 ? rec.beamAngleDeg : (model?.minBeamDeg ?? 16);
+  const prismFacets =
+    rec.prismFacets !== undefined && rec.prismFacets >= 2
+      ? Math.min(8, Math.round(rec.prismFacets))
+      : 1;
+  const prismLinear = prismFacets >= 2 ? Boolean(rec.prismLinear) : false;
+  const prismSpreadDeg =
+    prismFacets >= 2
+      ? rec.prismSpreadDeg && rec.prismSpreadDeg > 0
+        ? rec.prismSpreadDeg
+        : prismLinear
+          ? 14
+          : 10
+      : 0;
+  const prismRpm = prismFacets >= 2 ? (rec.prismRpm ?? 0) : 0;
+  const prismAngle =
+    prismFacets >= 2 && Math.abs(prismRpm) > 0.01
+      ? ((clockMs * 0.001) * ((prismRpm * Math.PI * 2) / 60)) % (Math.PI * 2)
+      : 0;
+
+  const defaultEdge =
+    model?.category === 'wash' || model?.category === 'uplight' ? 0.72 : 0.14;
+  const iris =
+    rec.iris !== undefined ? Math.max(0.12, Math.min(1, rec.iris)) : 1.0;
+  const frost = rec.frost !== undefined ? clamp01(rec.frost) : 0;
+  const beamEdge =
+    rec.beamEdge !== undefined ? clamp01(rec.beamEdge) : defaultEdge;
 
   return {
     panRad: (rec.panDeg * Math.PI) / 180,
@@ -882,13 +1110,16 @@ export function resolveFixtureRecordToState(
     goboSlot: 0,
     goboAngle: 0,
     goboRpm: 0,
-    prismFacets: 1,
-    prismSpread: 0,
-    prismAngle: 0,
-    prismRpm: 0,
-    zoomRad: (Math.max(2, Math.min(140, beamDeg)) * Math.PI) / 180,
+    prismFacets,
+    prismSpread: (prismSpreadDeg * Math.PI) / 180,
+    prismAngle,
+    prismRpm,
+    prismLinear,
+    zoomRad: (Math.max(1.5, Math.min(140, beamDeg)) * Math.PI) / 180,
     focus: 0,
-    frost: 0,
+    frost,
+    iris,
+    beamEdge,
     strobeHz: rec.shutterMode === 2 ? rec.strobeRateHz : 0,
     strobeOn,
     shutterMode: rec.shutterMode,

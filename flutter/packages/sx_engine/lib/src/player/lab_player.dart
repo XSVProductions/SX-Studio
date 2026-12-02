@@ -196,7 +196,15 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     }
     _sxPath = sxPath;
     _sxCheckedAt = DateTime.now();
-    final config = PlayerConfig(show: root, dmx: spec, midi: !fake, os2lPort: fake ? 47350 : dev.os2lPort, announce: !fake, sxShow: sxPath);
+    final config = PlayerConfig(
+      show: root,
+      dmx: spec,
+      midi: !fake,
+      os2lPort: fake ? 47350 : dev.os2lPort,
+      announce: !fake,
+      sxShow: sxPath,
+      artNetOriginRelay: e.dmx.artNetOrigins.relay,
+    );
     String why = '';
     for (var attempt = 0; attempt < 3; attempt++) {
       // right after ShowXpress closes the interface can take a moment to be free

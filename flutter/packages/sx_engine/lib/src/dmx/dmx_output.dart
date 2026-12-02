@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'artnet.dart';
@@ -115,14 +116,20 @@ bool isRealDmx(DmxSpec spec) => switch (spec) {
 };
 
 /// Opens the output [spec] describes. Throws [DmxError] when it can't.
-Future<DmxOutput> openDmx(DmxSpec spec) async => switch (spec) {
+Future<DmxOutput> openDmx(DmxSpec spec, {SendPort? artNetOriginRelay}) async => switch (spec) {
   FakeDmxSpec(:final logPath) => FakeDmx(logPath),
   EfkDmxSpec(:final driverDir) when Platform.isWindows || Platform.isMacOS => await HelperDmx.open(helper: dmxHelperPath(), driverDir: driverDir),
   EfkDmxSpec() => throw DmxError("The DMX output didn't start: there is no interface driver for this computer."),
   EnttecProSpec(:final port) => EnttecProDmx.open(port),
-  ArtNetSpec(:final host, :final first, :final count, :final port) => await ArtNetDmx.open(host: host, first: first, count: count, port: port),
+  ArtNetSpec(:final host, :final first, :final count, :final port) => await ArtNetDmx.open(
+    host: host,
+    first: first,
+    count: count,
+    port: port,
+    originRelay: artNetOriginRelay,
+  ),
   SacnSpec(:final host, :final first, :final count, :final port) => await SacnDmx.open(host: host, first: first, count: count, port: port),
-  MultiDmxSpec(:final parts) => await MultiDmx.open(parts),
+  MultiDmxSpec(:final parts) => await MultiDmx.open(parts, artNetOriginRelay: artNetOriginRelay),
 };
 
 /// True once [out] has stopped by itself: a helper ended or an Enttec Pro
@@ -148,11 +155,11 @@ class MultiDmx implements DmxOutput {
 
   /// Opens each part. When one fails, the ones already open are closed and
   /// the error says which output it was.
-  static Future<MultiDmx> open(List<DmxSpec> specs) async {
+  static Future<MultiDmx> open(List<DmxSpec> specs, {SendPort? artNetOriginRelay}) async {
     final open = <DmxOutput>[];
     for (final s in specs) {
       try {
-        open.add(await openDmx(s));
+        open.add(await openDmx(s, artNetOriginRelay: artNetOriginRelay));
       } on DmxError {
         for (final o in open) {
           await o.close();

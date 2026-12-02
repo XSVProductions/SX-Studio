@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
+import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
 import { StageLightSystem } from './lighting/StageLightSystem';
 import { VolumetricBeams } from './lighting/VolumetricBeams';
@@ -10,11 +11,15 @@ import {
 } from './mock';
 import {
   adaptSceneEnvelope,
+  createDefaultFixtureState,
   fixtureKeyString,
+  HAZE_PRESET_VALUES,
+  hazeValueToPreset,
   resolveFixtureRecordToState,
   type CameraPresetName,
   type FixtureDynamicState,
   type FixtureKey,
+  type HazePreset,
   type HostMode,
   type InboundMessage,
   type LabelMode,
@@ -25,22 +30,25 @@ import {
   type VenueSceneSpec,
   type VizMode,
 } from './protocol';
+import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
-import { VenueScene } from './scene/VenueScene';
+import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
+import {
+  AimTool,
+  serializeAimRequest,
+  solveHungAimAngles,
+  type AimHitResult,
+} from './tools/AimTool';
 import { CameraRig } from './tools/CameraRig';
+import {
+  evaluatePresentationOrbit,
+  FlythroughRig,
+} from './tools/FlythroughRig';
 import { FixturePicker } from './tools/picking';
+import { RecorderTools } from './tools/RecorderTools';
 import { SetupTools } from './tools/SetupTools';
-
-interface GpuCapabilities {
-  webgl2: boolean;
-  renderer: string;
-  maxTextureUnits: number;
-  maxTextureSize: number;
-  maxAnisotropy: number;
-  halfFloatRenderTarget: boolean;
-}
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
   lite: 20,
@@ -59,6 +67,7 @@ function parseQueryParams(): {
   requestedTier: RequestedTier;
   host: HostMode;
   standaloneHud: boolean;
+  showHazeBar: boolean;
   initialFpsCap: number | null;
 } {
   const params = new URLSearchParams(window.location.search);
@@ -85,13 +94,14 @@ function parseQueryParams(): {
   const standaloneHud =
     params.get('standalone') === '1' ||
     (host === 'standalone' && params.get('standalone') !== '0');
+  const showHazeBar = params.get('hazeBar') !== '0';
 
   const fpsCapStr = params.get('fpsCap');
   const parsedFps = fpsCapStr !== null ? Number(fpsCapStr) : NaN;
   const initialFpsCap =
     Number.isFinite(parsedFps) && parsedFps >= 0 ? parsedFps : null;
 
-  return { mock, requestedTier, host, standaloneHud, initialFpsCap };
+  return { mock, requestedTier, host, standaloneHud, showHazeBar, initialFpsCap };
 }
 
 function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
@@ -126,25 +136,19 @@ function probeCapabilities(gl: WebGL2RenderingContext): GpuCapabilities {
   };
 }
 
-function pickAutoTier(caps: GpuCapabilities): QualityTier {
-  const ua = navigator.userAgent || '';
-  const isMobileUa = /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
-  const isNarrow = Math.min(window.innerWidth, window.innerHeight) < 620;
-  const isSoftwareGpu = /SwiftShader|llvmpipe|Software|Basic Render/i.test(
-    caps.renderer
-  );
-
-  if (
-    !caps.webgl2 ||
-    isMobileUa ||
-    isNarrow ||
-    isSoftwareGpu ||
-    caps.maxTextureUnits < 16 ||
-    !caps.halfFloatRenderTarget
-  ) {
-    return 'lite';
-  }
-  return 'balanced';
+function resolveAutoTierForBrowser(caps: GpuCapabilities): QualityTier {
+  const coarsePointer =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false;
+  return pickAutoTier(caps, {
+    userAgent: navigator.userAgent || '',
+    viewportWidth: window.innerWidth || 0,
+    viewportHeight: window.innerHeight || 0,
+    screenWidth: window.screen?.width,
+    screenHeight: window.screen?.height,
+    coarsePointer,
+  });
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -162,19 +166,35 @@ class VizApp {
   private readonly canvas2d: HTMLCanvasElement;
   private readonly labelsEl: HTMLElement | null;
   private readonly fallback2d: Fallback2D;
+  private readonly hazeBarEl: HTMLElement | null;
+  private readonly aimReadoutEl: HTMLElement | null;
+  private readonly mediaBarEl: HTMLElement | null;
+  private readonly pathPopoverEl: HTMLElement | null;
+  private readonly recPillEl: HTMLElement | null;
   private readonly hudEl: HTMLElement | null;
   private readonly stream: VizStreamClient;
+  private readonly flythrough = new FlythroughRig();
+  private readonly recorder: RecorderTools;
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
+  private envMap: THREE.Texture | null = null;
   private venue: VenueScene | null = null;
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
+  private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
   private picker: FixturePicker | null = null;
   private setupTools: SetupTools | null = null;
+  private aimTool: AimTool | null = null;
+  private aimMode = false;
+  private aimEndpoint: string | null = null;
+  private readonly aimPreviewOverrides = new Map<
+    string,
+    { panRad: number; tiltRad: number }
+  >();
 
   private currentSceneSpec: VenueSceneSpec;
   private mockAnimator: MockShowAnimator | null = null;
@@ -192,8 +212,9 @@ class VizApp {
 
   private tier: QualityTier = 'balanced';
   private fpsCapOverride: number | null = null;
-  private haze = 0.55;
-  private ambient = 0.25;
+  private haze = HAZE_PRESET_VALUES.medium;
+  private hazePreset: HazePreset = 'medium';
+  private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
   private lineMode = false;
@@ -218,19 +239,55 @@ class VizApp {
 
   private readonly hostMode: HostMode;
   private readonly showStandaloneHud: boolean;
+  private readonly showHazeBar: boolean;
   private hudMetaEl: HTMLElement | null = null;
+  private hudHazeInput: HTMLInputElement | null = null;
+  private sceneFog: THREE.FogExp2 | null = null;
+  private presentationMode = false;
+  private presentationElapsedSec = 0;
+  private pathPopoverOpen = false;
+  private toastTimer: number | null = null;
 
   constructor() {
     const config = parseQueryParams();
     this.hostMode = config.host;
     this.showStandaloneHud = config.standaloneHud;
+    this.showHazeBar = config.showHazeBar;
     this.fpsCapOverride = config.initialFpsCap;
     this.useMockAnimation = config.mock;
 
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
+    this.hazeBarEl = document.getElementById('viz-haze-bar');
+    this.aimReadoutEl = document.getElementById('viz-aim-readout');
+    this.mediaBarEl = document.getElementById('viz-media-bar');
+    this.pathPopoverEl = document.getElementById('viz-path-popover');
+    this.recPillEl = document.getElementById('viz-rec-pill');
     this.hudEl = document.getElementById('viz-standalone-hud');
+    const aimRouteParam = new URLSearchParams(window.location.search).get('aimRoute');
+    if (aimRouteParam && aimRouteParam.startsWith('/')) {
+      this.aimEndpoint = aimRouteParam;
+    }
+
+    this.recorder = new RecorderTools({
+      onExportChunk: (chunk) => {
+        this.bridge.send(chunk);
+      },
+      onStatusChanged: (recording, elapsedSec, mimeType) => {
+        this.bridge.send({
+          type: 'media.status',
+          recording,
+          elapsedSec: Number(elapsedSec.toFixed(2)),
+          mimeType,
+        });
+        this.updateRecordingUi(recording, elapsedSec);
+      },
+      onError: (message) => {
+        this.bridge.sendError(message);
+        this.showTransientToast(message);
+      },
+    });
 
     this.fallback2d = new Fallback2D(
       this.canvas2d,
@@ -290,25 +347,99 @@ class VizApp {
         active: this.active,
         mode: this.mode,
         tool: this.tool,
+        haze: this.haze,
+        hazePreset: this.hazePreset,
+        aimMode: this.aimMode,
+        aimTarget: this.aimTool?.getTarget() ?? null,
+        selectedCount: this.selectedIds.length,
         contextLost: this.contextLost,
         rafRunning: this.rafId !== null,
         fpsCap: this.getEffectiveFpsCap(),
         capabilities: this.caps,
         lastPerf: this.lastPerf,
         fixtureCount: this.currentSceneSpec.fixtures.length,
+        shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
+        recording: this.recorder.isRecording(),
+        presentationMode: this.presentationMode,
+        flythroughPlaying: this.flythrough.isPlaying(),
+        flythroughKeys: this.flythrough.getKeyCount(),
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
         this.mockAnimator?.setPinnedPhase(phase);
         this.updateHudActiveButtons();
       },
+      setPreviewStates: (
+        statesByKey: Record<string, Partial<FixtureDynamicState>>,
+        snap = true
+      ) => {
+        this.useMockAnimation = false;
+        this.liveStates.clear();
+        for (const [k, partial] of Object.entries(statesByKey)) {
+          this.liveStates.set(k, {
+            ...createDefaultFixtureState(),
+            ...partial,
+          });
+        }
+        if (snap && this.rig) {
+          this.rig.update(0, this.liveStates, true);
+        }
+      },
+      setCameraPose: (
+        position: [number, number, number],
+        target: [number, number, number]
+      ) => {
+        if (!this.cameraRig) return;
+        this.flythrough.stop();
+        this.cameraRig.setPoseImmediate(position, target);
+      },
+      setAimMode: (enabled: boolean) => {
+        this.setAimMode(enabled);
+      },
+      aimAtPoint: (x: number, y: number, z: number) => {
+        const hit: AimHitResult = {
+          target: [x, y, z],
+          normal: y > 0.2 ? [0, 0, -1] : [0, 1, 0],
+          surface: y > 0.2 ? 'wall' : 'floor',
+          objectName: 'ManualTarget',
+        };
+        this.aimTool?.setTarget(hit.target, hit.normal, hit.surface);
+        this.handleAimHit(hit, true);
+      },
+      getCameraPose: () => this.cameraRig?.getPose() ?? null,
+      captureSnapshot: (triggerDownload = true) =>
+        this.captureSnapshotNow(triggerDownload),
+      startRecording: (fps?: number) => this.startVideoRecording(fps),
+      stopRecording: () => this.stopVideoRecording(),
+      getLastMediaExport: () => this.recorder.getLastExport(),
+      setPresentationMode: (enabled: boolean) =>
+        this.setPresentationMode(enabled),
     };
 
+    this.buildHazeBar();
+    this.buildMediaBar();
     if (this.showStandaloneHud) {
       this.buildStandaloneHud();
     }
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && this.presentationMode) {
+        this.setPresentationMode(false);
+      }
+    });
+    this.canvas3d.addEventListener('dblclick', () => {
+      if (this.presentationMode) {
+        this.setPresentationMode(false);
+      }
+    });
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && this.presentationMode) {
+        // Only exit if browser fullscreen was actively exited after being entered
+        this.updateChromeVisibility();
+      }
+    });
 
     this.bridge.send({
       type: 'ready',
@@ -341,7 +472,9 @@ class VizApp {
 
     this.caps = probeCapabilities(gl);
     this.tier =
-      requestedTier === 'auto' ? pickAutoTier(this.caps) : requestedTier;
+      requestedTier === 'auto'
+        ? resolveAutoTierForBrowser(this.caps)
+        : requestedTier;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas3d,
@@ -352,7 +485,7 @@ class VizApp {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
     this.renderer.info.autoReset = false;
-    this.renderer.setClearColor(0x090b10, 1);
+    this.renderer.setClearColor(0x101520, 1);
 
     this.canvas3d.addEventListener(
       'webglcontextlost',
@@ -372,7 +505,13 @@ class VizApp {
     );
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090b10);
+    this.scene.background = new THREE.Color(0x0d111a);
+    this.sceneFog = new THREE.FogExp2(0x101624, 0.0055);
+    this.scene.fog = this.sceneFog;
+    this.updateAtmosphericFog();
+    this.envMap = createVenueEnvironmentMap(this.renderer);
+    this.scene.environment = this.envMap;
+    this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
 
     this.venue = new VenueScene(venueSpec);
     this.venue.setAmbient(this.ambient);
@@ -392,6 +531,10 @@ class VizApp {
     this.beams.setLineMode(this.lineMode);
     this.scene.add(this.beams.group);
 
+    this.floorReflector = new FloorReflector(this.caps.halfFloatRenderTarget);
+    this.floorReflector.setRoom(venueSpec.room);
+    this.scene.add(this.floorReflector.mesh);
+
     this.post = new PostPipeline(this.caps.halfFloatRenderTarget);
 
     const rect = this.canvas3d.getBoundingClientRect();
@@ -400,6 +543,13 @@ class VizApp {
 
     this.cameraRig = new CameraRig(this.canvas3d, w / h);
     this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
+    this.cameraRig.onUserInteract(() => {
+      if (this.flythrough.isPlaying()) {
+        this.flythrough.stop();
+        this.emitFlythroughState();
+        this.updatePathPopoverUi();
+      }
+    });
 
     this.picker = new FixturePicker(
       this.canvas3d,
@@ -426,6 +576,19 @@ class VizApp {
     });
     this.setupTools.setVenueContext(venueSpec.room, venueSpec.trusses);
     this.scene.add(this.setupTools.group);
+
+    this.aimTool = new AimTool(
+      this.canvas3d,
+      this.cameraRig.camera,
+      this.aimReadoutEl,
+      {
+        getAimableObjects: () => this.venue?.getAimableObjects() ?? [],
+        getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
+        getSelectedFixtures: () => this.getSelectedFixtureInstances(),
+        onAim: (hit, commit) => this.handleAimHit(hit, commit),
+      }
+    );
+    this.scene.add(this.aimTool.group);
 
     this.applyTier(this.tier);
     this.handleResize();
@@ -465,6 +628,10 @@ class VizApp {
       this.beams.setRoomBounds(this.venue.getRoomBounds());
     }
 
+    if (this.floorReflector) {
+      this.floorReflector.setRoom(spec.room);
+    }
+
     if (this.cameraRig && this.venue) {
       this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
       this.cameraRig.setNamedCameras(spec.cameras ?? []);
@@ -481,9 +648,7 @@ class VizApp {
     this.contextLost = true;
     this.picker?.setEnabled(false);
     this.canvas3d.style.display = 'none';
-    if (this.labelsEl) {
-      this.labelsEl.style.display = 'none';
-    }
+    this.updateChromeVisibility();
     this.fallback2d.show(reason);
     this.bridge.sendError(reason);
   }
@@ -507,6 +672,7 @@ class VizApp {
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
+    this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
 
@@ -568,19 +734,29 @@ class VizApp {
       case 'view.options': {
         if (msg.tier !== undefined) {
           const resolved =
-            msg.tier === 'auto' ? pickAutoTier(this.caps) : msg.tier;
+            msg.tier === 'auto'
+              ? resolveAutoTierForBrowser(this.caps)
+              : msg.tier;
           this.applyTier(resolved);
         }
         if (msg.fpsCap !== undefined) {
           this.fpsCapOverride = msg.fpsCap;
         }
-        if (msg.haze !== undefined) {
-          this.haze = msg.haze;
-          this.beams?.setHaze(this.haze);
+        if (msg.hazePreset !== undefined) {
+          this.setHazeDensity(
+            HAZE_PRESET_VALUES[msg.hazePreset],
+            msg.hazePreset,
+            false
+          );
+        } else if (msg.haze !== undefined) {
+          this.setHazeDensity(msg.haze, undefined, false);
         }
         if (msg.ambient !== undefined) {
           this.ambient = msg.ambient;
           this.venue?.setAmbient(this.ambient);
+          if (this.scene) {
+            this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+          }
         }
         if (msg.exposure !== undefined) {
           this.exposure = msg.exposure;
@@ -599,6 +775,9 @@ class VizApp {
           this.lineMode = msg.lineMode;
           this.beams?.setLineMode(this.lineMode);
         }
+        if (msg.showPeople !== undefined) {
+          this.venue?.setShowPeople(msg.showPeople);
+        }
         this.updateHudActiveButtons();
         break;
       }
@@ -611,6 +790,9 @@ class VizApp {
         this.rig?.setSelection(msg.ids);
         this.fallback2d.setSelection(msg.ids);
         this.syncSetupAttachment();
+        if (this.aimMode) {
+          this.aimTool?.setEnabled(true);
+        }
         break;
       }
       case 'mode.set': {
@@ -625,9 +807,28 @@ class VizApp {
       }
       case 'tool.set': {
         this.tool = msg.tool;
-        this.setupTools?.setTool(this.tool);
+        if (msg.tool === 'aim') {
+          this.setAimMode(true);
+          this.setupTools?.setTool('select');
+        } else {
+          if (this.aimMode) this.setAimMode(false);
+          this.setupTools?.setTool(this.tool);
+        }
         this.syncSetupAttachment();
         this.updateHudActiveButtons();
+        break;
+      }
+      case 'aim.set': {
+        if (msg.aimPath) {
+          this.aimEndpoint = msg.aimPath;
+        }
+        this.setAimMode(msg.enabled);
+        if (msg.target === null) {
+          this.aimTool?.clearTarget();
+          this.aimPreviewOverrides.clear();
+        } else if (msg.target) {
+          this.aimTool?.setTarget(msg.target, [0, 1, 0], 'floor');
+        }
         break;
       }
       case 'scene.load': {
@@ -665,6 +866,26 @@ class VizApp {
       }
       case 'stream.close': {
         this.stream.close();
+        break;
+      }
+      case 'media.snapshot': {
+        this.captureSnapshotNow(true);
+        break;
+      }
+      case 'media.record': {
+        if (msg.action === 'start') {
+          this.startVideoRecording(msg.fps);
+        } else {
+          void this.stopVideoRecording();
+        }
+        break;
+      }
+      case 'camera.path': {
+        this.handleCameraPathCommand(msg.action, msg.keys, msg.loop);
+        break;
+      }
+      case 'view.presentation': {
+        this.setPresentationMode(msg.enabled);
         break;
       }
     }
@@ -735,6 +956,90 @@ class VizApp {
       this.rig?.setSelection(this.selectedIds);
       this.fallback2d.setSelection(this.selectedIds);
       this.syncSetupAttachment();
+      if (this.aimMode) {
+        this.aimTool?.setEnabled(true);
+      }
+    }
+  }
+
+  private getSelectedFixtureInstances() {
+    if (!this.rig) return [];
+    const out = [];
+    for (const id of this.selectedIds) {
+      const fx = this.rig.byKey.get(fixtureKeyString(id));
+      if (fx && fx.root.visible) out.push(fx);
+    }
+    return out;
+  }
+
+  private setAimMode(enabled: boolean): void {
+    this.aimMode = enabled;
+    this.aimTool?.setEnabled(enabled);
+    if (!enabled) {
+      this.aimPreviewOverrides.clear();
+    }
+    this.updateHazeBarButtons();
+    this.updateHudActiveButtons();
+  }
+
+  private handleAimHit(hit: AimHitResult, commit: boolean): void {
+    const selected = this.getSelectedFixtureInstances();
+    const keys = selected.map((fx) => ({
+      fixtureId: fx.spec.fixtureId,
+      member: fx.spec.member,
+    }));
+
+    // Notify host bridge so Flutter can call Codex's authenticated aim route
+    this.bridge.send({
+      type: 'aim.target',
+      target: hit.target,
+      normal: hit.normal,
+      surface: hit.surface,
+      fixtures: keys,
+      commit,
+    });
+
+    // Optional direct same-origin POST to Codex's aim route when configured
+    if (this.aimEndpoint && keys.length > 0) {
+      const body = JSON.stringify(
+        serializeAimRequest(
+          hit.target,
+          keys,
+          commit,
+          this.currentSceneSpec.venueId,
+          this.currentSceneSpec.rigId
+        )
+      );
+      void fetch(this.aimEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }).catch(() => {
+        // Non-fatal in offline/mock sessions where no engine aim route is mounted
+      });
+    }
+
+    // Immediate local aim preview for selected moving heads/washes
+    if (selected.length > 0 && !this.stream.isConnected()) {
+      for (const fx of selected) {
+        if (
+          fx.spec.category !== 'moving_head' &&
+          fx.spec.category !== 'wash'
+        ) {
+          continue;
+        }
+        const solved = solveHungAimAngles(
+          fx.spec.position,
+          fx.spec.rotation,
+          hit.target,
+          fx.spec.panRangeDeg,
+          fx.spec.tiltRangeDeg
+        );
+        this.aimPreviewOverrides.set(fx.key, {
+          panRad: solved.panRad,
+          tiltRad: solved.tiltRad,
+        });
+      }
     }
   }
 
@@ -743,9 +1048,7 @@ class VizApp {
     this.contextLost = true;
     this.picker?.setEnabled(false);
     this.canvas3d.style.display = 'none';
-    if (this.labelsEl) {
-      this.labelsEl.style.display = 'none';
-    }
+    this.updateChromeVisibility();
     this.fallback2d.show(reason);
     this.bridge.send({ type: 'contextLost' });
   }
@@ -756,10 +1059,15 @@ class VizApp {
     this.picker?.setEnabled(this.active);
     this.fallback2d.hide();
     this.canvas3d.style.display = 'block';
-    if (this.labelsEl) {
-      this.labelsEl.style.display = 'block';
-    }
+    this.updateChromeVisibility();
     this.lightSystem?.shadowAtlas.invalidateAll();
+    if (this.renderer && this.scene) {
+      this.envMap?.dispose();
+      this.envMap = createVenueEnvironmentMap(this.renderer);
+      this.scene.environment = this.envMap;
+      this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+    }
+    this.floorReflector?.forceRebuild();
     if (this.renderer && this.post) {
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR[this.tier]);
       const rect = this.canvas3d.getBoundingClientRect();
@@ -862,7 +1170,25 @@ class VizApp {
     }
 
     if (this.useMockAnimation && this.mockAnimator) {
-      return this.mockAnimator.update(this.elapsedSec);
+      const mockStates = this.mockAnimator.update(this.elapsedSec);
+      if (this.aimPreviewOverrides.size > 0) {
+        for (const [k, ov] of this.aimPreviewOverrides) {
+          const st = mockStates.get(k);
+          if (st) {
+            st.panRad = ov.panRad;
+            st.tiltRad = ov.tiltRad;
+          }
+        }
+      }
+      return mockStates;
+    }
+    if (this.aimPreviewOverrides.size > 0) {
+      for (const [k, ov] of this.aimPreviewOverrides) {
+        const st = this.liveStates.get(k) ?? createDefaultFixtureState();
+        st.panRad = ov.panRad;
+        st.tiltRad = ov.tiltRad;
+        this.liveStates.set(k, st);
+      }
     }
     return this.liveStates;
   }
@@ -881,8 +1207,34 @@ class VizApp {
     }
 
     if (this.cameraRig) {
-      this.cameraRig.update(dt);
+      if (this.flythrough.isPlaying()) {
+        const wasPlaying = true;
+        const pose = this.flythrough.step(dt);
+        if (pose) {
+          this.cameraRig.setPoseImmediate(pose.position, pose.target, pose.fovDeg);
+        }
+        if (wasPlaying && !this.flythrough.isPlaying()) {
+          this.emitFlythroughState();
+          this.updatePathPopoverUi();
+        }
+      } else if (this.presentationMode && this.venue) {
+        this.presentationElapsedSec += Math.max(0, dt);
+        const orbit = evaluatePresentationOrbit(
+          this.venue.getRoomBounds(),
+          this.presentationElapsedSec
+        );
+        this.cameraRig.setPoseImmediate(orbit.position, orbit.target, orbit.fovDeg);
+      } else {
+        this.cameraRig.update(dt);
+      }
+      if (this.venue) {
+        const bounds = this.venue.getRoomBounds();
+        this.venue.setCeilingRiggingVisible(
+          this.cameraRig.camera.position.y < bounds.maxY - 0.05
+        );
+      }
     }
+    this.aimTool?.update(dt);
 
     this.renderer.info.reset();
 
@@ -890,9 +1242,16 @@ class VizApp {
       const hideDuringShadow: THREE.Object3D[] = [
         this.beams.group,
         this.rig.group,
+        this.venue.getSetupGuidesGroup(),
       ];
+      if (this.floorReflector) {
+        hideDuringShadow.push(this.floorReflector.mesh);
+      }
       if (this.setupTools) {
         hideDuringShadow.push(this.setupTools.group);
+      }
+      if (this.aimTool) {
+        hideDuringShadow.push(this.aimTool.group);
       }
       this.lightSystem.update(
         this.renderer,
@@ -903,6 +1262,33 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+    }
+
+    if (
+      this.floorReflector?.isEnabled() &&
+      this.cameraRig &&
+      this.venue &&
+      this.beams
+    ) {
+      const hideDuringReflection: THREE.Object3D[] = [
+        this.venue.getSetupGuidesGroup(),
+      ];
+      if (this.setupTools) {
+        hideDuringReflection.push(this.setupTools.group);
+      }
+      if (this.aimTool) {
+        hideDuringReflection.push(this.aimTool.group);
+      }
+      this.rig?.setOverlaysVisibleForReflection(false);
+      this.beams.setReflectionPass(true);
+      this.floorReflector.render(
+        this.renderer,
+        this.scene,
+        this.cameraRig.camera,
+        hideDuringReflection
+      );
+      this.beams.setReflectionPass(false);
+      this.rig?.setOverlaysVisibleForReflection(!this.presentationMode);
     }
 
     if (this.post && this.cameraRig && this.beams) {
@@ -1098,9 +1484,9 @@ class VizApp {
     hazeInput.max = '1';
     hazeInput.step = '0.02';
     hazeInput.value = String(this.haze);
+    this.hudHazeInput = hazeInput;
     hazeInput.oninput = () => {
-      this.haze = Number(hazeInput.value);
-      this.beams?.setHaze(this.haze);
+      this.setHazeDensity(Number(hazeInput.value), undefined, true);
     };
     hazeWrap.appendChild(hazeInput);
     hud.appendChild(hazeWrap);
@@ -1117,11 +1503,437 @@ class VizApp {
     ambInput.oninput = () => {
       this.ambient = Number(ambInput.value);
       this.venue?.setAmbient(this.ambient);
+      if (this.scene) {
+        this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+      }
     };
     ambWrap.appendChild(ambInput);
     hud.appendChild(ambWrap);
 
     this.updateHudActiveButtons();
+  }
+
+  private setHazeDensity(
+    value: number,
+    presetOverride?: HazePreset,
+    notifyBridge = false
+  ): void {
+    this.haze = Math.max(0, Math.min(1, value));
+    this.hazePreset = presetOverride ?? hazeValueToPreset(this.haze);
+    this.beams?.setHaze(this.haze);
+    this.updateAtmosphericFog();
+    if (this.hudHazeInput) {
+      this.hudHazeInput.value = String(this.haze);
+    }
+    this.updateHazeBarButtons();
+    if (notifyBridge) {
+      this.bridge.send({
+        type: 'view.haze',
+        preset: this.hazePreset,
+        haze: this.haze,
+      });
+    }
+  }
+
+  private updateAtmosphericFog(): void {
+    if (!this.sceneFog) return;
+    // Gentle atmospheric room depth veil scaled by haze density (0 when Off)
+    this.sceneFog.density =
+      this.haze <= 0.01 ? 0 : 0.0012 + Math.pow(this.haze, 1.35) * 0.0115;
+  }
+
+  private buildHazeBar(): void {
+    const bar = this.hazeBarEl;
+    if (!bar) return;
+    if (!this.showHazeBar || this.contextLost) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+
+    // Prevent clicks on the haze bar from triggering 3D picking or OrbitControls
+    bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    bar.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    bar.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const label = document.createElement('span');
+    label.className = 'haze-bar-label';
+    label.textContent = 'Haze';
+    bar.appendChild(label);
+
+    const presets: Array<{ id: HazePreset; label: string }> = [
+      { id: 'off', label: 'Off' },
+      { id: 'light', label: 'Light' },
+      { id: 'medium', label: 'Medium' },
+      { id: 'heavy', label: 'Heavy' },
+    ];
+    for (const p of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.hazePreset = p.id;
+      btn.textContent = p.label;
+      btn.onclick = () => {
+        this.setHazeDensity(HAZE_PRESET_VALUES[p.id], p.id, true);
+      };
+      bar.appendChild(btn);
+    }
+
+    const sep = document.createElement('span');
+    sep.className = 'haze-bar-sep';
+    bar.appendChild(sep);
+
+    const aimBtn = document.createElement('button');
+    aimBtn.type = 'button';
+    aimBtn.className = 'haze-bar-btn';
+    aimBtn.dataset.action = 'aim';
+    aimBtn.textContent = 'Aim';
+    aimBtn.onclick = () => {
+      this.setAimMode(!this.aimMode);
+    };
+    bar.appendChild(aimBtn);
+
+    this.updateHazeBarButtons();
+  }
+
+  private updateHazeBarButtons(): void {
+    if (!this.hazeBarEl) return;
+    const buttons =
+      this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
+    for (const btn of buttons) {
+      if (btn.dataset.hazePreset) {
+        btn.classList.toggle('active', btn.dataset.hazePreset === this.hazePreset);
+      } else if (btn.dataset.action === 'aim') {
+        btn.classList.toggle('active', this.aimMode);
+      }
+    }
+  }
+
+  private captureSnapshotNow(triggerDownload = true): unknown {
+    if (this.contextLost || !this.renderer) {
+      this.bridge.sendError('Cannot capture snapshot while 3D renderer is inactive');
+      return null;
+    }
+    const res = this.recorder.captureSnapshot(
+      this.canvas3d,
+      () => this.renderFrame(0),
+      triggerDownload
+    );
+    if (res) {
+      this.showTransientToast('Saved PNG');
+    }
+    return res;
+  }
+
+  private startVideoRecording(fps?: number): boolean {
+    if (this.contextLost || !this.renderer) {
+      this.bridge.sendError('Cannot record video while 3D renderer is inactive');
+      return false;
+    }
+    const targetFps = fps ?? this.getEffectiveFpsCap();
+    const ok = this.recorder.startRecording(this.canvas3d, targetFps);
+    this.updateMediaBarUi();
+    return ok;
+  }
+
+  private async stopVideoRecording(): Promise<unknown> {
+    const res = await this.recorder.stopRecording();
+    this.updateMediaBarUi();
+    if (res) {
+      this.showTransientToast('Saved Video');
+    }
+    return res;
+  }
+
+  private handleCameraPathCommand(
+    action: 'addKey' | 'clear' | 'play' | 'stop' | 'setKeys',
+    keys?: Array<{
+      position: [number, number, number];
+      target: [number, number, number];
+      fovDeg?: number;
+      durationSec?: number;
+    }>,
+    loop = true
+  ): void {
+    if (action === 'addKey' && this.cameraRig) {
+      const pose = this.cameraRig.getPose();
+      this.flythrough.addKey(pose.position, pose.target, pose.fovDeg);
+    } else if (action === 'setKeys' && keys) {
+      this.flythrough.setKeys(keys);
+    } else if (action === 'clear') {
+      this.flythrough.clearKeys();
+    } else if (action === 'play') {
+      const started = this.flythrough.play(loop);
+      if (!started) {
+        this.showTransientToast('Add at least 2 keys');
+      }
+    } else if (action === 'stop') {
+      this.flythrough.stop();
+    }
+    this.emitFlythroughState();
+    this.updatePathPopoverUi();
+    this.updateMediaBarUi();
+  }
+
+  private emitFlythroughState(): void {
+    this.bridge.send({
+      type: 'camera.pathState',
+      playing: this.flythrough.isPlaying(),
+      keyCount: this.flythrough.getKeyCount(),
+    });
+  }
+
+  private setPresentationMode(enabled: boolean): void {
+    if (this.presentationMode === enabled) return;
+    this.presentationMode = enabled;
+    if (enabled) {
+      this.presentationElapsedSec = 0;
+      this.pathPopoverOpen = false;
+      const rootEl = document.documentElement;
+      if (typeof rootEl.requestFullscreen === 'function' && !document.fullscreenElement) {
+        void rootEl.requestFullscreen().catch(() => {
+          // Non-fatal in headless or embedded WebView environments
+        });
+      }
+    } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      void document.exitFullscreen().catch(() => {
+        // Ignore fullscreen exit errors
+      });
+    }
+    this.updateChromeVisibility();
+    this.bridge.send({
+      type: 'view.presentationChanged',
+      enabled: this.presentationMode,
+    });
+  }
+
+  private updateChromeVisibility(): void {
+    const hide = this.presentationMode || this.contextLost;
+    if (this.hazeBarEl) {
+      this.hazeBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
+    }
+    if (this.mediaBarEl) {
+      this.mediaBarEl.style.display = !hide && this.showHazeBar ? 'flex' : 'none';
+    }
+    if (this.pathPopoverEl) {
+      this.pathPopoverEl.style.display =
+        !hide && this.showHazeBar && this.pathPopoverOpen ? 'flex' : 'none';
+    }
+    if (this.hudEl) {
+      this.hudEl.style.display =
+        !hide && this.showStandaloneHud ? 'flex' : 'none';
+    }
+    if (this.labelsEl) {
+      this.labelsEl.style.display = hide ? 'none' : 'block';
+    }
+    if (this.aimReadoutEl) {
+      if (hide) {
+        this.aimReadoutEl.style.display = 'none';
+      } else if (this.aimMode || this.aimTool?.getTarget()) {
+        this.aimReadoutEl.style.display = 'block';
+      }
+    }
+    if (this.aimTool) {
+      this.aimTool.group.visible = !hide;
+    }
+    this.rig?.setOverlaysVisibleForReflection(!hide);
+    if (this.recPillEl && this.presentationMode) {
+      this.recPillEl.style.display = 'none';
+    }
+  }
+
+  private showTransientToast(text: string): void {
+    if (!this.recPillEl || this.presentationMode || this.recorder.isRecording()) {
+      return;
+    }
+    this.recPillEl.classList.remove('recording');
+    this.recPillEl.textContent = text;
+    this.recPillEl.style.display = 'flex';
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = window.setTimeout(() => {
+      this.toastTimer = null;
+      if (this.recPillEl && !this.recorder.isRecording()) {
+        this.recPillEl.style.display = 'none';
+      }
+    }, 2000);
+  }
+
+  private updateRecordingUi(recording: boolean, elapsedSec: number): void {
+    const mins = Math.floor(elapsedSec / 60);
+    const secs = Math.floor(elapsedSec % 60);
+    const clock = `${mins}:${String(secs).padStart(2, '0')}`;
+    if (this.recPillEl) {
+      if (recording && !this.presentationMode) {
+        this.recPillEl.classList.add('recording');
+        this.recPillEl.textContent = `REC ${clock}`;
+        this.recPillEl.style.display = 'flex';
+      } else if (!recording) {
+        this.recPillEl.classList.remove('recording');
+        if (this.toastTimer === null) {
+          this.recPillEl.style.display = 'none';
+        }
+      }
+    }
+    this.updateMediaBarUi(clock);
+  }
+
+  private buildMediaBar(): void {
+    const bar = this.mediaBarEl;
+    if (!bar) return;
+    if (!this.showHazeBar) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+
+    bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    bar.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    bar.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const pngBtn = document.createElement('button');
+    pngBtn.type = 'button';
+    pngBtn.className = 'haze-bar-btn';
+    pngBtn.dataset.mediaAction = 'snapshot';
+    pngBtn.textContent = 'PNG';
+    pngBtn.onclick = () => {
+      this.captureSnapshotNow(true);
+    };
+    bar.appendChild(pngBtn);
+
+    const recBtn = document.createElement('button');
+    recBtn.type = 'button';
+    recBtn.className = 'haze-bar-btn';
+    recBtn.dataset.mediaAction = 'record';
+    recBtn.textContent = 'Rec';
+    recBtn.onclick = () => {
+      if (this.recorder.isRecording()) {
+        void this.stopVideoRecording();
+      } else {
+        this.startVideoRecording();
+      }
+    };
+    bar.appendChild(recBtn);
+
+    const pathBtn = document.createElement('button');
+    pathBtn.type = 'button';
+    pathBtn.className = 'haze-bar-btn';
+    pathBtn.dataset.mediaAction = 'path';
+    pathBtn.textContent = 'Path';
+    pathBtn.onclick = () => {
+      this.pathPopoverOpen = !this.pathPopoverOpen;
+      this.updateChromeVisibility();
+      this.updateMediaBarUi();
+      this.updatePathPopoverUi();
+    };
+    bar.appendChild(pathBtn);
+
+    const presBtn = document.createElement('button');
+    presBtn.type = 'button';
+    presBtn.className = 'haze-bar-btn';
+    presBtn.dataset.mediaAction = 'present';
+    presBtn.textContent = 'Present';
+    presBtn.onclick = () => {
+      this.setPresentationMode(!this.presentationMode);
+    };
+    bar.appendChild(presBtn);
+
+    this.buildPathPopover();
+    this.updateMediaBarUi();
+  }
+
+  private buildPathPopover(): void {
+    const pop = this.pathPopoverEl;
+    if (!pop) return;
+    pop.innerHTML = '';
+    pop.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    pop.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    pop.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'haze-bar-btn';
+    addBtn.dataset.pathAction = 'addKey';
+    addBtn.textContent = 'Add Key';
+    addBtn.onclick = () => this.handleCameraPathCommand('addKey');
+    pop.appendChild(addBtn);
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'haze-bar-btn';
+    playBtn.dataset.pathAction = 'playToggle';
+    playBtn.textContent = 'Play';
+    playBtn.onclick = () => {
+      this.handleCameraPathCommand(
+        this.flythrough.isPlaying() ? 'stop' : 'play',
+        undefined,
+        true
+      );
+    };
+    pop.appendChild(playBtn);
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'haze-bar-btn';
+    clearBtn.dataset.pathAction = 'clear';
+    clearBtn.textContent = 'Clear';
+    clearBtn.onclick = () => this.handleCameraPathCommand('clear');
+    pop.appendChild(clearBtn);
+
+    const countEl = document.createElement('span');
+    countEl.className = 'path-key-count';
+    countEl.dataset.pathCount = '1';
+    countEl.textContent = '0 keys';
+    pop.appendChild(countEl);
+  }
+
+  private updateMediaBarUi(clock?: string): void {
+    if (!this.mediaBarEl) return;
+    const recBtn = this.mediaBarEl.querySelector<HTMLButtonElement>(
+      '[data-media-action="record"]'
+    );
+    if (recBtn) {
+      const rec = this.recorder.isRecording();
+      recBtn.classList.toggle('recording', rec);
+      recBtn.textContent = rec ? `Stop ${clock ?? '0:00'}` : 'Rec';
+    }
+    const pathBtn = this.mediaBarEl.querySelector<HTMLButtonElement>(
+      '[data-media-action="path"]'
+    );
+    if (pathBtn) {
+      pathBtn.classList.toggle(
+        'active',
+        this.pathPopoverOpen || this.flythrough.isPlaying()
+      );
+    }
+    const presBtn = this.mediaBarEl.querySelector<HTMLButtonElement>(
+      '[data-media-action="present"]'
+    );
+    if (presBtn) {
+      presBtn.classList.toggle('active', this.presentationMode);
+    }
+  }
+
+  private updatePathPopoverUi(): void {
+    if (!this.pathPopoverEl) return;
+    const playBtn = this.pathPopoverEl.querySelector<HTMLButtonElement>(
+      '[data-path-action="playToggle"]'
+    );
+    if (playBtn) {
+      const playing = this.flythrough.isPlaying();
+      playBtn.classList.toggle('active', playing);
+      playBtn.textContent = playing ? 'Stop' : 'Play';
+    }
+    const countEl = this.pathPopoverEl.querySelector<HTMLElement>(
+      '[data-path-count="1"]'
+    );
+    if (countEl) {
+      const n = this.flythrough.getKeyCount();
+      countEl.textContent = n === 1 ? '1 key' : `${n} keys`;
+    }
   }
 
   private updateHudActiveButtons(): void {

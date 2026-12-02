@@ -26,6 +26,12 @@ const bridge = await loadTsModule('src/bridge.ts');
 const setup = await loadTsModule('src/tools/SetupTools.ts');
 const streamMod = await loadTsModule('src/stream.ts');
 const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
+const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
+const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
+const qualityMod = await loadTsModule('src/quality.ts');
+const aimMod = await loadTsModule('src/tools/AimTool.ts');
+const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
+const recMod = await loadTsModule('src/tools/RecorderTools.ts');
 
 let passed = 0;
 let failed = 0;
@@ -661,6 +667,128 @@ runTest('FixtureRig obeys canonical HUNG orientation (rotation-only, never infer
   rig.dispose();
 });
 
+runTest('computeBeamCollimationGain concentrates flux monotonically for tight zoom beams', () => {
+  const tight2 = stageLightMod.computeBeamCollimationGain((2 * Math.PI) / 360); // 2 deg full
+  const tight4 = stageLightMod.computeBeamCollimationGain((4 * Math.PI) / 360); // 4 deg full
+  const spot18 = stageLightMod.computeBeamCollimationGain((18 * Math.PI) / 360); // 18 deg full
+  const wash45 = stageLightMod.computeBeamCollimationGain((45 * Math.PI) / 360); // 45 deg full
+
+  assert.ok(tight2 > tight4, '2 deg beam should have higher collimation gain than 4 deg');
+  assert.ok(tight4 > spot18, '4 deg beam should have higher collimation gain than 18 deg');
+  assert.ok(Math.abs(spot18 - 1.0) < 0.02, '18 deg reference beam should be ~1.0x');
+  assert.ok(wash45 < spot18, '45 deg wash should have lower collimation gain than 18 deg');
+  assert.ok(tight2 <= 3.2 && wash45 >= 0.42);
+});
+
+runTest('computePrismFacetDirections builds exact circular and linear multi-shaft splits', () => {
+  const dir = [0, -1, 0];
+  const right = [1, 0, 0];
+  const spreadRad = (12 * Math.PI) / 180;
+
+  // Off -> single original shaft
+  const single = beamsMod.computePrismFacetDirections(dir, right, 1, spreadRad, 0, false);
+  assert.equal(single.length, 1);
+  assert.deepEqual(single[0].dir, dir);
+
+  // 8-facet circular prism: 8 unit directions, symmetric ring at exact spreadRad from dir
+  const circ = beamsMod.computePrismFacetDirections(dir, right, 8, spreadRad, 0, false);
+  assert.equal(circ.length, 8);
+  let sumX = 0;
+  let sumZ = 0;
+  for (const fb of circ) {
+    const len = Math.hypot(fb.dir[0], fb.dir[1], fb.dir[2]);
+    assert.ok(Math.abs(len - 1) < 1e-5);
+    // Dot with (0, -1, 0) equals cos(spreadRad)
+    const cosAngle = -fb.dir[1];
+    assert.ok(Math.abs(cosAngle - Math.cos(spreadRad)) < 1e-4);
+    // Right is orthonormal to dir
+    const dotDR = fb.dir[0] * fb.right[0] + fb.dir[1] * fb.right[1] + fb.dir[2] * fb.right[2];
+    assert.ok(Math.abs(dotDR) < 1e-4);
+    sumX += fb.dir[0];
+    sumZ += fb.dir[2];
+  }
+  assert.ok(Math.abs(sumX) < 1e-5 && Math.abs(sumZ) < 1e-5, 'Circular prism facets must sum symmetrically');
+
+  // 6-facet linear prism along X (angleRad = 0): coplanar (z=0), endpoints at +/- spreadRad
+  const lin = beamsMod.computePrismFacetDirections(dir, right, 6, spreadRad, 0, true);
+  assert.equal(lin.length, 6);
+  for (const fb of lin) {
+    assert.ok(Math.abs(fb.dir[2]) < 1e-5, 'Linear prism at angle 0 stays in XY plane');
+  }
+  assert.ok(Math.abs(-lin[0].dir[1] - Math.cos(spreadRad)) < 1e-4);
+  assert.ok(Math.abs(-lin[5].dir[1] - Math.cos(spreadRad)) < 1e-4);
+  assert.ok(Math.abs(lin[0].dir[0] + lin[5].dir[0]) < 1e-5, 'Linear prism endpoints are symmetric');
+});
+
+runTest('binary snapshot encodes/decodes optional prism bytes 49-51 while preserving v1 zero default', () => {
+  const buf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 9, clockMs: 1500, generation: 1, patchRevision: 1 },
+    [
+      {
+        flags: protocol.FLAG_USABLE_DMX,
+        panDeg: 0,
+        tiltDeg: 30,
+        dimmer: 1.0,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 2.5,
+        wheel1Id: protocol.WHEEL_NONE_ID,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+        prismFacets: 6,
+        prismLinear: true,
+        prismSpreadDeg: 14.5,
+        prismRpm: -12,
+      },
+      {
+        flags: protocol.FLAG_USABLE_DMX,
+        panDeg: 0,
+        tiltDeg: 0,
+        dimmer: 1.0,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 20,
+        wheel1Id: protocol.WHEEL_NONE_ID,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+      },
+    ]
+  );
+
+  const decoded = protocol.decodeBinarySnapshot(buf);
+  assert.ok(decoded);
+  const st0 = protocol.resolveFixtureRecordToState(decoded.records[0], undefined, 1500);
+  assert.equal(st0.prismFacets, 6);
+  assert.equal(st0.prismLinear, true);
+  assert.ok(Math.abs((st0.prismSpread * 180) / Math.PI - 14.5) < 0.01);
+  assert.equal(st0.prismRpm, -12);
+  assert.ok(Math.abs((st0.zoomRad * 180) / Math.PI - 2.5) < 0.01, 'Tight 2.5 deg zoom preserved');
+
+  // Legacy record with zeroed bytes 49-51 stays neutral
+  const dv = new DataView(buf);
+  assert.equal(dv.getUint8(32 + 64 + 49), 0);
+  assert.equal(dv.getUint8(32 + 64 + 50), 0);
+  assert.equal(dv.getInt8(32 + 64 + 51), 0);
+  const st1 = protocol.resolveFixtureRecordToState(decoded.records[1], undefined, 1500);
+  assert.equal(st1.prismFacets, 1);
+  assert.equal(st1.prismLinear, false);
+  assert.equal(st1.prismSpread, 0);
+});
+
 // Automatically validate Codex's shared golden files when present in repo or sibling worktree
 const goldenCandidates = [
   path.resolve(rootDir, '../packages/sx_engine/test/viz_golden'),
@@ -732,6 +860,499 @@ if (goldenDir) {
 } else {
   console.log('INFO: viz_golden directory not present yet; golden test skipped');
 }
+
+runTest('pickAutoTier picks Balanced/Ultra on desktop GPUs even in shorter embedded panes, and Lite on phones/weak GPUs', () => {
+  const desktopUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+  const iphoneUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
+
+  const radeonProCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (AMD, AMD Radeon Pro 5500M Direct3D11 vs_5_0 ps_5_0)',
+    maxTextureUnits: 16,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const intelIrisCaps = {
+    webgl2: true,
+    renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)',
+    maxTextureUnits: 16,
+    maxTextureSize: 16384,
+    maxAnisotropy: 16,
+    halfFloatRenderTarget: true,
+  };
+  const softwareCaps = {
+    webgl2: true,
+    renderer: 'Google SwiftShader',
+    maxTextureUnits: 16,
+    maxTextureSize: 8192,
+    maxAnisotropy: 1,
+    halfFloatRenderTarget: true,
+  };
+
+  // Embedded desktop 3D tab pane (860x540 -> height < 620 must NOT drop a laptop GPU to Lite!)
+  assert.equal(
+    qualityMod.pickAutoTier(radeonProCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 860,
+      viewportHeight: 540,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      coarsePointer: false,
+    }),
+    'ultra'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(intelIrisCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 860,
+      viewportHeight: 540,
+      screenWidth: 1920,
+      screenHeight: 1080,
+      coarsePointer: false,
+    }),
+    'balanced'
+  );
+
+  // Phone viewport (390x844) or mobile UA -> Lite
+  assert.equal(
+    qualityMod.pickAutoTier(radeonProCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    'lite'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(intelIrisCaps, {
+      userAgent: iphoneUa,
+      viewportWidth: 844,
+      viewportHeight: 390,
+      coarsePointer: true,
+    }),
+    'lite'
+  );
+
+  // Software GPU or missing half-float render target -> Lite
+  assert.equal(
+    qualityMod.pickAutoTier(softwareCaps, {
+      userAgent: desktopUa,
+      viewportWidth: 1400,
+      viewportHeight: 900,
+    }),
+    'lite'
+  );
+  assert.equal(
+    qualityMod.pickAutoTier(
+      { ...radeonProCaps, halfFloatRenderTarget: false },
+      { userAgent: desktopUa, viewportWidth: 1400, viewportHeight: 900 }
+    ),
+    'lite'
+  );
+});
+
+runTest('FixtureRig builds distinct procedural models for all categories with working pan/tilt pivots and glowing lenses', () => {
+  const rig = new rigMod.FixtureRig(null);
+  const categories = ['moving_head', 'wash', 'uplight', 'strobe', 'pixel_bar'];
+  rig.loadFixtures(
+    categories.map((category, i) => ({
+      fixtureId: `fx_${category}`,
+      member: 0,
+      name: `Test ${category}`,
+      category,
+      position: [i * 1.5, 3.2, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: category === 'moving_head' || category === 'wash' ? 540 : 0,
+      tiltRangeDeg: category === 'moving_head' || category === 'wash' ? 270 : 0,
+      minBeamDeg: 5,
+      maxBeamDeg: 36,
+      maxFlux: 14,
+      rangeM: 16,
+      castsShadow: true,
+      throwsLight: true,
+      pixelCount: category === 'pixel_bar' ? 8 : 1,
+    }))
+  );
+
+  assert.equal(rig.fixtures.length, 5);
+  const mh = rig.byKey.get('fx_moving_head:0');
+  const wash = rig.byKey.get('fx_wash:0');
+  const bar = rig.byKey.get('fx_pixel_bar:0');
+  assert.ok(mh && wash && bar);
+  assert.equal(bar.pixelMaterials.length, 8);
+  assert.equal(mh.selectionOutline.visible, false);
+
+  // Selection toggles CAD corner brackets
+  rig.setSelection([{ fixtureId: 'fx_moving_head', member: 0 }]);
+  assert.equal(mh.selectionOutline.visible, true);
+  assert.equal(wash.selectionOutline.visible, false);
+
+  // Verify pan=90 deg + tilt=90 deg swings beam from -Y toward +X
+  const states = new Map([
+    [
+      'fx_moving_head:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        panRad: Math.PI * 0.5,
+        tiltRad: Math.PI * 0.5,
+        dimmer: 1.0,
+        colorA: [0.1, 0.9, 1.0],
+      },
+    ],
+    [
+      'fx_wash:0',
+      {
+        ...protocol.createDefaultFixtureState(),
+        dimmer: 0.0,
+      },
+    ],
+  ]);
+  rig.update(0, states, true);
+  assert.ok(Math.abs(mh.worldDir.x - 1) < 1e-4);
+  assert.ok(Math.abs(mh.worldDir.y) < 1e-4);
+  assert.ok(Math.abs(mh.worldDir.z) < 1e-4);
+  // Lit lens glows brightly in HDR (>1), unlit lens holds subtle dark glass tint (<0.15)
+  assert.ok(mh.lensMaterial.color.b > 2.0);
+  assert.ok(wash.lensMaterial.color.b < 0.15 && wash.lensMaterial.color.b > 0.02);
+
+  rig.dispose();
+});
+
+runTest('bridge validates haze density presets (off, light, medium, heavy) and numeric haze', () => {
+  const byPreset = bridge.validateInboundMessage({
+    type: 'view.options',
+    hazePreset: 'heavy',
+  });
+  assert.deepEqual(byPreset, {
+    type: 'view.options',
+    hazePreset: 'heavy',
+    haze: protocol.HAZE_PRESET_VALUES.heavy,
+  });
+
+  const byStr = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: 'light',
+  });
+  assert.deepEqual(byStr, {
+    type: 'view.options',
+    hazePreset: 'light',
+    haze: protocol.HAZE_PRESET_VALUES.light,
+  });
+
+  assert.equal(protocol.hazeValueToPreset(0), 'off');
+  assert.equal(protocol.hazeValueToPreset(0.22), 'light');
+  assert.equal(protocol.hazeValueToPreset(0.56), 'medium');
+  assert.equal(protocol.hazeValueToPreset(0.96), 'heavy');
+});
+
+runTest('AimTool solveHungAimAngles aims hung and wall-mounted fixtures accurately at 3D targets', () => {
+  const rig = new rigMod.FixtureRig(null);
+  const s = Math.SQRT1_2;
+  rig.loadFixtures([
+    {
+      fixtureId: 'hung_1',
+      member: 0,
+      name: 'Hung 1',
+      category: 'moving_head',
+      position: [0, 3.6, 3.6],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 5,
+      maxBeamDeg: 28,
+      maxFlux: 16,
+      rangeM: 18,
+      castsShadow: true,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'wall_left',
+      member: 0,
+      name: 'Wall Left',
+      category: 'moving_head',
+      position: [-8.5, 3.6, 0],
+      rotation: [0, s, 0, s], // rotated +90 deg around Y (faces +X)
+      mount: 'world',
+      panRangeDeg: 540,
+      tiltRangeDeg: 270,
+      minBeamDeg: 5,
+      maxBeamDeg: 28,
+      maxFlux: 16,
+      rangeM: 25,
+      castsShadow: true,
+      throwsLight: true,
+    },
+  ]);
+
+  const target = [2.4, 1.2, -1.5];
+  const hung = rig.byKey.get('hung_1:0');
+  const wall = rig.byKey.get('wall_left:0');
+  const sHung = aimMod.solveHungAimAngles(hung.spec.position, hung.spec.rotation, target);
+  const sWall = aimMod.solveHungAimAngles(wall.spec.position, wall.spec.rotation, target);
+  assert.equal(sHung.inRange, true);
+  assert.equal(sWall.inRange, true);
+
+  rig.update(
+    0,
+    new Map([
+      ['hung_1:0', { ...protocol.createDefaultFixtureState(), panRad: sHung.panRad, tiltRad: sHung.tiltRad }],
+      ['wall_left:0', { ...protocol.createDefaultFixtureState(), panRad: sWall.panRad, tiltRad: sWall.tiltRad }],
+    ]),
+    true
+  );
+
+  // Verify solved worldDir points straight from fixture origin to target
+  for (const fx of [hung, wall]) {
+    const dx = target[0] - fx.spec.position[0];
+    const dy = target[1] - fx.spec.position[1];
+    const dz = target[2] - fx.spec.position[2];
+    const len = Math.hypot(dx, dy, dz);
+    const dot =
+      (dx / len) * fx.worldDir.x +
+      (dy / len) * fx.worldDir.y +
+      (dz / len) * fx.worldDir.z;
+    assert.ok(dot > 0.999, `Expected aimed beam dot > 0.999, got ${dot}`);
+  }
+
+  // Validate aim.set and tool.set='aim' bridge messages
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'tool.set', tool: 'aim' }), {
+    type: 'tool.set',
+    tool: 'aim',
+  });
+  assert.deepEqual(
+    bridge.validateInboundMessage({
+      type: 'aim.set',
+      enabled: true,
+      target: [1, 0, 2],
+      aimPath: '/api/viz/aim',
+    }),
+    {
+      type: 'aim.set',
+      enabled: true,
+      target: [1, 0, 2],
+      aimPath: '/api/viz/aim',
+    }
+  );
+  assert.equal(aimMod.classifyAimSurface('FrontWall', [0, 0, -1]), 'wall');
+  assert.equal(aimMod.classifyAimSurface('DanceFloor', [0, 1, 0]), 'floor');
+  assert.equal(aimMod.classifyAimSurface('DefaultStage', [0, 1, 0]), 'stage');
+
+  rig.dispose();
+});
+
+runTest('V3 photometric optics: iris, frost, hard vs soft edge, and FLAG_HAS_OPTICS binary codec', () => {
+  const halfZoom = (16 * Math.PI) / 180 / 2;
+  const hardOpen = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.0, 0.0, 0.0, 0.08, 16.0);
+  const irisClosed = stageLightMod.computePhotometricBeamOptics(halfZoom, 0.25, 0.0, 0.0, 0.0, 0.08, 16.0);
+  const frosted = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.85, 0.1, 0.0, 0.08, 16.0);
+  const softEdge = stageLightMod.computePhotometricBeamOptics(halfZoom, 1.0, 0.0, 0.95, 0.0, 0.08, 16.0);
+
+  // Iris shrinks both outer cone and exit lens radius while reducing flux cleanly
+  assert.ok(irisClosed.outerHalfRad < hardOpen.outerHalfRad * 0.55);
+  assert.ok(irisClosed.effectiveLensRadiusM < hardOpen.effectiveLensRadiusM * 0.65);
+  assert.ok(irisClosed.beamIntensity < hardOpen.beamIntensity);
+
+  // Frost widens scatter cone, boosts edgeSoftness and focusLod, and reduces collimation gain
+  assert.ok(frosted.outerHalfRad > hardOpen.outerHalfRad + 0.12);
+  assert.ok(frosted.edgeSoftness > 0.75);
+  assert.ok(frosted.focusLod > hardOpen.focusLod + 2.5);
+  assert.ok(frosted.collimationGain < hardOpen.collimationGain);
+
+  // Hard edge holds crisp inner/outer ratio (>0.9), soft edge feathers deeply (<0.3)
+  assert.ok(hardOpen.innerHalfRad / hardOpen.outerHalfRad > 0.9);
+  assert.ok(softEdge.innerHalfRad / softEdge.outerHalfRad < 0.3);
+
+  // Binary round-trip with FLAG_HAS_OPTICS vs legacy v1 zero-default
+  const buf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 11, clockMs: 1200, generation: 2, patchRevision: 3 },
+    [
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER,
+        panDeg: 0,
+        tiltDeg: 10,
+        dimmer: 1,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 18,
+        wheel1Id: 65535,
+        wheel2Id: 65535,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+      },
+      {
+        flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER,
+        panDeg: 0,
+        tiltDeg: 10,
+        dimmer: 1,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 18,
+        wheel1Id: 65535,
+        wheel2Id: 65535,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+        iris: 0.35,
+        frost: 0.7,
+        beamEdge: 0.85,
+      },
+    ]
+  );
+
+  const decoded = protocol.decodeBinarySnapshot(buf);
+  assert.ok(decoded && decoded.records.length === 2);
+  // Legacy record has FLAG_HAS_OPTICS unset
+  assert.equal((decoded.records[0].flags & protocol.FLAG_HAS_OPTICS), 0);
+  assert.equal(decoded.records[0].iris, undefined);
+  // Extended optics record round-trips accurately
+  assert.notEqual((decoded.records[1].flags & protocol.FLAG_HAS_OPTICS), 0);
+  assert.ok(Math.abs(decoded.records[1].iris - 0.35) < 0.01);
+  assert.ok(Math.abs(decoded.records[1].frost - 0.7) < 0.01);
+  assert.ok(Math.abs(decoded.records[1].beamEdge - 0.85) < 0.01);
+
+  const resolved = protocol.resolveFixtureRecordToState(decoded.records[1], undefined, 1200);
+  assert.ok(Math.abs(resolved.iris - 0.35) < 0.01);
+  assert.ok(Math.abs(resolved.frost - 0.7) < 0.01);
+  assert.ok(Math.abs(resolved.beamEdge - 0.85) < 0.01);
+
+  const peopleOpt = bridge.validateInboundMessage({
+    type: 'view.options',
+    showPeople: false,
+  });
+  assert.deepEqual(peopleOpt, { type: 'view.options', showPeople: false });
+});
+
+runTest('V4 FlythroughRig Catmull-Rom paths, presentation orbit, chunked export, and bridge validation', () => {
+  const keys = [
+    { position: [-6, 3.0, -8], target: [0, 1.4, 2], fovDeg: 50, durationSec: 2.0 },
+    { position: [0, 2.2, -5], target: [0, 1.5, 4], fovDeg: 46, durationSec: 2.0 },
+    { position: [6, 3.0, -8], target: [0, 1.4, 2], fovDeg: 50, durationSec: 2.0 },
+  ];
+  const p0 = flyMod.evaluateFlythroughPath(keys, 0, false);
+  const pMid = flyMod.evaluateFlythroughPath(keys, 2.0, false);
+  const pEnd = flyMod.evaluateFlythroughPath(keys, 4.5, false);
+  assert.ok(p0 && pMid && pEnd);
+  assert.ok(Math.abs(p0.position[0] - -6) < 1e-4);
+  assert.ok(Math.abs(pMid.position[0] - 0) < 1e-4);
+  assert.ok(Math.abs(pMid.fovDeg - 46) < 1e-4);
+  assert.equal(pEnd.finished, true);
+  assert.ok(Math.abs(pEnd.position[0] - 6) < 1e-4);
+
+  // Looping path never finishes and smoothly wraps
+  const pLoop = flyMod.evaluateFlythroughPath(keys, 5.0, true);
+  assert.ok(pLoop && pLoop.finished === false);
+
+  // Presentation orbit stays bounded inside room
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const orbA = flyMod.evaluatePresentationOrbit(bounds, 0);
+  const orbB = flyMod.evaluatePresentationOrbit(bounds, 5.0);
+  assert.ok(orbA.position[1] > 1.0 && orbA.position[1] < bounds.maxY);
+  assert.ok(Math.hypot(orbA.position[0] - orbB.position[0], orbA.position[2] - orbB.position[2]) > 2.0);
+
+  // Chunked WKWebView export splits base64 losslessly
+  const payload = 'A'.repeat(1200) + 'B'.repeat(800);
+  const chunks = recMod.splitBase64IntoExportChunks('vid-1', 'video', 'video/webm', 'test.webm', 1500, payload, 500);
+  assert.equal(chunks.length, 4);
+  assert.equal(chunks.map((c) => c.dataBase64).join(''), payload);
+  assert.equal(chunks[3].chunkIndex, 3);
+  assert.equal(chunks[3].chunkCount, 4);
+
+  // Bridge validates media + path + presentation messages
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'media.snapshot' }), { type: 'media.snapshot' });
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'media.record', action: 'start', fps: 30 }), {
+    type: 'media.record',
+    action: 'start',
+    fps: 30,
+  });
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'view.presentation', enabled: true }), {
+    type: 'view.presentation',
+    enabled: true,
+  });
+  const pathMsg = bridge.validateInboundMessage({
+    type: 'camera.path',
+    action: 'setKeys',
+    keys: [
+      { position: [1, 2, 3], target: [0, 1, 0], durationSec: 2.5 },
+      { position: [-1, 2, 3], target: [0, 1, 0], durationSec: 2.5 },
+    ],
+    loop: true,
+  });
+  assert.ok(pathMsg && pathMsg.type === 'camera.path' && pathMsg.keys.length === 2);
+});
+
+runTest('I1b integration: V1 sACN/Art-Net/player source names and Codex aim.dart request contract', () => {
+  // Verify Codex POST /api/viz/aim request shape (omits fixtures when empty to use /api/viz/selection)
+  const withFx = aimMod.serializeAimRequest([1, 0, 2], [{ fixtureId: 'h1', member: 0 }], true, 'v1', 'r1');
+  assert.deepEqual(withFx, {
+    version: 1,
+    target: [1, 0, 2],
+    commit: true,
+    venueId: 'v1',
+    rigId: 'r1',
+    fixtures: [{ fixtureId: 'h1', member: 0 }],
+  });
+  const sharedSel = aimMod.serializeAimRequest([1, 0, 2], [], false, 'v1', null);
+  assert.equal('fixtures' in sharedSel, false);
+  assert.equal(sharedSel.commit, false);
+
+  // Verify VizStreamClient derives V1 input source names (sacn, artnet, player) from engine status frames
+  const prevWindow = globalThis.window;
+  const prevWS = globalThis.WebSocket;
+  let wsInstance = null;
+  const statuses = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      wsInstance = this;
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:47341' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  globalThis.WebSocket = MockWebSocket;
+  try {
+    const client = new streamMod.VizStreamClient({
+      onStatus: (state, source, message) => statuses.push({ state, source, message }),
+      onScene: () => {},
+      onTicketNeeded: () => {},
+      onError: () => {},
+    });
+    client.open('/api/viz/stream?ticket=t1');
+    wsInstance.onopen();
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'hello', version: 1, source: 'player' }) });
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'status', state: 'live', message: 'sACN Console 1' }) });
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'status', state: 'live', message: 'Art-Net 192.168.1.50' }) });
+    wsInstance.onmessage({ data: JSON.stringify({ type: 'status', state: 'live', message: 'SX Player' }) });
+    const liveStatuses = statuses.filter((s) => s.state === 'live');
+    assert.deepEqual(liveStatuses.map((s) => s.source), ['sacn', 'artnet', 'player']);
+    assert.equal(liveStatuses[0].message, 'sACN Console 1');
+    assert.equal(liveStatuses[1].message, 'Art-Net 192.168.1.50');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.WebSocket = prevWS;
+  }
+});
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

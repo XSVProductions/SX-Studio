@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
@@ -9,12 +9,15 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'viz_fields.dart';
 import 'viz_host.dart';
+import 'viz_input.dart';
+import 'viz_media_save.dart';
 import 'viz_popout.dart';
 import 'viz_stream.dart';
 import 'viz_units.dart';
 import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
+part 'viz_aim_actions.dart';
 
 const _tab = 'viz';
 
@@ -49,6 +52,7 @@ class VizScreen extends StatefulWidget {
 
 class _VizScreenState extends State<VizScreen> {
   final _host = VizHostController();
+  final _media = VizMediaChunks();
   StreamSubscription<Map<String, Object?>>? _sub;
   late final AppLifecycleListener _life;
   late final VizTicketer _ticketer = VizTicketer(fetch: _fetchTicket, open: _openStream, onError: _streamError);
@@ -64,11 +68,19 @@ class _VizScreenState extends State<VizScreen> {
   var _error = '';
   var _streamNote = '';
   var _streamState = '';
+  var _streamMessage = '';
 
   var _tier = 'auto';
   var _haze = true;
   var _labels = false;
   final _picked = <VizPick>[];
+  Timer? _selectionPoll;
+  Future<void> _selectionWrite = Future.value();
+  var _selectionEdit = 0;
+  var _readingSelection = false;
+  var _aimBusy = false;
+  var _aimApplied = false;
+  var _aimStatus = '';
 
   /// The last [_active] sent, so a rebuild does not repeat it.
   bool? _sentActive;
@@ -127,6 +139,7 @@ class _VizScreenState extends State<VizScreen> {
   @override
   void dispose() {
     _previewTimer?.cancel();
+    _selectionPoll?.cancel();
     _ticketer.dispose();
     _life.dispose();
     _sub?.cancel();
@@ -152,6 +165,12 @@ class _VizScreenState extends State<VizScreen> {
     if (!force && a == _sentActive) return;
     _sentActive = a;
     _host.setActive(a);
+    if (a) {
+      _selectionPoll ??= Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_readSelection()));
+    } else {
+      _selectionPoll?.cancel();
+      _selectionPoll = null;
+    }
   }
 
   /// For the setup panel, which is an extension and can't call setState.
@@ -187,6 +206,7 @@ class _VizScreenState extends State<VizScreen> {
         _picked.removeWhere((p) => scene.fixture(p) == null);
       });
       if (_dirty) _previewSoon();
+      await _readSelection();
     } on Object catch (e) {
       if (mounted) setState(() => _loading = _why(e, 'The rig could not be read.'));
     }
@@ -235,6 +255,20 @@ class _VizScreenState extends State<VizScreen> {
     _ticketer.request();
   }
 
+  /// Saves a snapshot or video from the 3D view where the user picks.
+  Future<void> _saveMedia(VizMediaFile f) async {
+    String text;
+    try {
+      final at = await saveVizMedia(f);
+      if (at == null) return;
+      text = 'Saved $at';
+    } on Object catch (e) {
+      text = 'Could not save ${f.filename}: $e';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
   void _onPage(Map<String, Object?> m) {
     if (!mounted) return;
     switch (m['type']) {
@@ -252,16 +286,25 @@ class _VizScreenState extends State<VizScreen> {
         final id = m['fixtureId'];
         if (id is! String) return;
         _pick((fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0), additive: m['additive'] == true);
+      case 'aim.target':
+        unawaited(_aimTarget(m));
+      case 'media.export':
+        if (_media.add(m) case final f?) unawaited(_saveMedia(f));
       case 'stream.ticketNeeded':
         _ticketer.request();
       case 'stream.status':
         final state = '${m['state'] ?? ''}';
+        final message = '${m['message'] ?? ''}';
         final up = state == 'connected' || state == 'live' || state == 'idle';
         if (up) _ticketer.connected();
-        if (state == _streamState) return;
+        if (state == _streamState && message == _streamMessage && (!up || _streamNote.isEmpty)) return;
         // a (re)connected stream loads the saved scene over the unsaved preview: put it back
-        if (up && _dirty) _previewSoon(const Duration(milliseconds: 400));
-        setState(() => _streamState = state);
+        if (up && _dirty && state != _streamState) _previewSoon(const Duration(milliseconds: 400));
+        setState(() {
+          _streamState = state;
+          _streamMessage = message;
+          if (up) _streamNote = '';
+        });
       case 'gizmo.commit':
         _gizmoCommit(m);
       case 'contextLost':
@@ -282,14 +325,10 @@ class _VizScreenState extends State<VizScreen> {
       }
     });
     _sendSelection();
+    _publishSelection();
   }
 
-  void _sendSelection() => _host.send({
-    'type': 'select.set',
-    'ids': [
-      for (final p in _picked) {'fixtureId': p.fixtureId, 'member': p.member},
-    ],
-  });
+  void _sendSelection() => _host.send({'type': 'select.set', 'ids': _picked.map(vizMemberJson).toList()});
 
   void _setTier(String t) {
     setState(() => _tier = t);
@@ -419,6 +458,7 @@ class _VizScreenState extends State<VizScreen> {
     if (id == _venueId && id != _newVenue) return;
     if (!await _okToLeave()) return;
     if (!mounted) return;
+    if (_tool == 'aim') _setAim(false);
     if (id == _newVenue) return _startNewVenue();
     if (id == _sample) {
       setState(() {
@@ -588,12 +628,27 @@ class _VizScreenState extends State<VizScreen> {
   }
 
   void _setSetup(bool on) {
+    if (on && _tool == 'aim') _setAim(false);
     if (on && _draft == null) {
       unawaited(_startNewVenue());
       return;
     }
     setState(() => _setup = on);
     _host.send({'type': 'mode.set', 'mode': on ? 'setup' : 'live'});
+  }
+
+  Future<void> _editInput() async {
+    try {
+      final client = _client;
+      final settings = await client.vizInput();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => VizInputDialog(settings: settings, save: client.saveVizInput),
+      );
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
   }
 
   void _about() => showDialog<void>(
@@ -733,8 +788,12 @@ class _VizScreenState extends State<VizScreen> {
             _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
           },
         ),
+        if (!_setup) MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy ? null : () => _setAim(_tool != 'aim')),
+        if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
+        if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
         if (_poppedOut) MiniButton('Bring back', onPressed: _bringBack) else MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _popOut),
+        MiniButton('Viz input', onPressed: _editInput),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
         if (_streamLine.isNotEmpty) Text(_streamLine, style: TextStyle(color: _streamNote.isEmpty ? Sx.dim : Sx.amber, fontSize: 12)),
@@ -745,8 +804,8 @@ class _VizScreenState extends State<VizScreen> {
   String get _streamLine {
     if (_streamNote.isNotEmpty) return _streamNote;
     return switch (_streamState) {
-      'live' => 'Live',
-      'idle' => 'Connected, the show is not playing',
+      'live' => _streamMessage.isEmpty ? 'Live' : _streamMessage,
+      'idle' => _streamMessage.isEmpty ? 'Connected, the show is not playing' : _streamMessage,
       'patchMismatch' => 'The show patch changed. Restart the player to see it.',
       'outputLost' => 'The light output stopped',
       'connecting' => 'Connecting',
@@ -848,6 +907,7 @@ class _VizScreenState extends State<VizScreen> {
                       if (!all) _picked.addAll([for (final f in s.fixtures) f.id]);
                     });
                     _sendSelection();
+                    _publishSelection();
                   },
                 ),
             ],
@@ -957,6 +1017,7 @@ class _VizScreenState extends State<VizScreen> {
                   onPressed: () {
                     setState(_picked.clear);
                     _sendSelection();
+                    _publishSelection();
                   },
                 ),
             ],

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { CameraPresetName, ProtocolCameraSpec } from '../protocol';
+import type { CameraPresetName, ProtocolCameraSpec, Vec3 } from '../protocol';
 import type { RoomBounds } from '../scene/VenueScene';
 
 interface CameraTransition {
@@ -31,6 +31,7 @@ export class CameraRig {
   };
   private transition: CameraTransition | null = null;
   private namedCameras: ProtocolCameraSpec[] = [];
+  private readonly userInteractListeners = new Set<() => void>();
   private readonly tmpBox = new THREE.Box3();
   private readonly tmpCenter = new THREE.Vector3();
   private readonly tmpSize = new THREE.Vector3();
@@ -57,6 +58,9 @@ export class CameraRig {
     // Cancel animated preset transition as soon as user interacts
     this.controls.addEventListener('start', () => {
       this.transition = null;
+      for (const cb of this.userInteractListeners) {
+        cb();
+      }
     });
 
     this.controls.update();
@@ -79,6 +83,48 @@ export class CameraRig {
 
   public setNamedCameras(cameras: ProtocolCameraSpec[]): void {
     this.namedCameras = cameras;
+  }
+
+  public onUserInteract(cb: () => void): void {
+    this.userInteractListeners.add(cb);
+  }
+
+  public getPose(): { position: Vec3; target: Vec3; fovDeg: number } {
+    return {
+      position: [
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+      ],
+      target: [
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+      ],
+      fovDeg: this.camera.fov,
+    };
+  }
+
+  public setPoseImmediate(
+    position: Vec3,
+    target: Vec3,
+    fovDeg?: number
+  ): void {
+    this.transition = null;
+    this.camera.position.set(position[0], position[1], position[2]);
+    this.controls.target.set(target[0], target[1], target[2]);
+    if (
+      typeof fovDeg === 'number' &&
+      Number.isFinite(fovDeg) &&
+      fovDeg >= 15 &&
+      fovDeg <= 100 &&
+      Math.abs(this.camera.fov - fovDeg) > 0.05
+    ) {
+      this.camera.fov = fovDeg;
+      this.camera.updateProjectionMatrix();
+    }
+    this.clampBounds();
+    this.controls.update();
   }
 
   public applyNamedCamera(idOrName: string, animate = true): boolean {

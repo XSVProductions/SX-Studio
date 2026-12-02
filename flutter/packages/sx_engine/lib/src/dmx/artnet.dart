@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'artnet_origins.dart';
 import 'dmx_output.dart';
 
 // Art-Net: DMX in UDP packets on the network, to an Art-Net node (a box that
@@ -59,11 +61,11 @@ Uint8List artDmxPacket(Uint8List data, {required int universe, int sequence = 0}
 /// [first] to [first] + [count] - 1, sent to [host] ('' = everyone on the
 /// network, by broadcast).
 class ArtNetDmx implements DmxOutput {
-  ArtNetDmx._(this.name, this._sock, this._to, this._port, this.first, this.count);
+  ArtNetDmx._(this.name, this._sock, this._to, this._port, this.first, this.count, this._originRelay);
 
   /// Opens a UDP socket. Throws [DmxError] when [host] isn't an address or
   /// the network can't be used.
-  static Future<ArtNetDmx> open({required String host, required int first, required int count, int port = artNetPort}) async {
+  static Future<ArtNetDmx> open({required String host, required int first, required int count, int port = artNetPort, SendPort? originRelay}) async {
     final h = host.trim();
     final InternetAddress to;
     if (h.isEmpty) {
@@ -75,15 +77,21 @@ class ArtNetDmx implements DmxOutput {
     }
     final RawDatagramSocket s;
     try {
-      s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: false);
     } on SocketException catch (e) {
       throw DmxError('Art-Net could not use the network: ${e.message}');
+    }
+    try {
+      await registerArtNetOrigin(originRelay, s.port);
+    } on Exception {
+      s.close();
+      throw DmxError('Art-Net could not register its local source port.');
     }
     s.broadcastEnabled = true;
     final c = count.clamp(1, 16).toInt();
     final f = first.clamp(0, 0x7FFF - c + 1).toInt();
     final where = h.isEmpty ? 'the whole network' : h;
-    return ArtNetDmx._('Art-Net to $where, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c);
+    return ArtNetDmx._('Art-Net to $where, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c, originRelay);
   }
 
   @override
@@ -91,6 +99,7 @@ class ArtNetDmx implements DmxOutput {
   final RawDatagramSocket _sock;
   final InternetAddress _to;
   final int _port;
+  final SendPort? _originRelay;
 
   /// The port-address SX Studio's universe 1 goes to, and how many universes are sent.
   final int first, count;
@@ -129,6 +138,7 @@ class ArtNetDmx implements DmxOutput {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _originRelay?.send(_sock.port);
     _sock.close();
   }
 }

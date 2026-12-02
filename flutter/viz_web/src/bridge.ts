@@ -44,6 +44,8 @@ declare global {
         position: [number, number, number],
         target: [number, number, number]
       ) => void;
+      setAimMode?: (enabled: boolean) => void;
+      aimAtPoint?: (x: number, y: number, z: number) => void;
     };
   }
 }
@@ -81,7 +83,7 @@ const VALID_LABEL_MODES = new Set<LabelMode>([
 ]);
 
 const VALID_MODES = new Set<VizMode>(['live', 'setup']);
-const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate']);
+const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
   'upright',
@@ -494,6 +496,19 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
     }
     case 'stream.close': {
       return { type: 'stream.close' };
+    }
+    case 'aim.set': {
+      if (typeof obj.enabled !== 'boolean') return null;
+      const out: InboundMessage = { type: 'aim.set', enabled: obj.enabled };
+      if (obj.target === null) {
+        out.target = null;
+      } else if (isFiniteTuple3(obj.target)) {
+        out.target = obj.target;
+      }
+      if (typeof obj.aimPath === 'string' && obj.aimPath.startsWith('/')) {
+        out.aimPath = obj.aimPath;
+      }
+      return out;
     }
     default:
       return null;

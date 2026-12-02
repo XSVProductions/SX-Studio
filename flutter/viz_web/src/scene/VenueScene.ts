@@ -192,6 +192,10 @@ export class VenueScene {
     return this.setupGuidesGroup;
   }
 
+  public getAimableObjects(): THREE.Object3D[] {
+    return [this.contentGroup];
+  }
+
   public getRoomBounds(): RoomBounds {
     return {
       minX: -this.room.width * 0.5,

@@ -51,6 +51,7 @@ export class FixturePicker {
     this.onPointerUpBound = (ev: PointerEvent) => {
       if (!this.enabled || !this.pointerDown || ev.button !== 0) return;
       this.pointerDown = false;
+      if (ev.altKey) return;
       const dist = Math.hypot(ev.clientX - this.downX, ev.clientY - this.downY);
       if (dist > CLICK_MOVE_THRESHOLD_PX) {
         return;
@@ -85,6 +86,7 @@ export class FixturePicker {
     const hits = this.raycaster.intersectObjects(this.getPickables(), true);
 
     for (const hit of hits) {
+      if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
       const key = this.findFixtureKey(hit.object);
       if (key) {
         this.onPick(key.fixtureId, key.member, additive);

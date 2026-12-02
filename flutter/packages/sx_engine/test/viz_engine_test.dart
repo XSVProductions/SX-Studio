@@ -115,6 +115,51 @@ group = Front, Dance floor
     expect(profile.decode(values, 3, true, phase, 1000).flags & VizFlags.valid, 0);
   });
 
+  test('prism fixture functions encode v1 bytes for circular, linear, static, spinning and off', () {
+    final profile = VizProfile.parse(
+      'Hybrid',
+      const LineSplitter().convert('''
+Channel = 8 facet prism
+ no_function,0,7 8 facet prsim,8,12 right_rotate,13,130 left_rotate,131,247 8 facet prism,248,255
+Channel = linear prism
+ stop,0,7 6 facet linear prism 12.5_deg,8,12 right_rotate,13,130 left_rotate,131,247 6 facet linear prism,248,255
+'''),
+    );
+    final clock = VizShutterClock();
+    List<int> prism(int circular, int linear, {int address = 2}) {
+      final state = profile.decode(Uint8List.fromList([255, circular, linear]), address, true, clock, 0);
+      return encodeVizFrame(sequence: 1, clockMs: 0, generation: 1, patchRevision: 1, states: [state]).sublist(81, 84);
+    }
+
+    expect(prism(7, 0), [0, 0, 0]);
+    expect(prism(8, 0), [8, 0, 0]);
+    expect(prism(130, 0), [8, 0, 60]);
+    expect(prism(247, 0), [8, 0, 196]);
+    expect(prism(0, 8), [0x86, 50, 0]);
+    expect(prism(0, 247), [0x86, 0, 196]);
+    expect(prism(8, 8), [8, 0, 0]);
+    expect(prism(8, 8, address: 3), [0, 0, 0]);
+  });
+
+  test('separate prism rotation applies only to an inserted prism', () {
+    final profile = VizProfile.parse(
+      'Spot',
+      const LineSplitter().convert('''
+Channel = prism
+ open,0,7 prism_5,8,255
+Channel = prism_rotate
+ index,0,127 left_rotate_24rpm,128,255
+'''),
+    );
+    final clock = VizShutterClock();
+    FixtureState decode(int insert, int rotation) => profile.decode(Uint8List.fromList([insert, rotation]), 1, true, clock, 0);
+    expect(decode(7, 255).prismFacets, 0);
+    expect(decode(7, 255).prismSpinRpm, 0);
+    expect(decode(8, 127).prismSpinRpm, 0);
+    expect(decode(8, 128).prismFacets, 5);
+    expect(decode(8, 128).prismSpinRpm, -24);
+  });
+
   test('offline OFL dimensions and zoom do not replace the patched channel order', () {
     final ofl = OflFixture.parse('maker/hybrid', 'Maker', {
       'name': 'Hybrid',

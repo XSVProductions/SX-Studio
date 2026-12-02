@@ -31,6 +31,7 @@ class VizProfile {
     _dimFine = _first(const ['udimmer', 'dimmer_fine', 'fine_dimmer']);
     _zoom = _first(const ['zoom', 'beam_zoom']);
     _shutter = _first(const ['shutter', 'strobe', 'strobe_dimmer', 'strobe_effect', 'rgb_mode_strobe_speed']);
+    _prisms = _Prism.fromChannels(channels);
     mixer = ['cyan', 'magenta', 'yellow'].any(_offsets.containsKey) && !['red', 'green', 'blue'].any(_offsets.containsKey)
         ? 'cmy'
         : ['red', 'green', 'blue', 'white', 'amber', 'uv'].any(_offsets.containsKey)
@@ -102,6 +103,7 @@ class VizProfile {
   final List<VizChannel> channels;
   final double panRange, tiltRange, minBeam, maxBeam;
   final List<_Wheel> _wheels;
+  late final List<_Prism> _prisms;
   final OflFixture? _physical;
   final _offsets = <String, List<int>>{};
   late final int? _pan, _panFine, _tilt, _tiltFine, _dim, _dimFine, _zoom, _shutter;
@@ -171,6 +173,11 @@ class VizProfile {
     final shutter = _shutter == null ? _open : _shutterAt(channels[_shutter], get(_shutter));
     final anchor = clock.update(shutter.mode, shutter.rate, nowMs);
     final zoom = _zoom;
+    _PrismSetting? prism;
+    for (final channel in _prisms) {
+      prism = channel.at(get);
+      if (prism != null) break;
+    }
     return FixtureState(
       flags: flags,
       panDeg: axis(_pan, _panFine, panRange),
@@ -184,7 +191,86 @@ class VizProfile {
       rateHz: shutter.rate,
       duty: shutter.duty,
       anchorMs: anchor,
+      prismFacets: prism?.facets ?? 0,
+      prismLinear: prism?.linear ?? false,
+      prismSpreadDeg: prism?.spread ?? 0,
+      prismSpinRpm: prism?.rpm ?? 0,
     );
+  }
+}
+
+typedef _PrismSetting = ({int facets, bool linear, double spread, int rpm});
+
+class _Prism {
+  _Prism(this.offset, VizChannel channel, this.spinOffset, VizChannel? spinChannel) {
+    final channelName = snake(channel.name);
+    final named = channel.ranges.map((range) => snake(range.name)).where(_facetToken.hasMatch).firstOrNull;
+    final defaultLinear = channelName.contains('linear') || (named?.contains('linear') ?? false);
+    final defaultFacets = _facets(channelName) ?? (named == null ? null : _facets(named)) ?? (defaultLinear ? 6 : 8);
+    for (final range in channel.ranges) {
+      final name = snake(range.name);
+      final facets = _facets(name) ?? defaultFacets;
+      if (_off.hasMatch(name) || facets < 2 || !_inserted.hasMatch(name)) continue;
+      final linear = name.contains('linear') || (defaultLinear && !name.contains('circular') && !name.contains('round'));
+      final spread = double.tryParse(_spread.firstMatch(range.name)?[1] ?? '') ?? 0;
+      for (var value = range.lower; value <= range.upper; value++) {
+        _settings[value] = (facets: facets, linear: linear, spread: spread, rpm: _rpm(name, range, value));
+      }
+    }
+    for (final range in spinChannel?.ranges ?? const <VizFunction>[]) {
+      final name = snake(range.name);
+      for (var value = range.lower; value <= range.upper; value++) {
+        _spin[value] = _rpm(name, range, value);
+      }
+    }
+  }
+
+  static final _prism = RegExp(r'(?:^|_)prism(?:[0-9]+|_|$)');
+  static final _rotation = RegExp(r'(?:^|_)(?:rotate|rotation|spin)[0-9]*(?:_|$)');
+  static final _fine = RegExp(r'(?:^|_)fine[0-9]*(?:_|$)');
+  static final _facetToken = RegExp(r'(?:^|_)([0-9]+)_facets?(?:_|$)|(?:^|_)prism_([0-9]+)(?:_|$)');
+  static final _off = RegExp(r'^(?:open|off|out|none|clear|no_function|no_effect|no_prism|prism_off|prism_out|stop)(?:_|$)');
+  static final _inserted = RegExp(r'prism|prsim|facet|insert|rotate|rotation|^on$|^index(?:_|$)');
+  static final _spread = RegExp(r'(\d+(?:\.\d+)?)\s*[_ ]?\s*(?:degrees?|deg)\b');
+  static final _reverse = RegExp(r'left|counter_?clockwise|ccw|reverse');
+  static final _explicitRpm = RegExp(r'(?:^|_)([0-9]+)_?rpm(?:_|$)');
+
+  static int? _facets(String name) {
+    final match = _facetToken.firstMatch(name);
+    return match == null ? null : int.tryParse(match[1] ?? match[2]!);
+  }
+
+  static int _rpm(String name, VizFunction range, int value) {
+    if (_off.hasMatch(name) || !_rotation.hasMatch(name)) return 0;
+    final sign = _reverse.hasMatch(name) ? -1 : 1;
+    final fixed = int.tryParse(_explicitRpm.firstMatch(name)?[1] ?? '');
+    final fraction = range.lower == range.upper ? .5 : (value - range.lower) / (range.upper - range.lower);
+    final estimate = 1 + (59 * (name.contains('fast_to_slow') ? 1 - fraction : fraction)).round();
+    return sign * (fixed ?? estimate);
+  }
+
+  static List<_Prism> fromChannels(List<VizChannel> channels) {
+    final inserts = <int>[], rotations = <int>[];
+    for (final (index, channel) in channels.indexed) {
+      if (!_prism.hasMatch(channel.name) || _fine.hasMatch(channel.name)) continue;
+      (_rotation.hasMatch(channel.name) ? rotations : inserts).add(index);
+    }
+    return [
+      for (final (index, offset) in inserts.indexed)
+        _Prism(offset, channels[offset], rotations.elementAtOrNull(index), index < rotations.length ? channels[rotations[index]] : null),
+    ];
+  }
+
+  final int offset;
+  final int? spinOffset;
+  final _settings = List<_PrismSetting?>.filled(256, null);
+  final _spin = List<int>.filled(256, 0);
+
+  _PrismSetting? at(int Function(int) read) {
+    final setting = _settings[read(offset)];
+    final spin = spinOffset;
+    if (setting == null || spin == null || setting.rpm != 0) return setting;
+    return (facets: setting.facets, linear: setting.linear, spread: setting.spread, rpm: _spin[read(spin)]);
   }
 }
 

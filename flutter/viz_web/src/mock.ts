@@ -357,6 +357,7 @@ export class MockShowAnimator {
       st.prismFacets = 1;
       st.prismSpread = 0;
       st.prismRpm = 0;
+      st.prismLinear = false;
       st.focus = 0;
       st.frost = 0;
 
@@ -381,9 +382,9 @@ export class MockShowAnimator {
           st.goboSlot = idx % 2 === 0 ? 1 : 0;
           st.goboRpm = 5;
         } else if (phase === 1) {
-          // 1: Fast figure-8 sweep (cyan / electric blue)
-          st.dimmer = 0.95;
-          st.zoomRad = THREE.MathUtils.degToRad(9);
+          // 1: Fast figure-8 sweep (tight 4.5-deg beam shafts in cyan / electric blue)
+          st.dimmer = 0.96;
+          st.zoomRad = THREE.MathUtils.degToRad(4.5);
           st.panRad = Math.sin(elapsedSec * 2.4 + idx * 0.7) * 1.05;
           st.tiltRad = isTotem
             ? 1.25 + Math.sin(elapsedSec * 4.8 + idx * 0.7) * 0.38
@@ -391,21 +392,23 @@ export class MockShowAnimator {
           st.colorA =
             idx % 2 === 0 ? [0.08, 0.88, 1.0] : [0.16, 0.32, 1.0];
         } else if (phase === 2) {
-          // 2: Rotating gobo + 8-facet prism showcase
+          // 2: Tight-beam gobo + prism showcase (8-facet round & 6-facet linear prisms)
           st.dimmer = 1.0;
-          st.zoomRad = THREE.MathUtils.degToRad(14);
+          st.zoomRad = THREE.MathUtils.degToRad(5.0);
           st.panRad = sideSign * 0.38 + Math.sin(elapsedSec * 0.5 + idx) * 0.28;
           st.tiltRad = isTotem
             ? 1.32 + Math.sin(elapsedSec * 0.6 + idx) * 0.15
             : frontSign * 0.42 + Math.cos(elapsedSec * 0.45 + idx) * 0.18;
           st.colorA =
-            idx % 2 === 0 ? [0.95, 0.2, 0.85] : [0.15, 0.95, 0.65];
+            idx % 2 === 0 ? [0.95, 0.2, 0.85] : [0.15, 0.95, 0.72];
           st.colorB = [1.0, 0.72, 0.12];
-          st.splitMix = 0.35;
+          st.splitMix = 0.3;
           st.goboSlot = [2, 3, 7, 1][idx % 4]; // star, tunnel, spiral, dots
           st.goboRpm = (idx % 2 === 0 ? 1 : -1) * 14;
-          st.prismFacets = 8;
-          st.prismSpread = THREE.MathUtils.degToRad(11);
+          const useLinear = idx % 2 === 1;
+          st.prismLinear = useLinear;
+          st.prismFacets = useLinear ? 6 : 8;
+          st.prismSpread = THREE.MathUtils.degToRad(useLinear ? 14 : 11);
           st.prismRpm = (idx % 2 === 0 ? -1 : 1) * 10;
         } else if (phase === 3) {
           // 3: Strobe look

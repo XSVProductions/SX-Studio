@@ -10,6 +10,7 @@ import {
 } from './mock';
 import {
   adaptSceneEnvelope,
+  createDefaultFixtureState,
   fixtureKeyString,
   resolveFixtureRecordToState,
   type CameraPresetName,
@@ -296,6 +297,7 @@ class VizApp {
         capabilities: this.caps,
         lastPerf: this.lastPerf,
         fixtureCount: this.currentSceneSpec.fixtures.length,
+        shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
       }),
@@ -303,6 +305,31 @@ class VizApp {
       setMockPhase: (phase: number | null) => {
         this.mockAnimator?.setPinnedPhase(phase);
         this.updateHudActiveButtons();
+      },
+      setPreviewStates: (
+        statesByKey: Record<string, Partial<FixtureDynamicState>>,
+        snap = true
+      ) => {
+        this.useMockAnimation = false;
+        this.liveStates.clear();
+        for (const [k, partial] of Object.entries(statesByKey)) {
+          this.liveStates.set(k, {
+            ...createDefaultFixtureState(),
+            ...partial,
+          });
+        }
+        if (snap && this.rig) {
+          this.rig.update(0, this.liveStates, true);
+        }
+      },
+      setCameraPose: (
+        position: [number, number, number],
+        target: [number, number, number]
+      ) => {
+        if (!this.cameraRig) return;
+        this.cameraRig.camera.position.set(position[0], position[1], position[2]);
+        this.cameraRig.controls.target.set(target[0], target[1], target[2]);
+        this.cameraRig.controls.update();
       },
     };
 

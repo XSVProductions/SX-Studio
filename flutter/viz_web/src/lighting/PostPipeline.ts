@@ -275,7 +275,7 @@ export class PostPipeline {
     // Lite tier or devices without half-float FBO support: direct LDR backbuffer render
     if (this.tier === 'lite' || !this.hdrTarget || this.bloomDownTargets.length === 0) {
       renderer.toneMapping = THREE.AgXToneMapping;
-      renderer.toneMappingExposure = this.exposure * 1.25;
+      renderer.toneMappingExposure = this.exposure * 1.55;
       renderer.setRenderTarget(null);
       renderer.setViewport(
         0,

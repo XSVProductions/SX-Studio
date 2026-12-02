@@ -272,23 +272,37 @@ export class Fallback2D {
 
       if (dimmer > 0.02 && state) {
         const pan = state.panRad;
-        const throwLen = (fixture.category === 'uplight' ? 1.8 : 4.2) * scale;
-        const halfAngle = Math.max(0.12, state.zoomRad * 0.5);
+        const throwLen = (fixture.category === 'uplight' ? 1.8 : 4.5) * scale;
+        const halfAngle = Math.max(0.025, state.zoomRad * 0.5);
         // Aim direction in 2D top-down
         const aimAngle = -Math.PI * 0.5 + pan;
+        const facets =
+          state.prismFacets > 1.5 && state.prismSpread > 0.005
+            ? Math.min(8, Math.round(state.prismFacets))
+            : 1;
+        const spread = state.prismSpread;
+        const subHalf = facets > 1 ? Math.max(0.02, halfAngle * 0.72) : halfAngle;
+        const alphaBase = (0.48 * dimmer) / Math.pow(facets, 0.45);
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(fx, fy);
-        ctx.arc(fx, fy, throwLen, aimAngle - halfAngle, aimAngle + halfAngle);
-        ctx.closePath();
-        const grad = ctx.createRadialGradient(fx, fy, 2, fx, fy, throwLen);
-        grad.addColorStop(
-          0,
-          `rgba(${r}, ${g}, ${b}, ${(0.45 * dimmer).toFixed(3)})`
-        );
-        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-        ctx.fillStyle = grad;
-        ctx.fill();
+        for (let k = 0; k < facets; k++) {
+          const offsetAngle =
+            facets > 1
+              ? ((k / (facets - 1)) * 2 - 1) * spread
+              : 0;
+          const a = aimAngle + offsetAngle;
+          ctx.beginPath();
+          ctx.moveTo(fx, fy);
+          ctx.arc(fx, fy, throwLen, a - subHalf, a + subHalf);
+          ctx.closePath();
+          const grad = ctx.createRadialGradient(fx, fy, 2, fx, fy, throwLen);
+          grad.addColorStop(
+            0,
+            `rgba(${r}, ${g}, ${b}, ${alphaBase.toFixed(3)})`
+          );
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+        }
         ctx.restore();
       }
 

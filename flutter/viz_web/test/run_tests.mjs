@@ -26,6 +26,8 @@ const bridge = await loadTsModule('src/bridge.ts');
 const setup = await loadTsModule('src/tools/SetupTools.ts');
 const streamMod = await loadTsModule('src/stream.ts');
 const rigMod = await loadTsModule('src/scene/FixtureRig.ts');
+const stageLightMod = await loadTsModule('src/lighting/StageLightSystem.ts');
+const beamsMod = await loadTsModule('src/lighting/VolumetricBeams.ts');
 
 let passed = 0;
 let failed = 0;
@@ -659,6 +661,128 @@ runTest('FixtureRig obeys canonical HUNG orientation (rotation-only, never infer
   assert.ok(Math.abs(hung.worldDir.z - 1) < 1e-4);
 
   rig.dispose();
+});
+
+runTest('computeBeamCollimationGain concentrates flux monotonically for tight zoom beams', () => {
+  const tight2 = stageLightMod.computeBeamCollimationGain((2 * Math.PI) / 360); // 2 deg full
+  const tight4 = stageLightMod.computeBeamCollimationGain((4 * Math.PI) / 360); // 4 deg full
+  const spot18 = stageLightMod.computeBeamCollimationGain((18 * Math.PI) / 360); // 18 deg full
+  const wash45 = stageLightMod.computeBeamCollimationGain((45 * Math.PI) / 360); // 45 deg full
+
+  assert.ok(tight2 > tight4, '2 deg beam should have higher collimation gain than 4 deg');
+  assert.ok(tight4 > spot18, '4 deg beam should have higher collimation gain than 18 deg');
+  assert.ok(Math.abs(spot18 - 1.0) < 0.02, '18 deg reference beam should be ~1.0x');
+  assert.ok(wash45 < spot18, '45 deg wash should have lower collimation gain than 18 deg');
+  assert.ok(tight2 <= 3.2 && wash45 >= 0.42);
+});
+
+runTest('computePrismFacetDirections builds exact circular and linear multi-shaft splits', () => {
+  const dir = [0, -1, 0];
+  const right = [1, 0, 0];
+  const spreadRad = (12 * Math.PI) / 180;
+
+  // Off -> single original shaft
+  const single = beamsMod.computePrismFacetDirections(dir, right, 1, spreadRad, 0, false);
+  assert.equal(single.length, 1);
+  assert.deepEqual(single[0].dir, dir);
+
+  // 8-facet circular prism: 8 unit directions, symmetric ring at exact spreadRad from dir
+  const circ = beamsMod.computePrismFacetDirections(dir, right, 8, spreadRad, 0, false);
+  assert.equal(circ.length, 8);
+  let sumX = 0;
+  let sumZ = 0;
+  for (const fb of circ) {
+    const len = Math.hypot(fb.dir[0], fb.dir[1], fb.dir[2]);
+    assert.ok(Math.abs(len - 1) < 1e-5);
+    // Dot with (0, -1, 0) equals cos(spreadRad)
+    const cosAngle = -fb.dir[1];
+    assert.ok(Math.abs(cosAngle - Math.cos(spreadRad)) < 1e-4);
+    // Right is orthonormal to dir
+    const dotDR = fb.dir[0] * fb.right[0] + fb.dir[1] * fb.right[1] + fb.dir[2] * fb.right[2];
+    assert.ok(Math.abs(dotDR) < 1e-4);
+    sumX += fb.dir[0];
+    sumZ += fb.dir[2];
+  }
+  assert.ok(Math.abs(sumX) < 1e-5 && Math.abs(sumZ) < 1e-5, 'Circular prism facets must sum symmetrically');
+
+  // 6-facet linear prism along X (angleRad = 0): coplanar (z=0), endpoints at +/- spreadRad
+  const lin = beamsMod.computePrismFacetDirections(dir, right, 6, spreadRad, 0, true);
+  assert.equal(lin.length, 6);
+  for (const fb of lin) {
+    assert.ok(Math.abs(fb.dir[2]) < 1e-5, 'Linear prism at angle 0 stays in XY plane');
+  }
+  assert.ok(Math.abs(-lin[0].dir[1] - Math.cos(spreadRad)) < 1e-4);
+  assert.ok(Math.abs(-lin[5].dir[1] - Math.cos(spreadRad)) < 1e-4);
+  assert.ok(Math.abs(lin[0].dir[0] + lin[5].dir[0]) < 1e-5, 'Linear prism endpoints are symmetric');
+});
+
+runTest('binary snapshot encodes/decodes optional prism bytes 49-51 while preserving v1 zero default', () => {
+  const buf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 9, clockMs: 1500, generation: 1, patchRevision: 1 },
+    [
+      {
+        flags: protocol.FLAG_USABLE_DMX,
+        panDeg: 0,
+        tiltDeg: 30,
+        dimmer: 1.0,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 2.5,
+        wheel1Id: protocol.WHEEL_NONE_ID,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+        prismFacets: 6,
+        prismLinear: true,
+        prismSpreadDeg: 14.5,
+        prismRpm: -12,
+      },
+      {
+        flags: protocol.FLAG_USABLE_DMX,
+        panDeg: 0,
+        tiltDeg: 0,
+        dimmer: 1.0,
+        c0: 1,
+        c1: 1,
+        c2: 1,
+        white: 0,
+        amber: 0,
+        uv: 0,
+        beamAngleDeg: 20,
+        wheel1Id: protocol.WHEEL_NONE_ID,
+        wheel2Id: protocol.WHEEL_NONE_ID,
+        shutterMode: 0,
+        strobeRateHz: 0,
+        openDuty: 1,
+        shutterAnchorMs: 0,
+      },
+    ]
+  );
+
+  const decoded = protocol.decodeBinarySnapshot(buf);
+  assert.ok(decoded);
+  const st0 = protocol.resolveFixtureRecordToState(decoded.records[0], undefined, 1500);
+  assert.equal(st0.prismFacets, 6);
+  assert.equal(st0.prismLinear, true);
+  assert.ok(Math.abs((st0.prismSpread * 180) / Math.PI - 14.5) < 0.01);
+  assert.equal(st0.prismRpm, -12);
+  assert.ok(Math.abs((st0.zoomRad * 180) / Math.PI - 2.5) < 0.01, 'Tight 2.5 deg zoom preserved');
+
+  // Legacy record with zeroed bytes 49-51 stays neutral
+  const dv = new DataView(buf);
+  assert.equal(dv.getUint8(32 + 64 + 49), 0);
+  assert.equal(dv.getUint8(32 + 64 + 50), 0);
+  assert.equal(dv.getInt8(32 + 64 + 51), 0);
+  const st1 = protocol.resolveFixtureRecordToState(decoded.records[1], undefined, 1500);
+  assert.equal(st1.prismFacets, 1);
+  assert.equal(st1.prismLinear, false);
+  assert.equal(st1.prismSpread, 0);
 });
 
 // Automatically validate Codex's shared golden files when present in repo or sibling worktree

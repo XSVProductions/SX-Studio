@@ -409,6 +409,7 @@ export interface FixtureDynamicState {
   prismSpread: number;
   prismAngle: number;
   prismRpm: number;
+  prismLinear?: boolean;
   zoomRad: number;
   focus: number;
   frost: number;
@@ -452,6 +453,7 @@ export function createDefaultFixtureState(): FixtureDynamicState {
     prismSpread: 0,
     prismAngle: 0,
     prismRpm: 0,
+    prismLinear: false,
     zoomRad: (16 * Math.PI) / 180,
     focus: 0,
     frost: 0,
@@ -653,6 +655,10 @@ export interface BinaryFixtureRecord {
   strobeRateHz: number;
   openDuty: number;
   shutterAnchorMs: number;
+  prismFacets?: number;
+  prismLinear?: boolean;
+  prismSpreadDeg?: number;
+  prismRpm?: number;
 }
 
 export interface DecodedBinarySnapshot {
@@ -714,6 +720,21 @@ export function decodeBinarySnapshot(
 
   for (let i = 0; i < header.fixtureCount; i++) {
     const off = BINARY_HEADER_BYTES + i * BINARY_FIXTURE_BYTES;
+    const prismByte = view.getUint8(off + 49);
+    const rawFacets = prismByte & 0x0f;
+    const prismFacets = rawFacets >= 2 ? Math.min(8, rawFacets) : 1;
+    const prismLinear = (prismByte & 0x80) !== 0;
+    const spreadByte = view.getUint8(off + 50);
+    const prismSpreadDeg =
+      prismFacets >= 2
+        ? spreadByte > 0
+          ? spreadByte * 0.25
+          : prismLinear
+            ? 14
+            : 10
+        : 0;
+    const prismRpm = prismFacets >= 2 ? view.getInt8(off + 51) : 0;
+
     records[i] = {
       slotIndex: i,
       flags: view.getUint32(off + 0, true),
@@ -733,6 +754,10 @@ export function decodeBinarySnapshot(
       strobeRateHz: view.getFloat32(off + 52, true),
       openDuty: view.getFloat32(off + 56, true),
       shutterAnchorMs: view.getUint32(off + 60, true),
+      prismFacets,
+      prismLinear,
+      prismSpreadDeg,
+      prismRpm,
     };
   }
 
@@ -774,9 +799,22 @@ export function encodeBinarySnapshot(
     view.setUint16(off + 44, r.wheel1Id, true);
     view.setUint16(off + 46, r.wheel2Id, true);
     view.setUint8(off + 48, r.shutterMode);
-    view.setUint8(off + 49, 0);
-    view.setUint8(off + 50, 0);
-    view.setUint8(off + 51, 0);
+    const pFacets =
+      r.prismFacets !== undefined && r.prismFacets >= 2
+        ? Math.min(8, Math.round(r.prismFacets))
+        : 0;
+    const prismByte = pFacets >= 2 ? pFacets | (r.prismLinear ? 0x80 : 0) : 0;
+    const spreadByte =
+      pFacets >= 2 && r.prismSpreadDeg !== undefined && r.prismSpreadDeg > 0
+        ? Math.max(1, Math.min(255, Math.round(r.prismSpreadDeg * 4)))
+        : 0;
+    const rpmByte =
+      pFacets >= 2 && r.prismRpm !== undefined
+        ? Math.max(-127, Math.min(127, Math.round(r.prismRpm)))
+        : 0;
+    view.setUint8(off + 49, prismByte);
+    view.setUint8(off + 50, spreadByte);
+    view.setInt8(off + 51, rpmByte);
     view.setFloat32(off + 52, r.strobeRateHz, true);
     view.setFloat32(off + 56, r.openDuty, true);
     view.setUint32(off + 60, r.shutterAnchorMs, true);
@@ -871,6 +909,24 @@ export function resolveFixtureRecordToState(
   }
 
   const beamDeg = rec.beamAngleDeg > 0.5 ? rec.beamAngleDeg : (model?.minBeamDeg ?? 16);
+  const prismFacets =
+    rec.prismFacets !== undefined && rec.prismFacets >= 2
+      ? Math.min(8, Math.round(rec.prismFacets))
+      : 1;
+  const prismLinear = prismFacets >= 2 ? Boolean(rec.prismLinear) : false;
+  const prismSpreadDeg =
+    prismFacets >= 2
+      ? rec.prismSpreadDeg && rec.prismSpreadDeg > 0
+        ? rec.prismSpreadDeg
+        : prismLinear
+          ? 14
+          : 10
+      : 0;
+  const prismRpm = prismFacets >= 2 ? (rec.prismRpm ?? 0) : 0;
+  const prismAngle =
+    prismFacets >= 2 && Math.abs(prismRpm) > 0.01
+      ? ((clockMs * 0.001) * ((prismRpm * Math.PI * 2) / 60)) % (Math.PI * 2)
+      : 0;
 
   return {
     panRad: (rec.panDeg * Math.PI) / 180,
@@ -882,11 +938,12 @@ export function resolveFixtureRecordToState(
     goboSlot: 0,
     goboAngle: 0,
     goboRpm: 0,
-    prismFacets: 1,
-    prismSpread: 0,
-    prismAngle: 0,
-    prismRpm: 0,
-    zoomRad: (Math.max(2, Math.min(140, beamDeg)) * Math.PI) / 180,
+    prismFacets,
+    prismSpread: (prismSpreadDeg * Math.PI) / 180,
+    prismAngle,
+    prismRpm,
+    prismLinear,
+    zoomRad: (Math.max(1.5, Math.min(140, beamDeg)) * Math.PI) / 180,
     focus: 0,
     frost: 0,
     strobeHz: rec.shutterMode === 2 ? rec.strobeRateHz : 0,

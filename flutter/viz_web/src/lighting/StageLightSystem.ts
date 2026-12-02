@@ -15,10 +15,24 @@ import {
 export const MAX_STAGE_LIGHTS = 64;
 const TEXELS_PER_LIGHT = 8;
 
+/**
+ * Optical flux concentration factor from zoom half-angle.
+ * Narrower zoom concentrates the same lamp flux into a denser, brighter shaft
+ * (reference full beam = 18 deg, half = 0.157 rad).
+ */
+export function computeBeamCollimationGain(outerHalfRad: number): number {
+  const refHalf = 0.15707963; // 9 deg half-angle (18 deg full beam)
+  const clampedHalf = Math.max(0.013, Math.min(1.25, outerHalfRad));
+  const ratio = refHalf / clampedHalf;
+  return THREE.MathUtils.clamp(Math.pow(ratio, 0.72), 0.42, 3.2);
+}
+
 export interface ActiveBeamSlot {
   slotIndex: number;
   fixture: FixtureInstance;
   intensity: number;
+  collimationGain: number;
+  lensRadiusM: number;
   outerAngleRad: number;
   innerAngleRad: number;
   colorA: [number, number, number];
@@ -30,6 +44,7 @@ export interface ActiveBeamSlot {
   prismFacets: number;
   prismSpread: number;
   prismAngle: number;
+  prismLinear: boolean;
   shadowTile: number;
   frost: number;
   focusLod: number;
@@ -135,14 +150,20 @@ export class StageLightSystem {
       const st = fx.currentState;
       const effDim = st.strobeOn ? st.dimmer : 0;
 
-      const halfZoom = THREE.MathUtils.clamp(st.zoomRad * 0.5, 0.035, 1.25);
+      const halfZoom = THREE.MathUtils.clamp(st.zoomRad * 0.5, 0.013, 1.25);
       // Frost widens outer cone slightly and softens inner edge
       const outerHalf = Math.min(1.32, halfZoom + st.frost * 0.18);
-      const innerHalf = outerHalf * THREE.MathUtils.lerp(0.76, 0.28, st.frost);
+      // Tight beam zooms hold a crisper edge than wide washes
+      const tightFactor = THREE.MathUtils.clamp((0.14 - halfZoom) / 0.12, 0, 1);
+      const baseInnerRatio = THREE.MathUtils.lerp(0.76, 0.86, tightFactor);
+      const innerHalf = outerHalf * THREE.MathUtils.lerp(baseInnerRatio, 0.28, st.frost);
       const cosOuter = Math.cos(outerHalf);
       const cosInner = Math.cos(innerHalf);
+      const collimationGain = computeBeamCollimationGain(outerHalf);
 
       const intensity = effDim * fx.spec.maxFlux;
+      const surfaceIntensity =
+        intensity * THREE.MathUtils.clamp(Math.pow(0.15707963 / Math.max(outerHalf, 0.018), 0.45), 0.65, 2.2);
       let shadowTile = -1;
       if (fx.spec.castsShadow && nextShadowTile < MAX_SHADOW_TILES) {
         shadowTile = nextShadowTile++;
@@ -170,6 +191,7 @@ export class StageLightSystem {
       if (fx.spec.throwsLight) flags |= 1;
       if (st.strobeOn) flags |= 2;
       if (lineMode) flags |= 4;
+      if (st.prismLinear) flags |= 8;
 
       // Average pixel bar color if multi-cell pixels are present
       let rA = st.colorA[0];
@@ -193,11 +215,11 @@ export class StageLightSystem {
       const base = slot * TEXELS_PER_LIGHT * 4;
       const d = this.stateData;
 
-      // Texel 0: pos.xyz, intensity
+      // Texel 0: pos.xyz, surfaceIntensity
       d[base + 0] = fx.worldPos.x;
       d[base + 1] = fx.worldPos.y;
       d[base + 2] = fx.worldPos.z;
-      d[base + 3] = intensity;
+      d[base + 3] = surfaceIntensity;
 
       // Texel 1: dir.xyz, cosOuter
       d[base + 4] = fx.worldDir.x;
@@ -246,6 +268,8 @@ export class StageLightSystem {
           slotIndex: slot,
           fixture: fx,
           intensity,
+          collimationGain,
+          lensRadiusM: fx.lensRadiusM,
           outerAngleRad: outerHalf,
           innerAngleRad: innerHalf,
           colorA: [rA, gA, bA],
@@ -257,6 +281,7 @@ export class StageLightSystem {
           prismFacets: st.prismFacets,
           prismSpread: st.prismSpread,
           prismAngle: st.prismAngle,
+          prismLinear: Boolean(st.prismLinear),
           shadowTile,
           frost: st.frost,
           focusLod,

@@ -27,6 +27,7 @@ export interface FixtureInstance {
   readonly worldPos: THREE.Vector3;
   readonly worldDir: THREE.Vector3;
   readonly worldRight: THREE.Vector3;
+  readonly lensRadiusM: number;
   strobePhase: number;
   poseDirty: boolean;
   labelEl: HTMLDivElement | null;
@@ -236,6 +237,9 @@ export class FixtureRig {
 
       const cur = fx.currentState;
       const prevZoom = cur.zoomRad;
+      const prevPrismFacets = cur.prismFacets;
+      const prevPrismSpread = cur.prismSpread;
+      const prevPrismLinear = Boolean(cur.prismLinear);
 
       if (snap || safeDt === 0) {
         cur.panRad = target.panRad;
@@ -281,6 +285,7 @@ export class FixtureRig {
       cur.prismFacets = target.prismFacets;
       cur.prismSpread = target.prismSpread;
       cur.prismRpm = target.prismRpm;
+      cur.prismLinear = Boolean(target.prismLinear);
       cur.zoomRad = target.zoomRad;
       cur.focus = target.focus;
       cur.frost = target.frost;
@@ -349,7 +354,12 @@ export class FixtureRig {
         fx.lensMaterial.color.copy(this.tmpColor);
       }
 
-      if (Math.abs(cur.zoomRad - prevZoom) > 1e-3) {
+      if (
+        Math.abs(cur.zoomRad - prevZoom) > 1e-3 ||
+        cur.prismFacets !== prevPrismFacets ||
+        Math.abs(cur.prismSpread - prevPrismSpread) > 1e-3 ||
+        Boolean(cur.prismLinear) !== prevPrismLinear
+      ) {
         fx.poseDirty = true;
       }
     }
@@ -489,6 +499,7 @@ export class FixtureRig {
     });
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];
     let lensMesh: THREE.Mesh;
+    let lensRadiusM = 0.072;
 
     if (spec.category === 'moving_head' || spec.category === 'wash') {
       const isWash = spec.category === 'wash';
@@ -560,6 +571,7 @@ export class FixtureRig {
 
       // Emissive lens at head -Y face (beam straight down at neutral)
       const lensR = phys?.lensRadiusM ?? headRadius * 0.78;
+      lensRadiusM = lensR;
       const lensGeo = this.trackGeo(new THREE.CircleGeometry(lensR, 16));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
       lensMesh.position.y = -(headLen * 0.5 + 0.017);
@@ -581,9 +593,9 @@ export class FixtureRig {
       can.position.y = -(h * 0.5 + 0.01);
       headGroup.add(can);
 
-      const lensGeo = this.trackGeo(
-        new THREE.CircleGeometry(phys?.lensRadiusM ?? r * 0.8, 14)
-      );
+      const upLensR = phys?.lensRadiusM ?? r * 0.8;
+      lensRadiusM = upLensR;
+      const lensGeo = this.trackGeo(new THREE.CircleGeometry(upLensR, 14));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
       lensMesh.position.y = -(h + 0.012);
       lensMesh.rotation.x = Math.PI * 0.5;
@@ -601,6 +613,7 @@ export class FixtureRig {
       body.position.y = -h * 0.5;
       headGroup.add(body);
 
+      lensRadiusM = Math.max(w, d) * 0.35;
       const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.89, d * 0.68));
       lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
       lensMesh.position.y = -(h + 0.002);
@@ -639,6 +652,7 @@ export class FixtureRig {
         headGroup.add(cell);
       }
 
+      lensRadiusM = Math.max(barThick, barDepth) * 0.6;
       const anchorGeo = this.trackGeo(new THREE.PlaneGeometry(0.01, 0.01));
       lensMesh = new THREE.Mesh(anchorGeo, lensMaterial);
       lensMesh.visible = false;
@@ -700,6 +714,7 @@ export class FixtureRig {
       worldPos: new THREE.Vector3(),
       worldDir: new THREE.Vector3(0, -1, 0),
       worldRight: new THREE.Vector3(1, 0, 0),
+      lensRadiusM,
       strobePhase: 0,
       poseDirty: true,
       labelEl,

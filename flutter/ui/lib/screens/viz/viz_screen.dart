@@ -7,24 +7,39 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import 'viz_fields.dart';
 import 'viz_host.dart';
 import 'viz_popout.dart';
+import 'viz_stream.dart';
+import 'viz_units.dart';
+import 'viz_venue_edit.dart';
+
+part 'viz_setup_panel.dart';
 
 const _tab = 'viz';
 
 /// The camera presets the page knows, in toolbar order.
 const _cameras = {'home': 'Home', 'top': 'Top', 'front': 'Front', 'side': 'Side', 'fit': 'Fit'};
 
+/// The sample room's entry in the venue menu (no venue saved).
+const _sample = '';
+
+/// The entry in the venue menu that starts a new venue.
+const _newVenue = '+new';
+
 /// A fixture in the view: its patch id and, for a fixture patched with a
 /// quantity above one, which of them (0 for a single fixture).
-typedef VizPick = ({String fixtureId, int member});
+typedef VizPick = VizMemberId;
 
 /// The 3D View tab: fixture list on the left, the view in the middle, the
-/// picked fixture on the right. The view is a three.js page from the engine
-/// ([VizHostView]); everything around it is Flutter.
+/// picked fixture (View) or the venue setup (Setup) on the right. The view is
+/// a three.js page from the engine ([VizHostView]); everything around it is
+/// Flutter.
 ///
-/// P0: the page draws its own mock show. The list and the inspector are the
-/// frame the venue setup fills in from P1.
+/// The page gets the show from the engine's live stream: this screen asks
+/// for a one-use ticket and passes the page only its path ([VizTicketer]).
+/// While a venue is being edited, the page shows the unsaved venue
+/// (`scene.load`) and the stream keeps the lights moving.
 class VizScreen extends StatefulWidget {
   const VizScreen(BuildContext context, {super.key});
 
@@ -36,6 +51,7 @@ class _VizScreenState extends State<VizScreen> {
   final _host = VizHostController();
   StreamSubscription<Map<String, Object?>>? _sub;
   late final AppLifecycleListener _life;
+  late final VizTicketer _ticketer = VizTicketer(fetch: _fetchTicket, open: _openStream, onError: _streamError);
 
   var _shownTab = false;
   var _appVisible = true;
@@ -46,6 +62,8 @@ class _VizScreenState extends State<VizScreen> {
   Map<String, Object?>? _perf;
   var _contextLost = false;
   var _error = '';
+  var _streamNote = '';
+  var _streamState = '';
 
   var _tier = 'auto';
   var _haze = true;
@@ -55,27 +73,68 @@ class _VizScreenState extends State<VizScreen> {
   /// The last [_active] sent, so a rebuild does not repeat it.
   bool? _sentActive;
 
+  // venue and scene
+  var _venues = <({String id, String name, int revision})>[];
+  var _venueId = _sample;
+
+  /// The venue as last saved, null for the sample room or a new venue.
+  VizVenue? _saved;
+
+  /// The venue being looked at or edited.
+  VizVenue? _draft;
+  var _dirty = false;
+  var _saving = false;
+  VizSceneInfo? _scene;
+  var _loading = 'Loading the rig.';
+
+  var _setup = false;
+  var _tool = 'select';
+  var _feet = true;
+
+  /// Narrow layout: which panel shows under the view.
+  var _narrowPanel = 'list';
+
+  /// The truss open for editing in the setup panel.
+  String? _openTruss;
+
+  // what the hang a row form holds
+  String? _hangTruss;
+  double? _hangSpacing;
+  var _hangDrop = .25;
+  var _hangBack = false;
+  var _hangReverse = false;
+
+  Timer? _previewTimer;
+
   @override
   void initState() {
     super.initState();
     _sub = _host.messages.listen(_onPage);
     _life = AppLifecycleListener(onStateChange: (s) => _setAppVisible(s == AppLifecycleState.resumed || s == AppLifecycleState.inactive));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _shownTab = AppScope.of(context).tab == _tab;
+    final shown = AppScope.of(context).tab == _tab;
+    final cameBack = shown && !_shownTab;
+    _shownTab = shown;
     _pushActive();
+    if (cameBack && !_dirty && _scene != null) unawaited(_loadScene());
   }
 
   @override
   void dispose() {
+    _previewTimer?.cancel();
+    _ticketer.dispose();
     _life.dispose();
     _sub?.cancel();
     _host.dispose();
     super.dispose();
   }
+
+  SxClient get _client => AppScope.read(context).client;
 
   /// The page draws only while someone can see it here: this tab on show, the
   /// window not minimised, and the view not popped out into its own window.
@@ -89,21 +148,91 @@ class _VizScreenState extends State<VizScreen> {
 
   void _pushActive({bool force = false}) {
     final a = _active;
+    _ticketer.setActive(a);
     if (!force && a == _sentActive) return;
     _sentActive = a;
     _host.setActive(a);
   }
 
+  /// For the setup panel, which is an extension and can't call setState.
+  void _set(VoidCallback f) => setState(f);
+
+  // ------------------------------------------------------------- loading
+
+  Future<void> _loadAll() async {
+    await _loadVenues();
+    await _loadScene();
+  }
+
+  Future<void> _loadVenues() async {
+    try {
+      final j = await _client.vizVenues();
+      if (!mounted) return;
+      setState(() => _venues = j.list('venues', (v) => (id: v.str('id'), name: v.str('name'), revision: v.integerOrNull('revision') ?? 0)));
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = _why(e, 'The venue list could not be read.'));
+    }
+  }
+
+  Future<void> _loadScene() async {
+    // a new venue isn't on the laptop yet: the sample scene, with the venue previewed over it
+    final saved = _saved;
+    try {
+      final j = await _client.vizScene(venueId: saved?.id, rigId: saved == null ? null : vizRig(saved)?.id);
+      if (!mounted) return;
+      final scene = VizSceneInfo.fromEnvelope(j);
+      setState(() {
+        _scene = scene;
+        _loading = '';
+        _picked.removeWhere((p) => scene.fixture(p) == null);
+      });
+      if (_dirty) _previewSoon();
+    } on Object catch (e) {
+      if (mounted) setState(() => _loading = _why(e, 'The rig could not be read.'));
+    }
+  }
+
+  static String _why(Object e, String fallback) => switch (e) {
+    ApiException(:final message) => message,
+    FormatException(:final message) => '$fallback $message',
+    _ => fallback,
+  };
+
+  // -------------------------------------------------------------- stream
+
+  Future<String> _fetchTicket() async {
+    final id = _saved?.id;
+    final j = await _client.vizTicket(venueId: id, rigId: id == null ? null : vizRig(_saved!)?.id);
+    final path = j.str('streamPath');
+    if (!path.startsWith('/')) throw const FormatException('The laptop sent no stream path.');
+    return path;
+  }
+
+  void _openStream(String path) => _host.send({'type': 'stream.open', 'version': 1, 'streamPath': path});
+
+  void _streamError(String why) {
+    if (mounted && why != _streamNote) setState(() => _streamNote = why);
+  }
+
+  /// A different venue: drop the old stream and ask for one for this venue.
+  void _restartStream() {
+    _host.send({'type': 'stream.close'});
+    _ticketer.reset();
+    _ticketer.request();
+  }
+
+  // ---------------------------------------------------------------- page
+
   /// Everything the page should know, sent again whenever it (re)starts.
   void _sendState() {
-    _host.send({'type': 'view.options', 'tier': _tier, 'haze': _haze, 'labels': _labels});
-    _host.send({
-      'type': 'select.set',
-      'ids': [
-        for (final p in _picked) {'fixtureId': p.fixtureId, 'member': p.member},
-      ],
-    });
+    _host.send({'type': 'view.options', 'tier': _tier, 'haze': _haze ? 1.0 : 0.0, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
+    _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
+    _host.send({'type': 'tool.set', 'tool': _tool});
+    if (_dirty) _sendPreview();
+    _sendSelection();
     _pushActive(force: true);
+    _ticketer.reset();
+    _ticketer.request();
   }
 
   void _onPage(Map<String, Object?> m) {
@@ -122,22 +251,33 @@ class _VizScreenState extends State<VizScreen> {
       case 'pick.fixture':
         final id = m['fixtureId'];
         if (id is! String) return;
-        final p = (fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0);
-        setState(() {
-          if (m['additive'] == true) {
-            _picked.contains(p) ? _picked.remove(p) : _picked.add(p);
-          } else {
-            _picked
-              ..clear()
-              ..add(p);
-          }
-        });
-        _sendSelection();
+        _pick((fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0), additive: m['additive'] == true);
+      case 'stream.ticketNeeded':
+        _ticketer.request();
+      case 'stream.status':
+        final state = '${m['state'] ?? ''}';
+        if (state == 'connected' || state == 'live' || state == 'idle') _ticketer.connected();
+        if (state != _streamState) setState(() => _streamState = state);
+      case 'gizmo.commit':
+        _gizmoCommit(m);
       case 'contextLost':
         setState(() => _contextLost = true);
       case 'error':
         setState(() => _error = '${m['message'] ?? 'The 3D view hit a problem.'}');
     }
+  }
+
+  void _pick(VizPick p, {required bool additive}) {
+    setState(() {
+      if (additive) {
+        _picked.contains(p) ? _picked.remove(p) : _picked.add(p);
+      } else {
+        _picked
+          ..clear()
+          ..add(p);
+      }
+    });
+    _sendSelection();
   }
 
   void _sendSelection() => _host.send({
@@ -155,8 +295,8 @@ class _VizScreenState extends State<VizScreen> {
   void _camera(String name) => _host.send({'type': 'camera.preset', 'name': name});
 
   Uri _pageUrl({required String host}) {
-    final base = AppScope.read(context).client.base;
-    return base.replace(path: '/viz/index.html', queryParameters: {'mock': '1', 'tier': _tier, 'host': host});
+    final base = _client.base;
+    return base.replace(path: '/viz/index.html', queryParameters: {'tier': _tier, 'host': host});
   }
 
   Future<void> _popOut() async {
@@ -166,7 +306,7 @@ class _VizScreenState extends State<VizScreen> {
       ok = await openVizWindow(_pageUrl(host: 'window'));
     } else {
       try {
-        final r = await AppScope.read(context).client.vizWindow(_tier);
+        final r = await _client.vizWindow(_tier);
         ok = r.ok;
         if (!ok && r.error.isNotEmpty) why = r.error;
       } on ApiException catch (e) {
@@ -187,16 +327,281 @@ class _VizScreenState extends State<VizScreen> {
     _pushActive();
   }
 
+  // ---------------------------------------------------------------- edits
+
+  /// Changes the venue being edited and shows it in the view.
+  void _edit(VizVenue Function(VizVenue v) change) {
+    final v = _draft;
+    if (v == null) return;
+    final VizVenue next;
+    try {
+      next = change(v);
+    } on FormatException catch (e) {
+      setState(() => _error = e.message);
+      return;
+    }
+    setState(() {
+      _draft = next;
+      _error = '';
+      _markDirty(true);
+    });
+    _previewSoon();
+  }
+
+  /// Changes the rig of the venue being edited.
+  void _editRig(VizRig Function(VizVenue v, VizRig r) change) => _edit((v) {
+    final r = vizRig(v);
+    if (r == null) return v;
+    return vizWithRig(v, change(v, r));
+  });
+
+  void _markDirty(bool d) {
+    if (_dirty == d) return;
+    _dirty = d;
+    AppScope.read(context).setDirty(_tab, d);
+  }
+
+  void _previewSoon() {
+    _previewTimer?.cancel();
+    _previewTimer = Timer(const Duration(milliseconds: 120), _sendPreview);
+  }
+
+  void _sendPreview() {
+    final v = _draft, s = _scene;
+    if (v == null || s == null) return;
+    _host.send({'type': 'scene.load', 'envelope': vizPreviewEnvelope(s.envelope, v, vizRig(v))});
+    _sendSelection();
+  }
+
+  void _gizmoCommit(Map<String, Object?> m) {
+    if (!_setup || _draft == null) return;
+    try {
+      final Json j = m;
+      final id = (fixtureId: j.str('fixtureId'), member: j.integerOrNull('member') ?? 0);
+      final world = VizPose.fromJson(j);
+      final parent = j.strOrNull('parentId');
+      final along = j.numberOrNull('distanceAlongM');
+      final v = _draft!;
+      final r = vizRig(v);
+      if (r == null) return;
+      // the page already shows it there: no preview to send
+      setState(() {
+        _draft = vizWithRig(v, vizFromGizmo(v, r, id, world, parentId: parent, distanceAlong: along));
+        _markDirty(true);
+      });
+    } on FormatException {
+      return;
+    }
+  }
+
+  Future<bool> _okToLeave() async {
+    if (!_dirty) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Sx.panel,
+        title: Text('Unsaved venue changes', style: Sx.title),
+        content: Text('Leave them? The changes to ${_draft?.name ?? 'this venue'} will be lost.', style: Sx.sub),
+        actions: [
+          MiniButton('Keep editing', onPressed: () => Navigator.of(c).pop(false)),
+          MiniButton('Leave them', primary: true, onPressed: () => Navigator.of(c).pop(true)),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _pickVenue(String id) async {
+    if (id == _venueId && id != _newVenue) return;
+    if (!await _okToLeave()) return;
+    if (!mounted) return;
+    if (id == _newVenue) return _startNewVenue();
+    if (id == _sample) {
+      setState(() {
+        _venueId = _sample;
+        _saved = _draft = null;
+        _markDirty(false);
+        _setup = false;
+      });
+      _host.send({'type': 'mode.set', 'mode': 'live'});
+    } else {
+      try {
+        final j = await _client.vizVenue(id);
+        final v = VizVenue.fromJson(j.objOrNull('venue') ?? j);
+        if (!mounted) return;
+        setState(() {
+          _venueId = id;
+          _saved = _draft = v;
+          _markDirty(false);
+          _openTruss = null;
+        });
+      } on Object catch (e) {
+        if (mounted) setState(() => _error = _why(e, 'That venue could not be read.'));
+        return;
+      }
+    }
+    await _loadScene();
+    _restartStream();
+  }
+
+  Future<void> _startNewVenue() async {
+    final name = await _askName('New venue', 'Venue name', '');
+    if (name == null || !mounted) return;
+    final v = vizNewVenue(id: vizNewId(), name: name, patchBinding: _scene?.patchBinding ?? '');
+    setState(() {
+      _venueId = v.id;
+      _saved = null;
+      _draft = v;
+      _setup = true;
+      _openTruss = null;
+      _markDirty(true);
+    });
+    _host.send({'type': 'mode.set', 'mode': 'setup'});
+    _previewSoon();
+  }
+
+  Future<String?> _askName(String title, String label, String start) {
+    final c = TextEditingController(text: start);
+    return showDialog<String>(
+      context: context,
+      builder: (d) {
+        void done() {
+          final t = c.text.trim();
+          if (t.isNotEmpty && t.length <= 160) Navigator.of(d).pop(t);
+        }
+
+        return AlertDialog(
+          backgroundColor: Sx.panel,
+          title: Text(title, style: Sx.title),
+          content: SizedBox(
+            width: 360,
+            child: TextField(
+              controller: c,
+              autofocus: true,
+              decoration: InputDecoration(hintText: label),
+              onSubmitted: (_) => done(),
+            ),
+          ),
+          actions: [
+            MiniButton('Cancel', onPressed: () => Navigator.of(d).pop()),
+            MiniButton('OK', primary: true, onPressed: done),
+          ],
+        );
+      },
+    ).whenComplete(c.dispose);
+  }
+
+  Future<void> _save() async {
+    final v = _draft;
+    if (v == null || _saving) return;
+    final binding = _scene?.patchBinding ?? '';
+    final toSave = vizCopy(v, rigs: [for (final r in v.rigs) vizBind(r, binding)]);
+    setState(() => _saving = true);
+    try {
+      final j = await _client.saveVizVenue(toSave, _saved?.revision ?? 0);
+      final back = j.objOrNull('venue');
+      final saved = back != null ? VizVenue.fromJson(back) : toSave.atRevision(j.integerOrNull('revision') ?? (_saved?.revision ?? 0) + 1);
+      if (!mounted) return;
+      final isNew = _saved == null;
+      setState(() {
+        _saved = _draft = saved;
+        _venueId = saved.id;
+        _markDirty(false);
+        _error = '';
+      });
+      await _loadVenues();
+      await _loadScene();
+      // a new venue needs a stream for it; a saved one gets its new scene on the stream it has
+      if (isNew) _restartStream();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = e.status == 409 || e.message.toLowerCase().contains('revision')
+              ? 'This venue was saved somewhere else in the meantime. Undo your changes to see that version, then make them again.'
+              : e.message,
+        );
+      }
+    } on FormatException catch (e) {
+      if (mounted) setState(() => _error = 'The venue could not be saved: ${e.message}');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _undo() {
+    if (_saved == null) {
+      // a new venue never saved: back to the sample room
+      setState(() {
+        _venueId = _sample;
+        _draft = null;
+        _markDirty(false);
+      });
+      _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
+      unawaited(_loadScene().then((_) => _restartStream()));
+      return;
+    }
+    setState(() {
+      _draft = _saved;
+      _markDirty(false);
+      _error = '';
+    });
+    _sendPreview();
+  }
+
+  Future<void> _deleteVenue() async {
+    final v = _saved;
+    if (v == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Sx.panel,
+        title: Text('Delete ${v.name}?', style: Sx.title),
+        content: Text('The venue goes to the venue trash on this laptop. Your show and its lights are not changed.', style: Sx.sub),
+        actions: [
+          MiniButton('Cancel', onPressed: () => Navigator.of(c).pop(false)),
+          MiniButton('Delete', primary: true, onPressed: () => Navigator.of(c).pop(true)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await _client.deleteVizVenue(v.id, v.revision);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _venueId = _sample;
+      _saved = _draft = null;
+      _markDirty(false);
+      _setup = false;
+    });
+    _host.send({'type': 'mode.set', 'mode': 'live'});
+    await _loadVenues();
+    await _loadScene();
+    _restartStream();
+  }
+
+  void _setSetup(bool on) {
+    if (on && _draft == null) {
+      unawaited(_startNewVenue());
+      return;
+    }
+    setState(() => _setup = on);
+    _host.send({'type': 'mode.set', 'mode': on ? 'setup' : 'live'});
+  }
+
   void _about() => showDialog<void>(
     context: context,
     builder: (c) => AlertDialog(
       backgroundColor: Sx.panel,
       title: Text('3D View', style: Sx.title),
       content: SizedBox(
-        width: 420,
+        width: 440,
         child: Text(
-          'This is an early test of the 3D view. It shows a sample hall with a sample rig, not your show yet. '
-          'Your own venue, fixtures and live DMX come next.',
+          'Your rig in 3D, moving with the show. Set up a venue once: the room size, the trusses, and which fixture hangs where. '
+          'Fixtures you have not placed yet stand in a rough spot. Venues are kept on this laptop, apart from the show.',
           style: Sx.sub,
         ),
       ),
@@ -204,11 +609,14 @@ class _VizScreenState extends State<VizScreen> {
     ),
   );
 
+  // --------------------------------------------------------------- layout
+
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width > 900;
     final gutter = sxGutter(context);
     final view = _view();
+    final side = _setup ? _setupPanel() : _inspector();
     return Padding(
       padding: EdgeInsets.fromLTRB(gutter, gutter < 22 ? 10 : 16, gutter, gutter < 22 ? 10 : 16),
       child: Column(
@@ -217,23 +625,31 @@ class _VizScreenState extends State<VizScreen> {
           _toolbar(wide),
           const SizedBox(height: 10),
           if (_error.isNotEmpty) ...[ErrorBox(_error), const SizedBox(height: 10)],
+          if (_dirty) ...[_saveBar(), const SizedBox(height: 10)],
           Expanded(
             child: wide
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SizedBox(width: 210, child: _list()),
+                      SizedBox(width: 230, child: _list()),
                       const SizedBox(width: 10),
                       Expanded(child: view),
                       const SizedBox(width: 10),
-                      SizedBox(width: 250, child: _inspector()),
+                      SizedBox(width: _setup ? 320 : 260, child: side),
                     ],
                   )
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(child: view),
-                      if (_picked.isNotEmpty) ...[const SizedBox(height: 10), SizedBox(height: 120, child: _inspector())],
+                      Expanded(flex: 5, child: view),
+                      const SizedBox(height: 8),
+                      Seg<String>(
+                        value: _narrowPanel,
+                        options: {'list': 'Fixtures', 'side': _setup ? 'Setup' : 'Selected'},
+                        onChanged: (v) => setState(() => _narrowPanel = v),
+                      ),
+                      const SizedBox(height: 8),
+                      Expanded(flex: 4, child: _narrowPanel == 'list' ? _list() : side),
                     ],
                   ),
           ),
@@ -242,17 +658,40 @@ class _VizScreenState extends State<VizScreen> {
     );
   }
 
+  Map<String, String> get _venueItems => {
+    _sample: 'Sample room',
+    for (final v in _venues) v.id: v.name,
+    // a new venue not saved yet
+    if (_draft != null && _saved == null) _draft!.id: '${_draft!.name} (new)',
+    _newVenue: 'New venue',
+  };
+
   Widget _toolbar(bool wide) {
     final perf = _perf;
     final fps = (perf?['fps'] as num?)?.round();
     final ms = (perf?['frameMsP95'] as num?)?.toStringAsFixed(1);
     final tier = perf?['tier'] ?? _ready?['tier'];
+    final venueCams = {for (final c in _draft?.cameras ?? const <VizCamera>[]) c.id: c.name};
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Text('3D View', style: Sx.title),
+        SizedBox(
+          width: 190,
+          child: SxMenu<String>(items: _venueItems, value: _venueId, onPick: (v) => unawaited(_pickVenue(v))),
+        ),
+        Seg<bool>(value: _setup, options: const {false: 'View', true: 'Setup'}, onChanged: _setSetup),
+        if (_setup)
+          Seg<String>(
+            value: _tool,
+            options: const {'select': 'Select', 'move': 'Move', 'rotate': 'Turn'},
+            onChanged: (t) {
+              setState(() => _tool = t);
+              _host.send({'type': 'tool.set', 'tool': t});
+            },
+          ),
         SizedBox(
           width: 150,
           child: SxMenu<String>(
@@ -267,14 +706,19 @@ class _VizScreenState extends State<VizScreen> {
         else
           SizedBox(
             width: 110,
-            child: SxMenu<String>(items: _cameras, value: null, hint: 'Camera', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
+            child: SxMenu<String>(items: {..._cameras, ...venueCams}, value: null, hint: 'Camera', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
+          ),
+        if (wide && venueCams.isNotEmpty)
+          SizedBox(
+            width: 150,
+            child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
         MiniButton(
           'Haze',
           on: _haze,
           onPressed: () {
             setState(() => _haze = !_haze);
-            _host.send({'type': 'view.options', 'haze': _haze});
+            _host.send({'type': 'view.options', 'haze': _haze ? 1.0 : 0.0});
           },
         ),
         MiniButton(
@@ -282,15 +726,47 @@ class _VizScreenState extends State<VizScreen> {
           on: _labels,
           onPressed: () {
             setState(() => _labels = !_labels);
-            _host.send({'type': 'view.options', 'labels': _labels});
+            _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
           },
         ),
+        MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
         if (_poppedOut) MiniButton('Bring back', onPressed: _bringBack) else MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _popOut),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
+        if (_streamLine.isNotEmpty) Text(_streamLine, style: TextStyle(color: _streamNote.isEmpty ? Sx.dim : Sx.amber, fontSize: 12)),
       ],
     );
   }
+
+  String get _streamLine {
+    if (_streamNote.isNotEmpty) return _streamNote;
+    return switch (_streamState) {
+      'live' => 'Live',
+      'idle' => 'Connected, the show is not playing',
+      'patchMismatch' => 'The show patch changed. Restart the player to see it.',
+      'outputLost' => 'The light output stopped',
+      'connecting' => 'Connecting',
+      _ => '',
+    };
+  }
+
+  Widget _saveBar() => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: Sx.tint(Sx.amber),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            _saved == null ? 'New venue, not saved yet.' : 'Unsaved changes to ${_draft?.name ?? 'this venue'}.',
+            style: TextStyle(color: Sx.amber, fontSize: 13),
+          ),
+        ),
+        MiniButton(_saved == null ? 'Discard' : 'Undo', onPressed: _saving ? null : _undo),
+        const SizedBox(width: 8),
+        MiniButton(_saving ? 'Saving' : 'Save', primary: true, onPressed: _saving ? null : () => unawaited(_save())),
+      ],
+    ),
+  );
 
   Widget _view() {
     if (_poppedOut) {
@@ -347,50 +823,190 @@ class _VizScreenState extends State<VizScreen> {
     child: child,
   );
 
-  Widget _list() => _panel(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('FIXTURES', style: Sx.label),
-        const SizedBox(height: 8),
-        Text('The sample rig. Your own fixtures appear here once the venue is set up.', style: Sx.sub),
-      ],
-    ),
-  );
+  // ----------------------------------------------------------- fixture list
 
-  Widget _inspector() => _panel(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+  Widget _list() {
+    final s = _scene;
+    return _panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(s == null ? 'FIXTURES' : 'FIXTURES ${s.fixtures.length}', style: Sx.label)),
+              if (s != null && s.fixtures.isNotEmpty)
+                MiniButton(
+                  _picked.length == s.fixtures.length ? 'None' : 'All',
+                  onPressed: () {
+                    setState(() {
+                      final all = _picked.length == s.fixtures.length;
+                      _picked.clear();
+                      if (!all) _picked.addAll([for (final f in s.fixtures) f.id]);
+                    });
+                    _sendSelection();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (s == null)
+            Text(_loading, style: Sx.sub)
+          else if (s.fixtures.isEmpty)
+            Text('No fixtures in the show patch.', style: Sx.sub)
+          else
+            Expanded(
+              child: ListView.builder(itemCount: s.fixtures.length, itemExtent: 44, itemBuilder: (c, i) => _row(s, s.fixtures[i])),
+            ),
+          if (s != null && s.diagnostics.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              s.diagnostics.first,
+              style: TextStyle(color: Sx.dim, fontSize: 11.5),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Whether the venue being edited gives [id] a position of its own.
+  VizPlacement? _placement(VizMemberId id) {
+    final v = _draft;
+    return v == null ? null : vizRig(v)?.placements[id];
+  }
+
+  Widget _row(VizSceneInfo s, VizSceneFixture f) {
+    final on = _picked.contains(f.id);
+    final placed = _placement(f.id) != null || f.placement == 'placed';
+    final note = !f.visible
+        ? 'not hung tonight'
+        : f.placement == 'needsReview' && _placement(f.id) == null
+        ? 'check position'
+        : placed
+        ? ''
+        : 'rough spot';
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _pick(f.id, additive: true),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        margin: const EdgeInsets.only(bottom: 2),
+        decoration: BoxDecoration(
+          color: on ? Sx.hover : null,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: on ? Sx.accent : Colors.transparent),
+        ),
+        child: Row(
           children: [
-            Expanded(child: Text('SELECTED', style: Sx.label)),
-            if (_picked.isNotEmpty)
-              MiniButton(
-                'Clear',
-                onPressed: () {
-                  setState(_picked.clear);
-                  _sendSelection();
-                },
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.label(f),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: f.visible ? Sx.text : Sx.dim, fontSize: 13),
+                  ),
+                  if (note.isNotEmpty) Text(note, style: TextStyle(color: note == 'check position' ? Sx.amber : Sx.mute, fontSize: 11)),
+                ],
               ),
+            ),
+            Text(vizAddress(f.address), style: TextStyle(color: Sx.dim, fontSize: 12)),
           ],
         ),
-        const SizedBox(height: 8),
-        if (_picked.isEmpty)
-          Text('Click a fixture in the view. Shift-click adds more.', style: Sx.sub)
-        else
-          Expanded(
-            child: ListView(
-              children: [
-                for (final p in _picked)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(p.member == 0 ? p.fixtureId : '${p.fixtureId} (${p.member + 1})', style: TextStyle(color: Sx.text, fontSize: 13)),
-                  ),
-              ],
-            ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ inspector
+
+  /// Where [f] is now: the edited venue's exact spot when it has one, else
+  /// where the engine put it.
+  VizPose _worldOf(VizSceneFixture f) {
+    final v = _draft, p = _placement(f.id);
+    if (v != null && p != null) return vizPlacementWorld(v, p) ?? f.pose;
+    return f.pose;
+  }
+
+  String _len(double m) => vizLength(m, feet: _feet);
+
+  Widget _inspector() {
+    final s = _scene;
+    final picked = [
+      if (s != null)
+        for (final p in _picked) ?s.fixture(p),
+    ];
+    return _panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(picked.length > 1 ? 'SELECTED ${picked.length}' : 'SELECTED', style: Sx.label)),
+              if (_picked.isNotEmpty)
+                MiniButton(
+                  'Clear',
+                  onPressed: () {
+                    setState(_picked.clear);
+                    _sendSelection();
+                  },
+                ),
+            ],
           ),
+          const SizedBox(height: 8),
+          if (picked.isEmpty)
+            Text('Click a fixture in the view or the list. Shift-click in the view adds more.', style: Sx.sub)
+          else
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final f in picked) ...[_details(s!, f), if (f != picked.last) Divider(color: Sx.line, height: 18)],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _details(VizSceneInfo s, VizSceneFixture f) {
+    final pose = _worldOf(f);
+    final model = s.models[f.modelId];
+    final p = _placement(f.id);
+    final a = p?.attachment;
+    final truss = a == null || _draft == null ? null : vizStructure(_draft!, a.structureId);
+    final standing = vizIsStanding(pose.rotation);
+    final turn = vizTurnDeg(pose.rotation);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          s.label(f),
+          style: TextStyle(color: Sx.text, fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        VizFact('Fixture', model == null ? f.modelId : '${model.name}, ${model.kind}'),
+        VizFact('Address', f.address == 0 ? 'Not patched' : vizAddress(f.address)),
+        if (f.groups.isNotEmpty) VizFact('Groups', f.groups.join(', ')),
+        VizFact('Left, right', _len(pose.position.x)),
+        VizFact('Height', _len(pose.position.y)),
+        VizFact('To stage', _len(pose.position.z)),
+        VizFact('Faces', '${turn.round()} deg${turn.round() == 0 ? ', the stage' : ''}'),
+        VizFact('Mounted', standing ? 'Standing' : 'Hung'),
+        if (truss != null && a != null) VizFact('On truss', '${truss.name}, ${_len(a.distance)} from its left end'),
+        VizFact('Position', switch ((p != null, f.placement)) {
+          (true, _) => 'Set in this venue',
+          (_, 'placed') => 'Set in this venue',
+          (_, 'needsReview') => 'Saved with an older patch, check it',
+          _ => 'Rough spot, not placed yet',
+        }),
+        if (!f.visible) VizFact('Tonight', 'Not hung'),
+        if (model != null && model.source == 'fallback') VizFact('Optics', 'Estimated'),
       ],
-    ),
-  );
+    );
+  }
 }

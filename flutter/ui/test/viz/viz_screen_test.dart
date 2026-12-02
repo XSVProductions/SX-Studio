@@ -1,0 +1,182 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_studio/app_state.dart';
+import 'package:sx_studio/screens/viz/viz_screen.dart';
+import 'package:sx_studio/theme.dart';
+
+Json fixture(String id, String name, int address, List<num> at) => {
+  'fixtureId': id,
+  'member': 0,
+  'name': name,
+  'modelId': 'hybrid',
+  'address': address,
+  'groups': ['Front'],
+  'placement': 'approximate',
+  'visible': true,
+  'position': at,
+  'rotation': [0, 0, 0, 1],
+};
+
+/// A pretend engine with the 3D View routes.
+class _Engine {
+  final posts = <(String, Json)>[];
+  final scenes = <Map<String, String>>[];
+  Json? saved;
+
+  SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
+
+  Future<http.Response> _answer(http.Request r) async {
+    if (r.method == 'POST') posts.add((r.url.path, r.body.isEmpty ? <String, Object?>{} : (jsonDecode(r.body) as Map).cast<String, Object?>()));
+    final Object answer = switch (r.url.path) {
+      '/api/sx' => {
+        'ok': true,
+        'open': false,
+        'q': {'items': <Object>[], 'reopen': true},
+      },
+      '/api/viz/venues' => {
+        'ok': true,
+        'venues': [
+          if (saved case final v?) {'id': v['id'], 'name': v['name'], 'revision': v['revision'], 'rigs': <Object>[]},
+        ],
+        'diagnostics': <Object>[],
+      },
+      '/api/viz/scene' => () {
+        scenes.add(r.url.queryParameters);
+        return {
+          'type': 'scene',
+          'version': 1,
+          'generation': 1,
+          'patchRevision': 1,
+          'sceneRevision': 0,
+          'scene': {
+            'venueId': r.url.queryParameters['venueId'],
+            'rigId': r.url.queryParameters['rigId'],
+            'name': 'Sample room',
+            'room': {'width': 18, 'length': 24, 'height': 4.5, 'danceFloorWidth': 8, 'danceFloorLength': 8},
+            'structures': <Object>[],
+            'fixtures': [
+              fixture('hybrid-a', 'Hybrid A', 1, [-1, 3.25, 2]),
+              fixture('hybrid-b', 'Hybrid B', 513, [1, 3.25, 2]),
+            ],
+            'models': [
+              {'id': 'hybrid', 'name': 'Hybrid', 'category': 'moving_head', 'source': 'fallback'},
+            ],
+            'focusPoints': <Object>[],
+            'cameras': <Object>[],
+            'patchBinding': 'abc',
+            'diagnostics': ['Sample room and approximate fixture positions.'],
+          },
+        };
+      }(),
+      '/api/viz/stream/ticket' => {'ok': true, 'version': 1, 'streamPath': '/api/viz/stream?ticket=one', 'expiresInMs': 30000},
+      '/api/viz/venue/save' => () {
+        final v = Map.of((posts.last.$2['venue']! as Map).cast<String, Object?>());
+        v['revision'] = (posts.last.$2['expectedRevision']! as int) + 1;
+        saved = v;
+        return {'ok': true, 'venue': v};
+      }(),
+      _ => {'ok': false, 'error': 'not in this test'},
+    };
+    return http.Response(jsonEncode(answer), 200);
+  }
+}
+
+void main() {
+  Future<AppState> pump(WidgetTester tester, _Engine engine, {Size size = const Size(1400, 2400)}) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final app = AppState(engine.client(), tab: 'viz');
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: Scaffold(body: Builder(builder: VizScreen.new)),
+        ),
+      ),
+    );
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    return app;
+  }
+
+  Future<void> end(WidgetTester tester, AppState app) async {
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  }
+
+  Future<void> tap(WidgetTester tester, String text) async {
+    await tester.tap(find.text(text).last);
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+  }
+
+  testWidgets('lists the show fixtures and shows exact numbers in feet', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    expect(find.text('FIXTURES 2'), findsOneWidget);
+    expect(find.text('U1 1'), findsOneWidget);
+    expect(find.text('U2 1'), findsOneWidget);
+    expect(find.text('rough spot'), findsNWidgets(2));
+    await tap(tester, 'Hybrid A');
+    expect(find.text('10.66 ft'), findsOneWidget); // 3.25 m up
+    expect(find.text('Hybrid, Moving head'), findsOneWidget);
+    expect(find.text('Rough spot, not placed yet'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('a new venue: a truss, a fixture hung on it, saved and read back', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Hybrid A');
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Hall A');
+    await tap(tester, 'OK');
+    expect(find.text('New venue, not saved yet.'), findsOneWidget);
+    expect(app.dirtyTabs.contains('viz'), isTrue);
+    await tap(tester, 'Add truss');
+    expect(find.text('Truss 1'), findsWidgets);
+    await tap(tester, 'Hang it');
+    expect(find.text('From its left end'), findsOneWidget);
+    await tap(tester, 'Save');
+    final saves = [
+      for (final p in engine.posts)
+        if (p.$1 == '/api/viz/venue/save') p.$2,
+    ];
+    expect(saves, hasLength(1));
+    expect(saves.single['expectedRevision'], 0);
+    final venue = VizVenue.fromJson((saves.single['venue']! as Map).cast<String, Object?>());
+    expect(venue.name, 'Hall A');
+    expect(venue.structures.single.name, 'Truss 1');
+    final rig = venue.rigs.single;
+    expect(rig.patchBinding, 'abc');
+    expect(rig.placements[(fixtureId: 'hybrid-a', member: 0)]!.attachment!.structureId, venue.structures.single.id);
+    expect(find.text('New venue, not saved yet.'), findsNothing);
+    expect(app.dirtyTabs.contains('viz'), isFalse);
+    // the scene is read again for the saved venue
+    expect(engine.scenes.last['venueId'], venue.id);
+    await end(tester, app);
+  });
+
+  testWidgets('fits a phone: the view on top, fixtures or setup below', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    expect(find.text('Hybrid A'), findsOneWidget);
+    await tap(tester, 'Hybrid A');
+    await tap(tester, 'Selected');
+    expect(find.text('10.66 ft'), findsOneWidget);
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Hall B');
+    await tap(tester, 'OK');
+    expect(find.text('VENUE'), findsOneWidget);
+    await end(tester, app);
+  });
+}

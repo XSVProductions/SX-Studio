@@ -490,6 +490,7 @@ class PlayerCore {
   void allOff() {
     _plays.clear();
     _cue = null;
+    _aimOverride = const {};
   }
 
   void blackout(bool on) => _blackout = on;
@@ -541,13 +542,18 @@ class PlayerCore {
     if (_blackout) return Uint8List(dmxFrameSize);
     final fx = _fx.any((s) => s.on);
     final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
-    if (!fx && !dim) return f;
+    if (!fx && !dim && _aimOverride.isEmpty) return f;
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
     if (fx) applyEffects(o, b, _fxRig, _fx);
     if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
+    for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
+      o[channel - 1] = value;
+    }
     return o;
   }
+
+  Map<int, int> _aimOverride = const {};
 
   /// A dimmer master's level, 0 to 1. Full when the board says it's a speed
   /// fader after all.
@@ -838,6 +844,8 @@ class PlayerCore {
           allOff();
         case BlackoutCommand(:final on):
           blackout(on);
+        case AimOverrideCommand(:final channels):
+          _aimOverride = Map.unmodifiable(channels);
         case PressCommand(:final sec):
           lastError = '';
           press(sec, now);

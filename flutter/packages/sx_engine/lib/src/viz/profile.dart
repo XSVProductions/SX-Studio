@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:sx_api/sx_api.dart';
 
+import '../dmx/dmx_output.dart' show dmxFrameSize;
 import '../library/ofl_library.dart';
 import 'frame.dart';
 
@@ -15,11 +16,24 @@ typedef VizChannel = ({String name, List<VizFunction> ranges});
 /// The fixture's supported continuous attributes, shutters and wheel slots.
 /// Physical dimensions and unnamed colour values are display estimates.
 class VizProfile {
-  VizProfile._(this.name, this.channels, this.category, this.fixtureType, this.panRange, this.tiltRange, this.minBeam, this.maxBeam, this._physical)
-    : _wheels = [
-        for (final (ix, channel) in channels.indexed)
-          if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges),
-      ].take(2).toList() {
+  VizProfile._(
+    this.name,
+    this.channels,
+    this.category,
+    this.fixtureType,
+    this.panRange,
+    this.tiltRange,
+    this.minBeam,
+    this.maxBeam,
+    this._physical, {
+    required bool reversePan,
+    required bool reverseTilt,
+  }) : _reversePan = reversePan,
+       _reverseTilt = reverseTilt,
+       _wheels = [
+         for (final (ix, channel) in channels.indexed)
+           if (RegExp(r'^(color|colour)(?:_?[12])?$').hasMatch(channel.name)) _Wheel(ix, channel.ranges),
+       ].take(2).toList() {
     for (final (index, channel) in channels.indexed) {
       (_offsets[channel.name] ??= []).add(index);
     }
@@ -103,6 +117,8 @@ class VizProfile {
       minBeam,
       beam,
       physical,
+      reversePan: const ['true', '1', 'yes'].contains(attributes['viewreversepan']?.toLowerCase()),
+      reverseTilt: const ['true', '1', 'yes'].contains(attributes['viewreversetilt']?.toLowerCase()),
     );
   }
 
@@ -113,6 +129,7 @@ class VizProfile {
   final String? fixtureType;
   final List<VizChannel> channels;
   final double panRange, tiltRange, minBeam, maxBeam;
+  final bool _reversePan, _reverseTilt;
   final List<_Wheel> _wheels;
   late final List<_Prism> _prisms;
   final OflFixture? _physical;
@@ -121,6 +138,31 @@ class VizProfile {
   late final String mixer;
   late final int pixelCount;
   late final List<List<int>> _mix;
+
+  /// True for a profiled pan and tilt fixture with positive ranges.
+  bool get canAim => _pan != null && _tilt != null && panRange > 0 && tiltRange > 0;
+
+  /// Encodes physical angles to 1-based patched DMX writes. The fixture
+  /// profile and the per-head rig reversal each apply once on the way out.
+  Map<int, int> aimWrites(int address, double pan, double tilt, {required bool reversePan, required bool reverseTilt}) {
+    if (!canAim || address < 1 || address + channels.length - 1 > dmxFrameSize) {
+      throw const FormatException('The fixture has no usable pan and tilt patch.');
+    }
+    final bytes = <int, int>{};
+    void write(int coarse, int? fine, double degrees, double range, bool inverted) {
+      final half = fine == null ? 128 : 32768;
+      final max = 2 * half - 1;
+      final fraction = (degrees / (range * .5)).clamp(-1, 1);
+      final raw = half + ((fraction < 0 ? half : half - 1) * fraction).round();
+      final sent = inverted ? max - raw : raw;
+      bytes[address + coarse] = fine == null ? sent : sent >> 8;
+      if (fine != null) bytes[address + fine] = sent & 255;
+    }
+
+    write(_pan!, _panFine, pan, panRange, _reversePan != reversePan);
+    write(_tilt!, _tiltFine, tilt, tiltRange, _reverseTilt != reverseTilt);
+    return bytes;
+  }
 
   int? _first(List<String> names) {
     for (final name in names) {

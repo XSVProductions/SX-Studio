@@ -8,6 +8,7 @@ import '../../library/fixture_library.dart';
 import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
 import '../../show/text_files.dart';
+import '../../viz/aim.dart';
 import '../../viz/frame.dart';
 import '../../viz/network_input.dart';
 import '../../viz/stream.dart';
@@ -71,6 +72,17 @@ void registerVizRoutes(Engine e) {
       return stream.mint((venueId: req.body.strOrNull('venueId'), rigId: req.body.strOrNull('rigId')), phone: req.fromPhone);
     }),
   );
+  final aim = VizAim(scene: stream.scene, show: e.show, player: () => e.find<LabPlayer>()?.player);
+  e.api.get('/api/viz/selection', (_) => aim.selection);
+  e.api.post('/api/viz/selection/set', (req) => _validate(() => aim.setSelection(req.body)));
+  e.api.post('/api/viz/aim', (req) async {
+    try {
+      return await aim.aim(req.body);
+    } on FormatException catch (error) {
+      throw ToolError(error.message);
+    }
+  });
+  e.api.post('/api/viz/aim/release', (_) => aim.release());
 }
 
 VizInputSettings _readInput(File file) {

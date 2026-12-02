@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -161,6 +162,21 @@ class SxPlayer {
     _commands.send(c);
     _sent++;
     return true;
+  }
+
+  /// Applies or releases the visualiser programmer between output frames.
+  /// Acknowledges receipt on the isolate that owns the outgoing frame.
+  Future<bool> setAimOverride(Map<int, int> channels) async {
+    if (!running || _stopping) return channels.isEmpty;
+    if (channels.entries.any((entry) => entry.key < 1 || entry.key > dmxFrameSize || entry.value < 0 || entry.value > 255)) return false;
+    final reply = ReceivePort();
+    const timeout = Duration(seconds: 1);
+    try {
+      _commands.send((AimOverrideCommand(channels), reply.sendPort, Timeline.now + timeout.inMicroseconds));
+      return await reply.first.timeout(timeout, onTimeout: () => false) == true;
+    } finally {
+      reply.close();
+    }
   }
 
   /// Lights out, pads dark, interface released.
@@ -372,6 +388,12 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     }
     if (m is _SampleFrame) {
       sampleRequested = true;
+      return;
+    }
+    if (m case (final AimOverrideCommand aim, final SendPort reply, final int deadline)) {
+      final allowed = aim.channels.isEmpty || (!lost && !reopening && Timeline.now < deadline);
+      if (allowed) core.apply(aim, now());
+      reply.send(allowed);
       return;
     }
     core.apply(m as PlayerCommand, now());

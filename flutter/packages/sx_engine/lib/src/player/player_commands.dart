@@ -33,6 +33,14 @@ class BlackoutCommand extends PlayerCommand {
   final bool on;
 }
 
+/// Replaces the visualiser programmer's 1-based pan and tilt channel bytes.
+/// An empty map releases the overrides and restores the underlying look.
+class AimOverrideCommand extends PlayerCommand {
+  const AimOverrideCommand(this.channels);
+
+  final Map<int, int> channels;
+}
+
 /// `press <sec>`: toggle a live button (swap pages release the rest of the page).
 class PressCommand extends PlayerCommand {
   const PressCommand(this.sec);

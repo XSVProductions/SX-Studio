@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
@@ -15,6 +15,7 @@ import 'viz_units.dart';
 import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
+part 'viz_aim_actions.dart';
 
 const _tab = 'viz';
 
@@ -69,6 +70,13 @@ class _VizScreenState extends State<VizScreen> {
   var _haze = true;
   var _labels = false;
   final _picked = <VizPick>[];
+  Timer? _selectionPoll;
+  Future<void> _selectionWrite = Future.value();
+  var _selectionEdit = 0;
+  var _readingSelection = false;
+  var _aimBusy = false;
+  var _aimApplied = false;
+  var _aimStatus = '';
 
   /// The last [_active] sent, so a rebuild does not repeat it.
   bool? _sentActive;
@@ -127,6 +135,7 @@ class _VizScreenState extends State<VizScreen> {
   @override
   void dispose() {
     _previewTimer?.cancel();
+    _selectionPoll?.cancel();
     _ticketer.dispose();
     _life.dispose();
     _sub?.cancel();
@@ -152,6 +161,12 @@ class _VizScreenState extends State<VizScreen> {
     if (!force && a == _sentActive) return;
     _sentActive = a;
     _host.setActive(a);
+    if (a) {
+      _selectionPoll ??= Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_readSelection()));
+    } else {
+      _selectionPoll?.cancel();
+      _selectionPoll = null;
+    }
   }
 
   /// For the setup panel, which is an extension and can't call setState.
@@ -187,6 +202,7 @@ class _VizScreenState extends State<VizScreen> {
         _picked.removeWhere((p) => scene.fixture(p) == null);
       });
       if (_dirty) _previewSoon();
+      await _readSelection();
     } on Object catch (e) {
       if (mounted) setState(() => _loading = _why(e, 'The rig could not be read.'));
     }
@@ -252,6 +268,8 @@ class _VizScreenState extends State<VizScreen> {
         final id = m['fixtureId'];
         if (id is! String) return;
         _pick((fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0), additive: m['additive'] == true);
+      case 'aim.target':
+        unawaited(_aimTarget(m));
       case 'stream.ticketNeeded':
         _ticketer.request();
       case 'stream.status':
@@ -282,14 +300,10 @@ class _VizScreenState extends State<VizScreen> {
       }
     });
     _sendSelection();
+    _publishSelection();
   }
 
-  void _sendSelection() => _host.send({
-    'type': 'select.set',
-    'ids': [
-      for (final p in _picked) {'fixtureId': p.fixtureId, 'member': p.member},
-    ],
-  });
+  void _sendSelection() => _host.send({'type': 'select.set', 'ids': _picked.map(vizMemberJson).toList()});
 
   void _setTier(String t) {
     setState(() => _tier = t);
@@ -419,6 +433,7 @@ class _VizScreenState extends State<VizScreen> {
     if (id == _venueId && id != _newVenue) return;
     if (!await _okToLeave()) return;
     if (!mounted) return;
+    if (_tool == 'aim') _setAim(false);
     if (id == _newVenue) return _startNewVenue();
     if (id == _sample) {
       setState(() {
@@ -588,6 +603,7 @@ class _VizScreenState extends State<VizScreen> {
   }
 
   void _setSetup(bool on) {
+    if (on && _tool == 'aim') _setAim(false);
     if (on && _draft == null) {
       unawaited(_startNewVenue());
       return;
@@ -733,6 +749,9 @@ class _VizScreenState extends State<VizScreen> {
             _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
           },
         ),
+        if (!_setup) MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy ? null : () => _setAim(_tool != 'aim')),
+        if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
+        if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
         if (_poppedOut) MiniButton('Bring back', onPressed: _bringBack) else MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _popOut),
         MiniButton('About', onPressed: _about),
@@ -848,6 +867,7 @@ class _VizScreenState extends State<VizScreen> {
                       if (!all) _picked.addAll([for (final f in s.fixtures) f.id]);
                     });
                     _sendSelection();
+                    _publishSelection();
                   },
                 ),
             ],
@@ -957,6 +977,7 @@ class _VizScreenState extends State<VizScreen> {
                   onPressed: () {
                     setState(_picked.clear);
                     _sendSelection();
+                    _publishSelection();
                   },
                 ),
             ],

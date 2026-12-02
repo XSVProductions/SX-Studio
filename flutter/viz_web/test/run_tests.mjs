@@ -33,6 +33,7 @@ const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const gdtfMod = await loadTsModule('src/scene/GdtfFixtureBuilder.ts');
 const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
@@ -1810,6 +1811,202 @@ runTest('Merged venue scene keeps MVR model origins and promotes placed LED wall
   assert.deepEqual(ledMod.resolveVenueScreens(scene.objects, [explicit]).screens, [explicit]);
   const hidden = scene.objects.map((obj) => obj.id === 'wall' ? { ...obj, visible: false } : obj);
   assert.equal(ledMod.resolveVenueScreens(hidden, [explicit]).screens[0].visible, false);
+});
+
+runTest('G9 GDTF fixtures: modelRef validation, articulated pan/tilt pivots, beam origin, restDeg, and procedural fallback', () => {
+  // 1. Strict modelRef validation (upload/<id>.glb|.gltf and /viz/models/ only)
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/head_mesh.glb'), '/viz/models/head_mesh.glb');
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/base.gltf'), '/viz/models/base.gltf');
+  assert.equal(gdtfMod.resolveGdtfModelRef('/viz/models/yoke.glb'), '/viz/models/yoke.glb');
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/../secret.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('https://evil.example/head.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('//evil.example/head.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/bad.obj'), null);
+
+  // 2. Usable GDTF geometry detection
+  assert.equal(gdtfMod.hasUsableGdtfGeometry(null), false);
+  assert.equal(
+    gdtfMod.hasUsableGdtfGeometry({
+      name: 'Empty',
+      position: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      primitive: 'Undefined',
+      children: [],
+    }),
+    false
+  );
+
+  // 3. Full articulated GDTF fixture tree (Base -> Yoke pan -> Head tilt -> Beam origin)
+  const gdtfTree = {
+    name: 'Base',
+    position: [0, 0, 0],
+    rotation: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+    primitive: 'Base1_1',
+    size: [0.34, 0.12, 0.28],
+    children: [
+      {
+        name: 'Yoke',
+        position: [0, -0.12, 0],
+        rotation: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        primitive: 'Yoke',
+        size: [0.36, 0.26, 0.11],
+        axis: { channel: 'pan', direction: [0, 1, 0], restDeg: 0 },
+        children: [
+          {
+            name: 'Head',
+            position: [0, -0.24, 0],
+            rotation: [0, 0, 0, 1],
+            scale: [1, 1, 1],
+            primitive: 'Head',
+            size: [0.22, 0.36, 0.22],
+            axis: { channel: 'tilt', direction: [1, 0, 0], restDeg: 0 },
+            children: [
+              {
+                name: 'Beam',
+                position: [0, -0.18, 0],
+                rotation: [0, 0, 0, 1],
+                scale: [1, 1, 1],
+                size: [0.14, 0.01, 0.14],
+                beamDirection: [0, -1, 0],
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(gdtfMod.hasUsableGdtfGeometry(gdtfTree), true);
+
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    sceneRevision: 1,
+    scene: {
+      venueId: 'v1',
+      rigId: 'r1',
+      name: 'GDTF Test',
+      room: { width: 16, length: 20, height: 4.5, danceFloorWidth: 8, danceFloorLength: 8 },
+      structures: [],
+      models: [
+        {
+          id: 'm_gdtf',
+          name: 'GDTF Beam 350',
+          category: 'moving_head',
+          size: [0.34, 0.54, 0.28],
+          panRangeDeg: 540,
+          tiltRangeDeg: 270,
+          minBeamDeg: 4,
+          maxBeamDeg: 24,
+          maxFlux: 16,
+          rangeM: 18,
+          castsShadow: true,
+          throwsLight: true,
+          pixelCount: 1,
+          mixer: 'cmy',
+          source: 'gdtf',
+          wheel1: [],
+          wheel2: [],
+          gdtf: { name: 'GDTF Beam 350', mode: 'Standard', geometry: gdtfTree },
+        },
+        {
+          id: 'm_fallback',
+          name: 'Legacy Mover',
+          category: 'moving_head',
+          size: [0.3, 0.45, 0.26],
+          panRangeDeg: 540,
+          tiltRangeDeg: 270,
+          minBeamDeg: 6,
+          maxBeamDeg: 26,
+          maxFlux: 14,
+          rangeM: 16,
+          castsShadow: true,
+          throwsLight: true,
+          pixelCount: 1,
+          mixer: 'rgb',
+          source: 'fallback',
+          wheel1: [],
+          wheel2: [],
+        },
+      ],
+      fixtures: [
+        {
+          fixtureId: 'fx_gdtf',
+          member: 0,
+          name: 'GDTF Head 1',
+          modelId: 'm_gdtf',
+          address: 1,
+          groups: [],
+          position: [0, 3.5, 2.0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: true,
+        },
+        {
+          fixtureId: 'fx_fb',
+          member: 0,
+          name: 'Fallback Head 2',
+          modelId: 'm_fallback',
+          address: 20,
+          groups: [],
+          position: [2, 3.5, 2.0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: true,
+        },
+      ],
+      focusPoints: [],
+      cameras: [],
+      diagnostics: [],
+    },
+  });
+
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures(adapted.fixtures);
+  const fxGdtf = rig.byKey.get('fx_gdtf:0');
+  const fxFb = rig.byKey.get('fx_fb:0');
+  assert.ok(fxGdtf && fxFb);
+  assert.equal(fxGdtf.usingGdtf, true);
+  assert.equal(fxGdtf.gdtfAxes.length, 2);
+  assert.equal(fxFb.usingGdtf, false);
+  assert.equal(rig.getGdtfStats().gdtfFixtureCount, 1);
+
+  // Neutral pan=0, tilt=0 -> beam origin = (0, 3.5 - 0.12 - 0.24 - 0.18, 2.0) = (0, 2.96, 2.0), dir = (0, -1, 0)
+  assert.ok(Math.abs(fxGdtf.worldPos.x - 0) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.y - 2.96) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.z - 2.0) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldDir.y - -1) < 1e-4);
+
+  // Tilt +90 deg -> swings beam toward +Z front and pivots beam origin forward by +0.18m in Z
+  const stTilt = new Map([
+    ['fx_gdtf:0', { ...protocol.createDefaultFixtureState(), panRad: 0, tiltRad: Math.PI * 0.5, dimmer: 1 }],
+  ]);
+  rig.update(0, stTilt, true);
+  assert.ok(Math.abs(fxGdtf.worldDir.z - 1) < 1e-4, `expected dir +Z, got ${fxGdtf.worldDir.toArray()}`);
+  assert.ok(Math.abs(fxGdtf.worldPos.y - 3.14) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.z - 2.18) < 1e-4);
+
+  // Pan +90 deg + Tilt +90 deg -> swings beam toward +X
+  const stPanTilt = new Map([
+    ['fx_gdtf:0', { ...protocol.createDefaultFixtureState(), panRad: Math.PI * 0.5, tiltRad: Math.PI * 0.5, dimmer: 1 }],
+  ]);
+  rig.update(0, stPanTilt, true);
+  assert.ok(Math.abs(fxGdtf.worldDir.x - 1) < 1e-4, `expected dir +X, got ${fxGdtf.worldDir.toArray()}`);
+  assert.ok(Math.abs(fxGdtf.worldPos.x - 0.18) < 1e-4);
+
+  // restDeg offset: angle == restDeg produces identity rotation
+  const qRest = gdtfMod.computeAxisRotationQuaternion(
+    { channel: 'tilt', direction: [1, 0, 0], restDeg: 35 },
+    (35 * Math.PI) / 180,
+    { setFromAxisAngle(axis, angle) { return { axis: [axis.x, axis.y, axis.z], angle }; } }
+  );
+  assert.ok(Math.abs(qRest.angle) < 1e-6);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

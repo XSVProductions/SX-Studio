@@ -10,6 +10,7 @@ import 'package:xml/xml.dart';
 
 import '../show/text_files.dart';
 import 'exchange_archive.dart';
+import 'gdtf_geometry.dart';
 import 'model_store.dart';
 
 typedef GdtfColor = ({int low, int high, List<double> rgb});
@@ -30,6 +31,7 @@ class VizGdtf {
     this.lumens,
     this.kilograms,
     this.watts,
+    this.geometry,
     this.meshes = const {},
   });
 
@@ -116,6 +118,7 @@ class VizGdtf {
       mode: modeName,
       modelNames: modelNames,
       meshes: meshes,
+      geometry: VizGdtfGeometry.read(geometry, body, models, selected, meshes),
       size: length == null || width == null || height == null ? null : (x: length, y: height, z: width),
       beam: _positive(beam?.getAttribute('BeamAngle'), 160),
       lumens: _positive(beam?.getAttribute('LuminousFlux'), 10000000),
@@ -135,6 +138,7 @@ class VizGdtf {
   final List<GdtfPrism> prisms;
   final List<String> modelNames;
   final Map<String, String> meshes;
+  final VizGdtfGeometry? geometry;
 
   static double? _positive(String? text, double max) {
     final n = double.tryParse(text ?? '');

@@ -234,6 +234,7 @@ class VizProfile {
         'weightKg': ?fixture.kilograms,
         'powerWatts': ?fixture.watts,
         'meshes': fixture.meshes,
+        'geometry': ?fixture.geometry?.toJson(panRange: _pan == null ? 0 : panRange, tiltRange: _tilt == null ? 0 : tiltRange),
       },
     'wheel1': _wheels.isEmpty ? [] : _wheels[0].appearance,
     'wheel2': _wheels.length < 2 ? [] : _wheels[1].appearance,

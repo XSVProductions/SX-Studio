@@ -152,6 +152,41 @@ export interface ProtocolVenueObject {
   visible?: boolean;
 }
 
+export type LedScreenMode = 'pixels' | 'image' | 'video' | 'pattern';
+export type LedScreenPattern = 'spectrum' | 'wave' | 'bars' | 'grid' | 'logo';
+
+export interface LedScreenSpec {
+  id: string;
+  name: string;
+  position: Vec3;
+  rotation: Quaternion;
+  width: number;
+  height: number;
+  cols?: number;
+  rows?: number;
+  cabinetCols?: number;
+  cabinetRows?: number;
+  mode?: LedScreenMode;
+  pattern?: LedScreenPattern;
+  mediaUrl?: string | null;
+  pixels?: Vec3[];
+  brightness?: number;
+  lightRoom?: boolean;
+  visible?: boolean;
+}
+
+export interface ScreenSetMessage {
+  type: 'screen.set';
+  screens?: LedScreenSpec[];
+  screenId?: string;
+  mode?: LedScreenMode;
+  pattern?: LedScreenPattern;
+  mediaUrl?: string | null;
+  pixels?: Vec3[];
+  brightness?: number;
+  lightRoom?: boolean;
+}
+
 export interface ProtocolSceneBody {
   venueId: string | null;
   rigId: string | null;
@@ -166,6 +201,7 @@ export interface ProtocolSceneBody {
   structures: ProtocolStructure[];
   objects?: ProtocolVenueObject[];
   crowdDensity?: CrowdDensityPreset | number;
+  screens?: LedScreenSpec[];
   fixtures: ProtocolFixturePlacement[];
   models: ProtocolFixtureModel[];
   focusPoints: Array<{ id: string; name: string; position: Vec3 }>;
@@ -331,7 +367,8 @@ export type InboundMessage =
   | MediaSnapshotMessage
   | MediaRecordMessage
   | CameraPathMessage
-  | ViewPresentationMessage;
+  | ViewPresentationMessage
+  | ScreenSetMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -612,6 +649,7 @@ export interface VenueSceneSpec {
   props?: StructurePropSpec[];
   objects?: VenueObjectSpec[];
   crowdDensity?: CrowdDensityPreset | number;
+  screens?: LedScreenSpec[];
   focusPoints?: FocusPointSpec[];
   cameras?: ProtocolCameraSpec[];
   fixtures: FixtureSpec[];
@@ -666,14 +704,14 @@ export function normalizeModelFlux(rawFlux: number): number {
 export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
   const s = envelope.scene;
   const modelsById = new Map<string, ProtocolFixtureModel>();
-  for (const m of s.models) {
+  for (const m of s.models ?? []) {
     modelsById.set(m.id, m);
   }
 
   const trusses: TrussSpec[] = [];
   const props: StructurePropSpec[] = [];
 
-  for (const st of s.structures) {
+  for (const st of s.structures ?? []) {
     const [sx, sy, sz] = st.size;
     if (st.kind === 'truss' || st.kind === 'pipe' || st.kind === 'totem') {
       const isVertical = st.kind === 'totem' || (sy > sx && sy > sz);
@@ -797,6 +835,36 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
         .filter((o) => o.modelRef.length > 0)
     : [];
 
+  const screens: LedScreenSpec[] = Array.isArray(s.screens)
+    ? s.screens
+        .filter((sc) => sc && typeof sc.id === 'string' && Array.isArray(sc.position))
+        .map((sc) => ({
+          id: sc.id,
+          name: typeof sc.name === 'string' ? sc.name : sc.id,
+          position: [sc.position[0], sc.position[1], sc.position[2]] as Vec3,
+          rotation:
+            Array.isArray(sc.rotation) && sc.rotation.length === 4
+              ? ([sc.rotation[0], sc.rotation[1], sc.rotation[2], sc.rotation[3]] as Quaternion)
+              : ([0, 0, 0, 1] as Quaternion),
+          width: Math.max(0.4, Number(sc.width) || 4.0),
+          height: Math.max(0.3, Number(sc.height) || 2.25),
+          cols: sc.cols ? Math.max(2, Math.min(256, Math.round(sc.cols))) : 48,
+          rows: sc.rows ? Math.max(2, Math.min(128, Math.round(sc.rows))) : 24,
+          cabinetCols: sc.cabinetCols,
+          cabinetRows: sc.cabinetRows,
+          mode: sc.mode ?? 'pattern',
+          pattern: sc.pattern ?? 'spectrum',
+          mediaUrl: sc.mediaUrl ?? null,
+          pixels: Array.isArray(sc.pixels) ? sc.pixels : undefined,
+          brightness:
+            typeof sc.brightness === 'number' && Number.isFinite(sc.brightness)
+              ? Math.max(0, Math.min(2.5, sc.brightness))
+              : 1.35,
+          lightRoom: sc.lightRoom !== false,
+          visible: sc.visible !== false,
+        }))
+    : [];
+
   return {
     venueId: s.venueId,
     rigId: s.rigId,
@@ -809,6 +877,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     props,
     objects,
     crowdDensity: s.crowdDensity,
+    screens,
     focusPoints: (s.focusPoints ?? []).map((fp) => ({
       id: fp.id,
       name: fp.name,

@@ -26,6 +26,7 @@ import {
   type HostMode,
   type InboundMessage,
   type LabelMode,
+  type LedScreenSpec,
   type PerfMessage,
   type QualityTier,
   type RequestedTier,
@@ -38,6 +39,7 @@ import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
 import { VenueObjectsManager } from './scene/VenueObjects';
+import { LedScreenSystem, type ScreenPatch } from './scene/LedScreenSystem';
 import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import {
@@ -149,6 +151,7 @@ class VizApp {
   private envMap: THREE.Texture | null = null;
   private venue: VenueScene | null = null;
   private venueObjects: VenueObjectsManager | null = null;
+  private ledScreens: LedScreenSystem | null = null;
   private rig: FixtureRig | null = null;
   private lightSystem: StageLightSystem | null = null;
   private beams: VolumetricBeams | null = null;
@@ -402,6 +405,7 @@ class VizApp {
         crowdCount: this.venueObjects?.getCrowdInstanceCount() ?? 0,
         mirrorBallCount: this.venueObjects?.getMirrorBallCount() ?? 0,
         mirrorBallSparkles: this.venueObjects?.getActiveSparkleCount() ?? 0,
+        ledScreens: this.ledScreens?.getStats() ?? null,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -465,6 +469,13 @@ class VizApp {
       },
       setCrowdDensity: (density: CrowdDensityPreset | number) => {
         this.setCrowdDensity(density);
+      },
+      setScreens: (screens: LedScreenSpec[]) => {
+        this.currentSceneSpec = { ...this.currentSceneSpec, screens };
+        this.ledScreens?.loadScreens(screens, this.tier);
+      },
+      updateScreen: (patch: ScreenPatch) => {
+        this.ledScreens?.applyPatch(patch);
       },
     };
 
@@ -601,6 +612,19 @@ class VizApp {
       this.setCrowdDensity(venueSpec.crowdDensity);
     }
 
+    this.ledScreens = new LedScreenSystem({
+      onPatchMaterials: (mats) => this.lightSystem?.patchMaterials(mats),
+      onContentChanged: () => {
+        if (this.venue) this.venue.sceneVersion++;
+        this.lightSystem?.shadowAtlas.invalidateAll();
+      },
+    });
+    this.scene.add(this.ledScreens.group);
+    this.scene.add(this.ledScreens.lightsGroup);
+    if (venueSpec.screens && venueSpec.screens.length > 0) {
+      this.ledScreens.loadScreens(venueSpec.screens, this.tier);
+    }
+
     this.beams = new VolumetricBeams(this.lightSystem);
     this.beams.setRoomBounds(this.venue.getRoomBounds());
     this.beams.setHaze(this.haze);
@@ -665,6 +689,7 @@ class VizApp {
         getAimableObjects: () => [
           ...(this.venue?.getAimableObjects() ?? []),
           ...(this.venueObjects?.getAimableObjects() ?? []),
+          ...(this.ledScreens?.getAimableObjects() ?? []),
         ],
         getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
         getSelectedFixtures: () => this.getSelectedFixtureInstances(),
@@ -717,6 +742,9 @@ class VizApp {
       if (spec.crowdDensity !== undefined) {
         this.setCrowdDensity(spec.crowdDensity);
       }
+    }
+    if (this.ledScreens) {
+      this.ledScreens.loadScreens(spec.screens ?? [], this.tier);
     }
 
     if (this.floorReflector) {
@@ -776,6 +804,7 @@ class VizApp {
     if (this.venue) {
       this.venueObjects?.setTier(nextTier, this.venue.getRoomBounds());
     }
+    this.ledScreens?.setTier(nextTier);
     this.floorReflector?.setTier(nextTier);
     this.post.setTier(nextTier, drawW, drawH);
     this.post.setExposure(this.exposure);
@@ -1043,6 +1072,26 @@ class VizApp {
       }
       case 'view.presentation': {
         this.setPresentationMode(msg.enabled);
+        break;
+      }
+      case 'screen.set': {
+        if (msg.screens) {
+          this.currentSceneSpec = {
+            ...this.currentSceneSpec,
+            screens: msg.screens,
+          };
+          this.ledScreens?.loadScreens(msg.screens, this.tier);
+        } else {
+          this.ledScreens?.applyPatch({
+            screenId: msg.screenId,
+            mode: msg.mode,
+            pattern: msg.pattern,
+            mediaUrl: msg.mediaUrl,
+            pixels: msg.pixels,
+            brightness: msg.brightness,
+            lightRoom: msg.lightRoom,
+          });
+        }
         break;
       }
     }
@@ -1500,6 +1549,7 @@ class VizApp {
         this.venue.getRoomBounds()
       );
     }
+    this.ledScreens?.update(dt, this.elapsedSec);
 
     if (
       this.floorReflector?.isEnabled() &&

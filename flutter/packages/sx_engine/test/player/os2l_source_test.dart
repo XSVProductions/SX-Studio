@@ -49,9 +49,11 @@ void main() {
     vdj.write('{"evt":"beat","change":false,"pos":12,"bpm":128.0,"strength":10}');
     det.write('{"evt":"btn","name":"STROBE","state":"on"}');
     await settle();
+    // two sockets: either may arrive first. The detector's beat is dropped,
+    // its button is not.
     expect(got, hasLength(2));
-    expect(got.first, contains('128.0'));
-    expect(got.last, contains('btn'));
+    expect(got.where((m) => m.contains('128.0')), hasLength(1));
+    expect(got.where((m) => m.contains('btn')), hasLength(1));
     // VirtualDJ leaves: the detector has the beat again
     vdj.destroy();
     await settle();

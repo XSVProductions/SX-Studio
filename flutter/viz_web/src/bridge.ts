@@ -10,6 +10,7 @@ import {
   type LedScreenMode,
   type LedScreenPattern,
   type LedScreenSpec,
+  type LaserPattern,
   type MountKind,
   type OutboundMessage,
   type PreviewGhostItem,
@@ -69,6 +70,9 @@ declare global {
       updateScreen?: (
         patch: import('./scene/LedScreenSystem').ScreenPatch
       ) => void;
+      setAtmosphere?: (
+        patch: import('./lighting/AtmosphereEffects').AtmospherePatch
+      ) => void;
     };
   }
 }
@@ -126,6 +130,7 @@ const VALID_SCREEN_PATTERNS = new Set<LedScreenPattern>([
   'grid',
   'logo',
 ]);
+const VALID_LASER_PATTERNS = new Set<LaserPattern>(['fan', 'sheet', 'tunnel']);
 const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
@@ -709,6 +714,41 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
           });
         }
         out.screens = screens;
+      }
+      return out;
+    }
+    case 'atmosphere.set': {
+      const out: InboundMessage = { type: 'atmosphere.set' };
+      const parseLevel = (val: unknown): number | undefined => {
+        if (typeof val === 'boolean') return val ? 1 : 0;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          return Math.max(0, Math.min(1, val));
+        }
+        return undefined;
+      };
+      if (typeof obj.hazerAuto === 'boolean') out.hazerAuto = obj.hazerAuto;
+      const hazerOut = parseLevel(obj.hazerOutput);
+      if (hazerOut !== undefined) out.hazerOutput = hazerOut;
+      const lowFog = parseLevel(obj.lowFog);
+      if (lowFog !== undefined) out.lowFog = lowFog;
+      const co2 = parseLevel(obj.co2);
+      if (co2 !== undefined) out.co2 = co2;
+      const sparkulars = parseLevel(obj.sparkulars);
+      if (sparkulars !== undefined) out.sparkulars = sparkulars;
+      const lasers = parseLevel(obj.lasers);
+      if (lasers !== undefined) out.lasers = lasers;
+      if (
+        typeof obj.laserPattern === 'string' &&
+        VALID_LASER_PATTERNS.has(obj.laserPattern as LaserPattern)
+      ) {
+        out.laserPattern = obj.laserPattern as LaserPattern;
+      }
+      if (isFiniteTuple3(obj.laserColor)) {
+        out.laserColor = [
+          Math.max(0, Math.min(1, obj.laserColor[0])),
+          Math.max(0, Math.min(1, obj.laserColor[1])),
+          Math.max(0, Math.min(1, obj.laserColor[2])),
+        ];
       }
       return out;
     }

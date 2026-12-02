@@ -37,6 +37,8 @@ const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
+const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
+
 let passed = 0;
 let failed = 0;
 
@@ -1674,6 +1676,69 @@ runTest('G6 LED walls and screens: media URL validation, pixel-map bounce color,
     mediaUrl: 'https://evil.example/hack.png',
   });
   assert.equal(blockedUrlMsg.mediaUrl, undefined);
+});
+
+runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atmosphere.set bridge validation', () => {
+  // 1. Hazer fixture detection reads live DMX dimmer from haze machines only
+  const fixtures = [
+    { fixtureId: 'mh_1', member: 0, name: 'Hybrid Spot 1', modelId: 'spot_1' },
+    { fixtureId: 'fx_hazer', member: 0, name: 'MDG ATMe Hazer', modelId: 'hazer_atme' },
+    { fixtureId: 'fx_fog2', member: 0, name: 'Stage Fogger', modelId: 'antari_z' },
+  ];
+  const states = new Map([
+    ['mh_1:0', { dimmer: 1.0 }],
+    ['fx_hazer:0', { dimmer: 0.78 }],
+    ['fx_fog2:0', { dimmer: 0.35 }],
+  ]);
+  const hazer = atmosMod.detectHazerFixtureOutput(fixtures, states);
+  assert.equal(hazer.found, 2);
+  assert.ok(Math.abs(hazer.output - 0.78) < 1e-5);
+
+  // Non-hazer rig returns found=0
+  const none = atmosMod.detectHazerFixtureOutput([fixtures[0]], states);
+  assert.equal(none.found, 0);
+  assert.equal(none.output, 0);
+
+  // 2. Smooth haze accumulation rises faster than it dissipates
+  let density = 0.1;
+  for (let i = 0; i < 10; i++) {
+    density = atmosMod.stepHazerDensity(density, 1.0, 0.25);
+  }
+  assert.ok(density > 0.5, `expected hazer rise > 0.5, got ${density}`);
+  const afterPump = density;
+  for (let i = 0; i < 10; i++) {
+    density = atmosMod.stepHazerDensity(density, 0.0, 0.25);
+  }
+  assert.ok(density < afterPump && density > 0.3, `expected gentle dissipation, got ${density}`);
+
+  // 3. Bridge validates atmosphere.set inbound message
+  const msg = bridge.validateInboundMessage({
+    type: 'atmosphere.set',
+    hazerAuto: true,
+    hazerOutput: 1.4,
+    lowFog: true,
+    co2: 0.85,
+    sparkulars: true,
+    lasers: 0.9,
+    laserPattern: 'tunnel',
+    laserColor: [0.1, 1.2, -0.2],
+  });
+  assert.deepEqual(msg, {
+    type: 'atmosphere.set',
+    hazerAuto: true,
+    hazerOutput: 1,
+    lowFog: 1,
+    co2: 0.85,
+    sparkulars: 1,
+    lasers: 0.9,
+    laserPattern: 'tunnel',
+    laserColor: [0.1, 1, 0],
+  });
+  const badPat = bridge.validateInboundMessage({
+    type: 'atmosphere.set',
+    laserPattern: 'invalid',
+  });
+  assert.equal(badPat.laserPattern, undefined);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

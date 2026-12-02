@@ -346,6 +346,20 @@ export interface CameraPathMessage {
   loop?: boolean;
 }
 
+export type LaserPattern = 'fan' | 'sheet' | 'tunnel';
+
+export interface AtmosphereSetMessage {
+  type: 'atmosphere.set';
+  hazerAuto?: boolean;
+  hazerOutput?: number;
+  lowFog?: number;
+  co2?: number;
+  sparkulars?: number;
+  lasers?: number;
+  laserPattern?: LaserPattern;
+  laserColor?: Vec3;
+}
+
 export interface ViewPresentationMessage {
   type: 'view.presentation';
   enabled: boolean;
@@ -368,7 +382,8 @@ export type InboundMessage =
   | MediaRecordMessage
   | CameraPathMessage
   | ViewPresentationMessage
-  | ScreenSetMessage;
+  | ScreenSetMessage
+  | AtmosphereSetMessage;
 
 export interface ReadyMessage {
   type: 'ready';

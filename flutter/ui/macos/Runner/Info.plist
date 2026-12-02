@@ -28,6 +28,18 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- The visualiser's WKWebView loads the app's IPv4 loopback server. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>127.0.0.1</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<!-- Draw with Skia. Impeller, Flutter's default since 3.47, stutters and
 	     flickers on Intel Macs (flutter/flutter#191538), and Flutter no longer
 	     tests on them. The two measure the same on Apple silicon. -->

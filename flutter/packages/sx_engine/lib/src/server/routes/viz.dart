@@ -18,6 +18,7 @@ import '../../viz/network_input.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
 import '../engine.dart';
+import 'viz_aim_points.dart';
 
 /// Registers the venue library and the SX Player's read-only visual feed.
 void registerVizRoutes(Engine e) {
@@ -111,6 +112,7 @@ void registerVizRoutes(Engine e) {
     }),
   );
   final aim = VizAim(scene: stream.scene, show: e.show, player: () => e.find<LabPlayer>()?.player);
+  registerVizAimPointRoutes(e, aim);
   e.api.get('/api/viz/selection', (_) => aim.selection);
   e.api.post('/api/viz/selection/set', (req) => _validate(() => aim.setSelection(req.body)));
   e.api.post('/api/viz/aim', (req) async {

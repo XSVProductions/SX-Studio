@@ -161,6 +161,8 @@ class _AimPointEditorState extends State<AimPointEditor> {
       case 'stream.status' when const {'connected', 'live', 'idle'}.contains(message['state']):
         _ticketer.connected();
       case 'aim.target' when !_loading && !_busy && message['commit'] == true:
+        // Calibration also sends an event with the nudge relative to the mark.
+        if (_calibrating && message['nudge'] == true) return;
         try {
           final target = vizVector(message, 'target');
           if (_calibrating && (message['surface'] != 'floor' || target.y.abs() > .05)) {

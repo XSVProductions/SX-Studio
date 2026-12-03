@@ -78,11 +78,19 @@ void main() {
       });
       await tester.pumpAndSettle();
       events.add({
+        'type': 'aim.target',
+        'commit': true,
+        'surface': 'floor',
+        'target': [.15, 0, 2],
+        'nudge': true,
+      });
+      events.add({
         'type': 'aim.calibration',
         'action': 'nudge',
         'offsetM': [.15, 0, 0],
       });
       await tester.pumpAndSettle();
+      expect(previews.last['target'], [0, 0, 2]);
       expect(previews.last['offsetM'], [.15, 0, 0]);
       await tester.tap(confirm);
       await tester.pumpAndSettle();

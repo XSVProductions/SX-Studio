@@ -619,10 +619,12 @@ class VizApp {
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         if (this.offlineTracer?.isRunning()) {
+          ev.preventDefault();
           this.cancelOfflineRender();
           return;
         }
         if (this.renderModalEl?.style.display === 'flex') {
+          ev.preventDefault();
           this.hideRenderModal();
           return;
         }
@@ -1691,6 +1693,9 @@ class VizApp {
   }
 
   private handleAimHit(hit: AimHitResult, commit: boolean, nudge = false): void {
+    if (this.aimInteractionMode === 'calibrate' && !nudge) {
+      this.aimTool?.setCalibrationOrigin(hit.target);
+    }
     const targetFixtures = this.getAimTargetFixtures();
     const keys = targetFixtures.map((fx) => ({
       fixtureId: fx.spec.fixtureId,
@@ -3177,6 +3182,7 @@ class VizApp {
       halfFloatSupported: this.caps.halfFloatRenderTarget,
       excludeFromPathTrace: excludeSet,
       previewCanvas: this.renderPreviewCanvas,
+      browserDownload: this.hostMode !== 'webview',
       onProgress: (msg) => {
         this.bridge.send(msg);
         if (this.renderBarEl) {
@@ -3212,9 +3218,7 @@ class VizApp {
         const secs = (res.elapsedMs / 1000).toFixed(1);
         this.renderMetaEl.textContent = `Complete: ${res.samplesRendered} samples in ${secs}s`;
       }
-      this.showTransientToast(
-        res.media ? `Render saved: ${res.media.filename}` : 'Render complete'
-      );
+      this.showTransientToast(this.hostMode === 'webview' ? 'Render ready to save' : 'Render complete');
     } else {
       if (this.renderCancelBtn) {
         this.renderCancelBtn.textContent = 'Close';
@@ -3422,6 +3426,7 @@ class VizApp {
     const visible =
       this.mode === 'setup' &&
       hasSelection &&
+      !this.aimMode &&
       !this.presentationMode &&
       !this.contextLost;
     this.keysPanelEl.style.display = visible ? 'flex' : 'none';
@@ -3515,7 +3520,7 @@ class VizApp {
 
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Shift') this.shiftHeld = true;
-      if (isTyping(ev.target)) return;
+      if (ev.defaultPrevented || isTyping(ev.target) || this.renderModalEl?.style.display === 'flex') return;
 
       if (ev.key === 'Escape' && this.presentationMode) {
         this.setPresentationMode(false);
@@ -3537,7 +3542,7 @@ class VizApp {
         return;
       }
 
-      if (this.mode === 'setup' && this.setupTools?.hasSelection()) {
+      if (this.mode === 'setup' && !this.aimMode && this.setupTools?.hasSelection()) {
         const nudgeKey =
           ev.key === 'ArrowUp' ||
           ev.key === 'ArrowDown' ||

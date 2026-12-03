@@ -73,6 +73,7 @@ export interface OfflineRenderContext {
   previewCanvas: HTMLCanvasElement;
   onProgress: (msg: RenderProgressMessage) => void;
   onExportChunk: (chunk: MediaExportChunk) => void;
+  browserDownload: boolean;
   /** Optional fallback raster frame renderer if WebGLPathTracer cannot compile on a constrained GPU */
   renderFallbackRaster: (camera: THREE.PerspectiveCamera) => void;
 }
@@ -630,6 +631,18 @@ export class OfflinePathTracer {
     let engine: 'pathtracer' | 'montecarlo-fallback' = 'pathtracer';
     let samplesRendered = 0;
     let framesRendered = 0;
+    const cancelled = (): OfflineRenderResult => {
+      emitProgress('cancelled', Math.max(1, framesRendered), 0, 'Render cancelled');
+      return {
+        jobId: spec.jobId,
+        kind: spec.kind,
+        status: 'cancelled',
+        engine,
+        samplesRendered,
+        framesRendered,
+        elapsedMs: Math.round(performance.now() - startMs),
+      };
+    };
 
     try {
       // Configure renderer drawing buffer to requested offline output resolution
@@ -974,6 +987,10 @@ export class OfflinePathTracer {
         ctx.beams.setTier(prevTier);
       }
 
+      if (!this.cancelRequested) {
+        emitProgress('encoding', totalFrames, spec.samples, 'Encoding output');
+        await nextFrame();
+      }
       if (this.cancelRequested) {
         if (recorder && recorder.state !== 'inactive') {
           try {
@@ -983,22 +1000,10 @@ export class OfflinePathTracer {
         if (clipStream) {
           for (const t of clipStream.getTracks()) t.stop();
         }
-        emitProgress('cancelled', Math.max(1, framesRendered), 0, 'Render cancelled');
-        return {
-          jobId: spec.jobId,
-          kind: spec.kind,
-          status: 'cancelled',
-          engine,
-          samplesRendered,
-          framesRendered,
-          elapsedMs: Math.round(performance.now() - startMs),
-        };
+        return cancelled();
       }
 
       // Encode and emit chunked media.export (with jobId for C16 engine save path)
-      emitProgress('encoding', totalFrames, spec.samples, 'Encoding output...');
-      await nextFrame();
-
       let media: RecordedMediaSummary | undefined;
       if (!isClip) {
         const dataUrl = previewCanvas.toDataURL('image/png');
@@ -1018,7 +1023,7 @@ export class OfflinePathTracer {
           spec.jobId
         );
         for (const ch of chunks) ctx.onExportChunk(ch);
-        triggerBrowserDownload(base64ToBlob(dataBase64, 'image/png'), filename);
+        if (ctx.browserDownload) triggerBrowserDownload(base64ToBlob(dataBase64, 'image/png'), filename);
         media = {
           exportId,
           jobId: spec.jobId,
@@ -1051,6 +1056,7 @@ export class OfflinePathTracer {
         const filename = `sx-render-${spec.kind}-${formatTimestamp()}.${ext}`;
         const exportId = makeExportId('render');
         const dataBase64 = await blobToBase64(blob);
+        if (this.cancelRequested) return cancelled();
         const chunks = splitBase64IntoExportChunks(
           exportId,
           'video',
@@ -1062,7 +1068,7 @@ export class OfflinePathTracer {
           spec.jobId
         );
         for (const ch of chunks) ctx.onExportChunk(ch);
-        triggerBrowserDownload(blob, filename);
+        if (ctx.browserDownload) triggerBrowserDownload(blob, filename);
         media = {
           exportId,
           jobId: spec.jobId,

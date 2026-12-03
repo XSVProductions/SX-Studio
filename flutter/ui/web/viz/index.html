@@ -547,6 +547,220 @@
         bottom: auto;
       }
     }
+    #viz-transform-label {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      padding: 5px 11px;
+      border-radius: 7px;
+      background: rgba(13, 17, 25, 0.92);
+      border: 1px solid rgba(163, 230, 53, 0.72);
+      color: #ecfccb;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      pointer-events: none;
+      white-space: nowrap;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+      z-index: 20;
+    }
+    #viz-gizmo-tooltip {
+      position: absolute;
+      top: 46px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+      font-size: 11px;
+      font-weight: 600;
+      pointer-events: none;
+      white-space: nowrap;
+      z-index: 19;
+    }
+    #viz-keys-panel {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      width: 248px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(13, 17, 25, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.52);
+      color: #e2e8f0;
+      font-size: 11px;
+      z-index: 17;
+    }
+    #viz-keys-panel.collapsed {
+      width: auto;
+      padding: 0;
+      border: none;
+      background: transparent;
+      box-shadow: none;
+    }
+    .keys-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .keys-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #f8fafc;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .keys-toggle-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(15, 23, 42, 0.88);
+      color: #cbd5e1;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .keys-toggle-btn:hover {
+      background: rgba(51, 65, 85, 0.9);
+      color: #ffffff;
+    }
+    .keys-body {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #viz-keys-panel.collapsed .keys-body,
+    #viz-keys-panel.collapsed .keys-title {
+      display: none;
+    }
+    .keys-section {
+      font-size: 10px;
+      font-weight: 700;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-top: 3px;
+    }
+    .keys-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 3px;
+      border-radius: 4px;
+      cursor: help;
+    }
+    .keys-row:hover {
+      background: rgba(148, 163, 184, 0.14);
+    }
+    .keys-kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      color: #bef264;
+      white-space: nowrap;
+    }
+    .keys-desc {
+      font-size: 10.5px;
+      color: #cbd5e1;
+      text-align: right;
+    }
+    #viz-calibration-overlay {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      width: 264px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: rgba(15, 20, 30, 0.94);
+      border: 1px solid rgba(245, 158, 11, 0.72);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.62);
+      color: #f8fafc;
+      font-size: 11.5px;
+      z-index: 22;
+    }
+    .calib-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fde68a;
+      letter-spacing: 0.02em;
+    }
+    .calib-sub {
+      font-size: 10.5px;
+      color: #cbd5e1;
+      line-height: 1.35;
+    }
+    .calib-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      color: #e2e8f0;
+      background: rgba(30, 41, 59, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 6px;
+      padding: 6px 8px;
+      line-height: 1.45;
+      white-space: pre-line;
+    }
+    .calib-nudge-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+    .calib-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 5px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .calib-btn:hover {
+      background: rgba(51, 65, 85, 0.95);
+      color: #ffffff;
+    }
+    .calib-btn.active {
+      border-color: rgba(245, 158, 11, 0.85);
+      background: rgba(245, 158, 11, 0.24);
+      color: #fef3c7;
+    }
+    .calib-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .calib-confirm-btn {
+      flex: 1;
+      appearance: none;
+      border: 1px solid rgba(163, 230, 53, 0.88);
+      background: rgba(163, 230, 53, 0.24);
+      color: #ecfccb;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .calib-confirm-btn:hover {
+      background: rgba(163, 230, 53, 0.36);
+    }
   </style>
 </head>
 <body>
@@ -558,6 +772,10 @@
       <span id="viz-fallback-text">2D plan fallback active</span>
     </div>
     <div id="viz-aim-readout"></div>
+    <div id="viz-transform-label" aria-live="polite"></div>
+    <div id="viz-gizmo-tooltip" aria-live="polite"></div>
+    <div id="viz-keys-panel" role="region" aria-label="Setup keyboard and mouse help"></div>
+    <div id="viz-calibration-overlay" role="dialog" aria-label="Floor calibration check"></div>
     <div id="viz-status-pill" aria-live="polite"></div>
     <div id="viz-haze-bar" role="group" aria-label="Haze density"></div>
     <div id="viz-media-bar" role="group" aria-label="Capture and presentation"></div>

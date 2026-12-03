@@ -468,6 +468,32 @@ export class VenueObjectsManager {
     return [this.objectsGroup];
   }
 
+  public getObjectTarget(
+    objectId: string
+  ): { group: THREE.Object3D; spec: VenueObjectSpec } | null {
+    const spec = this.currentObjects.find((o) => o.id === objectId && o.visible);
+    if (!spec) return null;
+    const group =
+      this.objectsGroup.children.find(
+        (c) => c.userData?.venueObjectId === objectId
+      ) ?? null;
+    if (!group) return null;
+    return { group, spec };
+  }
+
+  public updateObjectPose(
+    objectId: string,
+    position: Vec3,
+    rotation: [number, number, number, number]
+  ): void {
+    const spec = this.currentObjects.find((o) => o.id === objectId);
+    if (spec) {
+      spec.position = [...position] as Vec3;
+      spec.rotation = [...rotation] as [number, number, number, number];
+    }
+    this.callbacks.onContentChanged();
+  }
+
   public getPendingLoads(): number {
     return this.pendingLoads;
   }

@@ -46,10 +46,12 @@ export class CameraRig {
     this.controls.dampingFactor = 0.1;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
+    // Zoom directly toward cursor/pinch point so user can reach any corner or far wall cleanly
+    this.controls.zoomToCursor = true;
     this.controls.rotateSpeed = 0.72;
-    this.controls.panSpeed = 0.75;
-    this.controls.zoomSpeed = 0.9;
-    this.controls.minDistance = 1.2;
+    this.controls.panSpeed = 0.85;
+    this.controls.zoomSpeed = 1.05;
+    this.controls.minDistance = 0.6;
     this.controls.maxDistance = 30.0;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.minPolarAngle = 0.04;
@@ -276,14 +278,86 @@ export class CameraRig {
     this.clampBounds();
   }
 
+  public getBounds(): RoomBounds {
+    return { ...this.bounds };
+  }
+
+  /**
+   * Smoothly flies the orbit target to a clicked world point (double-click in Setup Mode),
+   * pulling the camera closer if far away while keeping the target strictly inside the room.
+   */
+  public flyTargetTo(point: Vec3, animate = true): void {
+    const b = this.bounds;
+    const margin = 0.25;
+    const endTarget = new THREE.Vector3(
+      THREE.MathUtils.clamp(point[0], b.minX + margin, b.maxX - margin),
+      THREE.MathUtils.clamp(point[1], b.minY + 0.08, b.maxY - 0.2),
+      THREE.MathUtils.clamp(point[2], b.minZ + margin, b.maxZ - margin)
+    );
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const maxFlyDist = Math.min(offset.length(), 6.5);
+    if (offset.lengthSq() < 0.01) {
+      offset.set(0, 1.4, -3.5);
+    } else {
+      offset.setLength(Math.max(1.8, maxFlyDist));
+    }
+    const endPos = endTarget.clone().add(offset);
+    endPos.y = Math.max(b.minY + 0.45, Math.min(b.maxY - 0.2, endPos.y));
+
+    if (!animate) {
+      this.transition = null;
+      this.camera.position.copy(endPos);
+      this.controls.target.copy(endTarget);
+      this.clampBounds();
+      this.controls.update();
+      return;
+    }
+    this.transition = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget,
+      elapsed: 0,
+      duration: 0.34,
+    };
+  }
+
+  /**
+   * Slides camera and orbit target horizontally over the floor plane (WASD keys, Shift faster),
+   * keeping the orbit target strictly inside the room.
+   */
+  public slideOnFloor(forwardInput: number, rightInput: number, dt: number, fast: boolean): void {
+    if (Math.abs(forwardInput) < 1e-4 && Math.abs(rightInput) < 1e-4) return;
+    this.transition = null;
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    forward.y = 0;
+    if (forward.lengthSq() < 1e-4) {
+      forward.set(0, 0, 1);
+    } else {
+      forward.normalize();
+    }
+    const right = new THREE.Vector3().crossVectors(forward, THREE.Object3D.DEFAULT_UP).normalize();
+    const speedMps = fast ? 11.5 : 4.6;
+    const move = new THREE.Vector3()
+      .addScaledVector(forward, forwardInput)
+      .addScaledVector(right, rightInput);
+    if (move.lengthSq() > 1) move.normalize();
+    move.multiplyScalar(speedMps * Math.max(0.001, Math.min(0.1, dt)));
+
+    this.controls.target.add(move);
+    this.camera.position.add(move);
+    this.clampBounds();
+  }
+
   public dispose(): void {
     this.controls.dispose();
   }
 
   private clampBounds(): void {
     const b = this.bounds;
-    const margin = 0.5;
-    // Keep orbit target strictly inside the room
+    const margin = 0.25;
+    // Keep orbit target strictly inside the room while allowing reach right up to far walls
     this.controls.target.x = THREE.MathUtils.clamp(
       this.controls.target.x,
       b.minX + margin,
@@ -291,8 +365,8 @@ export class CameraRig {
     );
     this.controls.target.y = THREE.MathUtils.clamp(
       this.controls.target.y,
-      b.minY + 0.1,
-      b.maxY - 0.3
+      b.minY + 0.08,
+      b.maxY - 0.2
     );
     this.controls.target.z = THREE.MathUtils.clamp(
       this.controls.target.z,

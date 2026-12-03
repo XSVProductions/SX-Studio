@@ -4,12 +4,20 @@ import type {
   GizmoTransformPayload,
   MountKind,
   PreviewGhostItem,
+  Quaternion,
   RoomSpec,
   SetupToolKind,
   TrussSpec,
+  Vec3,
+  VenueObjectSpec,
   VizMode,
 } from '../protocol';
 import type { FixtureInstance } from '../scene/FixtureRig';
+
+export const NUDGE_INCH_M = 0.0254;
+export const NUDGE_FOOT_M = 0.3048;
+export const NUDGE_FINE_M = 0.00254;
+const FEET_PER_M = 3.2808399;
 
 export interface SnapResult {
   position: [number, number, number];
@@ -17,10 +25,112 @@ export interface SnapResult {
   parentId: string | null;
   distanceAlongM: number | null;
   snapped: boolean;
+  snapLabel?: string;
+}
+
+export interface StructureSnapResult {
+  position: Vec3;
+  snapped: boolean;
+  snapLabel?: string;
+}
+
+export interface ObjectSnapResult {
+  position: Vec3;
+  snapped: boolean;
+  snapLabel?: string;
+}
+
+export interface StructureTransformPayload {
+  structureId: string;
+  position: Vec3;
+  rotation: Quaternion;
+  commit: boolean;
+}
+
+export interface ObjectTransformPayload {
+  objectId: string;
+  position: Vec3;
+  rotation: Quaternion;
+  scale: Vec3;
+  commit: boolean;
+}
+
+export interface LiveTransformReadout {
+  label: string;
+  kind: 'fixture' | 'structure' | 'object';
+  position: Vec3;
+  yawDeg: number;
+  snapLabel?: string;
+}
+
+export type NudgeKey =
+  | 'ArrowUp'
+  | 'ArrowDown'
+  | 'ArrowLeft'
+  | 'ArrowRight'
+  | 'PageUp'
+  | 'PageDown'
+  | 'q'
+  | 'e';
+
+/**
+ * Computes exact linear nudge step in metres for Setup Mode keyboard nudging:
+ * - Default: 1 inch (0.0254 m)
+ * - Shift: 1 foot (0.3048 m)
+ * - Alt: 0.1 inch (0.00254 m)
+ */
+export function computeNudgeStepMeters(mods?: {
+  shift?: boolean;
+  alt?: boolean;
+}): number {
+  if (mods?.alt) return NUDGE_FINE_M;
+  if (mods?.shift) return NUDGE_FOOT_M;
+  return NUDGE_INCH_M;
 }
 
 /**
- * Pure context-scoped snapping helper for Setup mode.
+ * Computes exact yaw rotation nudge step in degrees for Q / E keys:
+ * - Default: 1 degree
+ * - Shift: 15 degrees
+ */
+export function computeRotateNudgeDeg(mods?: { shift?: boolean }): number {
+  return mods?.shift ? 15 : 1;
+}
+
+/**
+ * Returns plain-word tooltip text for a TransformControls gizmo handle axis.
+ */
+export function describeGizmoAxisTooltip(
+  axis: string | null,
+  tool: SetupToolKind
+): string | null {
+  if (!axis) return null;
+  if (tool === 'rotate') {
+    if (axis === 'X') return 'Drag red ring to tilt front and back';
+    if (axis === 'Y') return 'Drag green ring to turn left and right';
+    if (axis === 'Z') return 'Drag blue ring to roll side to side';
+    return 'Drag ring to rotate item';
+  }
+  if (axis === 'X') return 'Drag red arrow to move Left and Right';
+  if (axis === 'Y') return 'Drag green arrow to raise or lower height';
+  if (axis === 'Z') return 'Drag blue arrow to move Front and Back';
+  if (axis === 'XZ') return 'Drag square to slide across the floor';
+  if (axis === 'XY') return 'Drag square to slide Left, Right, Up, or Down';
+  if (axis === 'YZ') return 'Drag square to slide Front, Back, Up, or Down';
+  return 'Drag handle to move item';
+}
+
+export function formatTransformReadoutText(info: LiveTransformReadout): string {
+  const xFt = (info.position[0] * FEET_PER_M).toFixed(2);
+  const yFt = (info.position[1] * FEET_PER_M).toFixed(2);
+  const zFt = (info.position[2] * FEET_PER_M).toFixed(2);
+  const yaw = Math.round(info.yawDeg);
+  const snap = info.snapLabel ? ` | Snap: ${info.snapLabel}` : '';
+  return `${info.label} | L/R ${xFt} ft, Height ${yFt} ft, F/B ${zFt} ft | Yaw ${yaw} deg${snap}`;
+}
+
+/**
+ * Pure context-scoped snapping helper for Setup mode fixtures.
  * Snaps ONLY to real mounting lines/points (horizontal trusses, vertical totem tops,
  * and room floor), never random geometry.
  */
@@ -35,7 +145,6 @@ export function snapPositionToMounts(
 
   for (const truss of trusses) {
     if (truss.orientation === 'vertical') {
-      // Snap upright onto totem top plate
       const topY = truss.position[1] + truss.length * 0.5 + 0.02;
       const d = Math.hypot(
         pos[0] - truss.position[0],
@@ -50,6 +159,7 @@ export function snapPositionToMounts(
           parentId: truss.id,
           distanceAlongM: 0,
           snapped: true,
+          snapLabel: truss.name || 'Totem top',
         };
       }
       continue;
@@ -75,6 +185,7 @@ export function snapPositionToMounts(
           parentId: truss.id,
           distanceAlongM: clampedX - (truss.position[0] - halfLen),
           snapped: true,
+          snapLabel: truss.name || 'Truss',
         };
       }
     } else {
@@ -95,6 +206,7 @@ export function snapPositionToMounts(
           parentId: truss.id,
           distanceAlongM: clampedZ - (truss.position[2] - halfLen),
           snapped: true,
+          snapLabel: truss.name || 'Truss',
         };
       }
     }
@@ -104,7 +216,6 @@ export function snapPositionToMounts(
     return best;
   }
 
-  // Clamp inside room envelope and optionally snap to floor
   const halfW = room.width * 0.5 - 0.15;
   const halfL = room.length * 0.5 - 0.15;
   const cx = Math.max(-halfW, Math.min(halfW, pos[0]));
@@ -118,6 +229,7 @@ export function snapPositionToMounts(
       parentId: null,
       distanceAlongM: null,
       snapped: true,
+      snapLabel: 'Floor',
     };
   }
 
@@ -130,19 +242,196 @@ export function snapPositionToMounts(
   };
 }
 
+function getTrussEndpoints(
+  truss: TrussSpec,
+  posOverride?: Vec3
+): [Vec3, Vec3] {
+  const p = posOverride ?? truss.position;
+  const halfLen = Math.max(0.25, truss.length * 0.5);
+  const localAxis =
+    truss.orientation === 'vertical'
+      ? new THREE.Vector3(0, halfLen, 0)
+      : truss.orientation === 'z'
+        ? new THREE.Vector3(0, 0, halfLen)
+        : new THREE.Vector3(halfLen, 0, 0);
+  if (truss.rotation) {
+    localAxis.applyQuaternion(
+      new THREE.Quaternion(
+        truss.rotation[0],
+        truss.rotation[1],
+        truss.rotation[2],
+        truss.rotation[3]
+      ).normalize()
+    );
+  }
+  return [
+    [p[0] - localAxis.x, p[1] - localAxis.y, p[2] - localAxis.z],
+    [p[0] + localAxis.x, p[1] + localAxis.y, p[2] + localAxis.z],
+  ];
+}
+
+/**
+ * Pure Setup Mode snapping for straight and upright trusses:
+ * - Upright totems snap cleanly onto the floor (centre y = length * 0.5)
+ * - Snaps truss ends magnetically to nearby endpoints of other trusses
+ * - Snaps cleanly to room walls and clamps inside room envelope
+ */
+export function snapStructurePosition(
+  pos: Vec3,
+  truss: TrussSpec,
+  otherTrusses: readonly TrussSpec[],
+  room: RoomSpec,
+  endSnapRadiusM = 0.38,
+  wallSnapMarginM = 0.25
+): StructureSnapResult {
+  const halfSize = Math.max(0.1, truss.size * 0.5);
+  const halfLen = Math.max(0.25, truss.length * 0.5);
+  const isVertical = truss.orientation === 'vertical';
+  const minY = isVertical ? halfLen : halfSize;
+  const maxY = Math.max(minY, room.height - (isVertical ? halfLen : halfSize));
+
+  let x = pos[0];
+  let y = Math.max(minY, Math.min(maxY, pos[1]));
+  let z = pos[2];
+  let snapped = false;
+  let snapLabel: string | undefined;
+
+  // 1. Magnetic truss end-to-end snapping
+  const myEnds = getTrussEndpoints(truss, [x, y, z]);
+  let bestEndDist = endSnapRadiusM;
+  let bestShift: Vec3 | null = null;
+  for (const other of otherTrusses) {
+    if (other.id === truss.id) continue;
+    const otherEnds = getTrussEndpoints(other);
+    for (const a of myEnds) {
+      for (const b of otherEnds) {
+        const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        if (d < bestEndDist) {
+          bestEndDist = d;
+          bestShift = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        }
+      }
+    }
+  }
+  if (bestShift) {
+    x += bestShift[0];
+    y = Math.max(minY, Math.min(maxY, y + bestShift[1]));
+    z += bestShift[2];
+    snapped = true;
+    snapLabel = 'Truss end';
+  }
+
+  // 2. Floor snap (upright totems sit cleanly on floor; horizontal near floor snaps to resting height)
+  if (isVertical && Math.abs(y - halfLen) <= 0.35) {
+    y = halfLen;
+    snapped = true;
+    snapLabel = snapLabel ? `${snapLabel}, Floor` : 'Floor';
+  } else if (!isVertical && y <= halfSize + 0.22) {
+    y = halfSize;
+    snapped = true;
+    snapLabel = snapLabel ? `${snapLabel}, Floor` : 'Floor';
+  }
+
+  // 3. Room walls snap & clamp
+  const halfExtX = truss.orientation === 'x' ? halfLen : halfSize;
+  const halfExtZ = truss.orientation === 'z' ? halfLen : halfSize;
+  const limX = Math.max(0.2, room.width * 0.5 - halfExtX - 0.04);
+  const limZ = Math.max(0.2, room.length * 0.5 - halfExtZ - 0.04);
+
+  if (Math.abs(x - -limX) <= wallSnapMarginM) {
+    x = -limX;
+    snapped = true;
+    snapLabel = 'Left wall';
+  } else if (Math.abs(x - limX) <= wallSnapMarginM) {
+    x = limX;
+    snapped = true;
+    snapLabel = 'Right wall';
+  } else {
+    x = Math.max(-limX, Math.min(limX, x));
+  }
+
+  if (Math.abs(z - -limZ) <= wallSnapMarginM) {
+    z = -limZ;
+    snapped = true;
+    snapLabel = 'Back wall';
+  } else if (Math.abs(z - limZ) <= wallSnapMarginM) {
+    z = limZ;
+    snapped = true;
+    snapLabel = 'Front wall';
+  } else {
+    z = Math.max(-limZ, Math.min(limZ, z));
+  }
+
+  return { position: [x, y, z], snapped, snapLabel };
+}
+
+/**
+ * Pure Setup Mode snapping for venue objects (floor + room walls).
+ */
+export function snapObjectPosition(
+  pos: Vec3,
+  room: RoomSpec,
+  wallSnapMarginM = 0.25
+): ObjectSnapResult {
+  const limX = Math.max(0.25, room.width * 0.5 - 0.25);
+  const limZ = Math.max(0.25, room.length * 0.5 - 0.25);
+  let x = Math.max(-limX, Math.min(limX, pos[0]));
+  let y = Math.max(0, Math.min(room.height - 0.15, pos[1]));
+  let z = Math.max(-limZ, Math.min(limZ, pos[2]));
+  let snapped = false;
+  let snapLabel: string | undefined;
+
+  if (y <= 0.28) {
+    y = 0;
+    snapped = true;
+    snapLabel = 'Floor';
+  }
+  if (Math.abs(x - -limX) <= wallSnapMarginM) {
+    x = -limX;
+    snapped = true;
+    snapLabel = 'Left wall';
+  } else if (Math.abs(x - limX) <= wallSnapMarginM) {
+    x = limX;
+    snapped = true;
+    snapLabel = 'Right wall';
+  }
+  if (Math.abs(z - -limZ) <= wallSnapMarginM) {
+    z = -limZ;
+    snapped = true;
+    snapLabel = 'Back wall';
+  } else if (Math.abs(z - limZ) <= wallSnapMarginM) {
+    z = limZ;
+    snapped = true;
+    snapLabel = 'Front wall';
+  }
+
+  return { position: [x, y, z], snapped, snapLabel };
+}
+
 export interface SetupToolsCallbacks {
   onDraggingChanged(dragging: boolean): void;
   onDrag(payload: GizmoTransformPayload): void;
   onCommit(payload: GizmoTransformPayload): void;
+  onStructureTransform?(payload: StructureTransformPayload): void;
+  onObjectTransform?(payload: ObjectTransformPayload): void;
+  onTransformReadout?(info: LiveTransformReadout | null): void;
+  onAxisTooltip?(text: string | null): void;
 }
 
+type AttachedTarget =
+  | { kind: 'fixture'; fixture: FixtureInstance }
+  | { kind: 'structure'; structureId: string; group: THREE.Group; spec: TrussSpec }
+  | { kind: 'object'; objectId: string; group: THREE.Object3D; spec: VenueObjectSpec };
+
 /**
- * Setup mode gizmos (TransformControls), context-scoped truss/totem snapping,
- * and translucent array ghost preview.
+ * Setup mode gizmos (TransformControls) for fixtures, straight/upright trusses,
+ * and venue objects, with floor/wall/truss-end snapping, arrow/Q/E keyboard nudging,
+ * live transform readout, gizmo handle tooltips, and array ghost previews.
  */
 export class SetupTools {
   public readonly group = new THREE.Group();
 
+  private readonly camera: THREE.Camera;
   private readonly transformControls: TransformControls;
   private readonly transformHelper: THREE.Object3D;
   private readonly ghostGroup = new THREE.Group();
@@ -153,7 +442,7 @@ export class SetupTools {
 
   private mode: VizMode = 'live';
   private tool: SetupToolKind = 'select';
-  private attachedFixture: FixtureInstance | null = null;
+  private attached: AttachedTarget | null = null;
   private trusses: TrussSpec[] = [];
   private room: RoomSpec = {
     width: 18,
@@ -163,12 +452,15 @@ export class SetupTools {
     danceFloorLength: 8.5,
   };
   private lastDragEmitMs = 0;
+  private isDragging = false;
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(
     camera: THREE.Camera,
     domElement: HTMLElement,
     callbacks: SetupToolsCallbacks
   ) {
+    this.camera = camera;
     this.callbacks = callbacks;
     this.group.name = 'SetupTools';
 
@@ -193,20 +485,29 @@ export class SetupTools {
 
     this.transformControls.addEventListener('dragging-changed', (ev) => {
       const dragging = Boolean(ev.value);
+      this.isDragging = dragging;
       this.callbacks.onDraggingChanged(dragging);
-      if (!dragging && this.attachedFixture) {
-        const payload = this.buildPayload(this.attachedFixture, true);
-        this.callbacks.onCommit(payload);
+      if (!dragging && this.attached) {
+        this.emitCurrentTransform(true, true);
+      }
+      if (!dragging) {
+        this.callbacks.onTransformReadout?.(null);
       }
     });
 
+    this.transformControls.addEventListener('axis-changed', (ev) => {
+      const axis = typeof ev.value === 'string' ? ev.value : null;
+      this.callbacks.onAxisTooltip?.(
+        describeGizmoAxisTooltip(axis, this.tool)
+      );
+    });
+
     this.transformControls.addEventListener('objectChange', () => {
-      if (!this.attachedFixture) return;
+      if (!this.attached) return;
       const now = performance.now();
-      if (now - this.lastDragEmitMs < 66) return; // ~15 Hz throttled preview
+      if (now - this.lastDragEmitMs < 50) return;
       this.lastDragEmitMs = now;
-      const payload = this.buildPayload(this.attachedFixture, true);
-      this.callbacks.onDrag(payload);
+      this.emitCurrentTransform(false, true);
     });
   }
 
@@ -231,8 +532,123 @@ export class SetupTools {
   }
 
   public attachFixture(fixture: FixtureInstance | null): void {
-    this.attachedFixture = fixture && !fixture.spec.locked ? fixture : null;
+    if (fixture && !fixture.spec.locked) {
+      this.attached = { kind: 'fixture', fixture };
+    } else {
+      this.attached = null;
+    }
     this.syncGizmoState();
+  }
+
+  public attachStructure(
+    target: { group: THREE.Group; spec: TrussSpec } | null
+  ): void {
+    if (target) {
+      this.attached = {
+        kind: 'structure',
+        structureId: target.spec.id,
+        group: target.group,
+        spec: target.spec,
+      };
+    } else {
+      this.attached = null;
+    }
+    this.syncGizmoState();
+  }
+
+  public attachObject(
+    target: { group: THREE.Object3D; spec: VenueObjectSpec } | null
+  ): void {
+    if (target) {
+      this.attached = {
+        kind: 'object',
+        objectId: target.spec.id,
+        group: target.group,
+        spec: target.spec,
+      };
+    } else {
+      this.attached = null;
+    }
+    this.syncGizmoState();
+  }
+
+  public getAttachedObject3D(): THREE.Object3D | null {
+    if (!this.attached) return null;
+    if (this.attached.kind === 'fixture') return this.attached.fixture.root;
+    return this.attached.group;
+  }
+
+  public hasSelection(): boolean {
+    return this.attached !== null;
+  }
+
+  public isDraggingGizmo(): boolean {
+    return this.isDragging;
+  }
+
+  /**
+   * Nudges the currently selected fixture, truss, or object using Setup Mode keyboard shortcuts:
+   * - Arrow keys: 1 inch (Shift = 1 ft, Alt = 0.1 in) along camera-aligned room axes
+   * - PageUp / PageDown: height up / down (same step modifiers)
+   * - Q / E: rotate yaw left / right by 1 deg (Shift = 15 deg)
+   */
+  public nudgeSelected(
+    key: NudgeKey,
+    mods?: { shift?: boolean; alt?: boolean }
+  ): LiveTransformReadout | null {
+    if (this.mode !== 'setup' || !this.attached) return null;
+    const obj = this.getAttachedObject3D();
+    if (!obj) return null;
+
+    if (key === 'q' || key === 'e') {
+      const deg = computeRotateNudgeDeg(mods) * (key === 'q' ? 1 : -1);
+      const qDelta = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        THREE.MathUtils.degToRad(deg)
+      );
+      obj.quaternion.premultiply(qDelta).normalize();
+      return this.emitCurrentTransform(true, false);
+    }
+
+    const step = computeNudgeStepMeters(mods);
+    if (key === 'PageUp' || key === 'PageDown') {
+      obj.position.y += key === 'PageUp' ? step : -step;
+      return this.emitCurrentTransform(true, false);
+    }
+
+    // Align arrow keys cleanly with the nearest room cardinal axis from the camera's viewpoint
+    const camFwd = new THREE.Vector3();
+    this.camera.getWorldDirection(camFwd);
+    camFwd.y = 0;
+    if (camFwd.lengthSq() < 1e-4) camFwd.set(0, 0, 1);
+    else camFwd.normalize();
+
+    let fx = 0;
+    let fz = 0;
+    if (Math.abs(camFwd.z) >= Math.abs(camFwd.x)) {
+      fz = camFwd.z >= 0 ? 1 : -1;
+    } else {
+      fx = camFwd.x >= 0 ? 1 : -1;
+    }
+    // Right vector in Y-up right-handed coords: cross(fwd, up) = (-fz, 0, fx)
+    const rx = -fz;
+    const rz = fx;
+
+    if (key === 'ArrowUp') {
+      obj.position.x += fx * step;
+      obj.position.z += fz * step;
+    } else if (key === 'ArrowDown') {
+      obj.position.x -= fx * step;
+      obj.position.z -= fz * step;
+    } else if (key === 'ArrowRight') {
+      obj.position.x += rx * step;
+      obj.position.z += rz * step;
+    } else if (key === 'ArrowLeft') {
+      obj.position.x -= rx * step;
+      obj.position.z -= rz * step;
+    }
+
+    return this.emitCurrentTransform(true, false);
   }
 
   public setPreviewGhosts(items: PreviewGhostItem[]): void {
@@ -268,48 +684,182 @@ export class SetupTools {
     const active =
       this.mode === 'setup' &&
       (this.tool === 'move' || this.tool === 'rotate') &&
-      this.attachedFixture !== null;
+      this.attached !== null;
 
-    if (active && this.attachedFixture) {
-      this.transformControls.attach(this.attachedFixture.root);
+    if (active && this.attached) {
+      const obj = this.getAttachedObject3D()!;
+      this.transformControls.attach(obj);
       this.transformHelper.visible = true;
       this.transformControls.enabled = true;
     } else {
       this.transformControls.detach();
       this.transformHelper.visible = false;
       this.transformControls.enabled = false;
+      this.callbacks.onAxisTooltip?.(null);
     }
   }
 
-  private buildPayload(
-    fx: FixtureInstance,
+  private emitCurrentTransform(
+    commit: boolean,
     applySnap: boolean
-  ): GizmoTransformPayload {
-    const p = fx.root.position;
-    let position: [number, number, number] = [p.x, p.y, p.z];
-    let mount: MountKind = fx.spec.mount;
-    let parentId: string | null = fx.spec.parentId ?? null;
-    let distanceAlongM: number | null = fx.spec.distanceAlongM ?? null;
+  ): LiveTransformReadout | null {
+    if (!this.attached) return null;
 
-    if (applySnap && this.tool === 'move') {
-      const snap = snapPositionToMounts(position, this.trusses, this.room);
-      position = snap.position;
-      mount = snap.mount;
-      parentId = snap.parentId;
-      distanceAlongM = snap.distanceAlongM;
-      fx.root.position.set(position[0], position[1], position[2]);
+    if (this.attached.kind === 'fixture') {
+      const fx = this.attached.fixture;
+      const p = fx.root.position;
+      let position: Vec3 = [p.x, p.y, p.z];
+      let mount: MountKind = fx.spec.mount;
+      let parentId: string | null = fx.spec.parentId ?? null;
+      let distanceAlongM: number | null = fx.spec.distanceAlongM ?? null;
+      let snapLabel: string | undefined;
+
+      if (applySnap && this.tool === 'move') {
+        const snap = snapPositionToMounts(position, this.trusses, this.room);
+        position = snap.position;
+        mount = snap.mount;
+        parentId = snap.parentId;
+        distanceAlongM = snap.distanceAlongM;
+        snapLabel = snap.snapLabel;
+        fx.root.position.set(position[0], position[1], position[2]);
+      } else {
+        const halfW = this.room.width * 0.5 - 0.12;
+        const halfL = this.room.length * 0.5 - 0.12;
+        position = [
+          Math.max(-halfW, Math.min(halfW, position[0])),
+          Math.max(0.01, Math.min(this.room.height - 0.08, position[1])),
+          Math.max(-halfL, Math.min(halfL, position[2])),
+        ];
+        fx.root.position.set(position[0], position[1], position[2]);
+      }
+
+      const q = fx.root.quaternion;
+      fx.poseDirty = true;
+      const payload: GizmoTransformPayload = {
+        fixtureId: fx.spec.fixtureId,
+        member: fx.spec.member,
+        position,
+        rotation: [q.x, q.y, q.z, q.w],
+        mount,
+        parentId,
+        distanceAlongM,
+      };
+      if (commit) this.callbacks.onCommit(payload);
+      else this.callbacks.onDrag(payload);
+
+      this.tmpEuler.setFromQuaternion(q, 'YXZ');
+      const readout: LiveTransformReadout = {
+        label: fx.spec.name || fx.spec.fixtureId,
+        kind: 'fixture',
+        position,
+        yawDeg: THREE.MathUtils.radToDeg(this.tmpEuler.y),
+        snapLabel,
+      };
+      this.callbacks.onTransformReadout?.(readout);
+      return readout;
     }
 
-    const q = fx.root.quaternion;
-    fx.poseDirty = true;
-    return {
-      fixtureId: fx.spec.fixtureId,
-      member: fx.spec.member,
+    if (this.attached.kind === 'structure') {
+      const { group, spec, structureId } = this.attached;
+      const p = group.position;
+      let position: Vec3 = [p.x, p.y, p.z];
+      let snapLabel: string | undefined;
+
+      if (applySnap && this.tool === 'move') {
+        const snap = snapStructurePosition(position, spec, this.trusses, this.room);
+        position = snap.position;
+        snapLabel = snap.snapLabel;
+        group.position.set(position[0], position[1], position[2]);
+      } else {
+        const halfSize = Math.max(0.1, spec.size * 0.5);
+        const halfLen = Math.max(0.25, spec.length * 0.5);
+        const isVert = spec.orientation === 'vertical';
+        const minY = isVert ? halfLen : halfSize;
+        const maxY = Math.max(minY, this.room.height - (isVert ? halfLen : halfSize));
+        const limX = Math.max(0.2, this.room.width * 0.5 - (spec.orientation === 'x' ? halfLen : halfSize));
+        const limZ = Math.max(0.2, this.room.length * 0.5 - (spec.orientation === 'z' ? halfLen : halfSize));
+        position = [
+          Math.max(-limX, Math.min(limX, position[0])),
+          Math.max(minY, Math.min(maxY, position[1])),
+          Math.max(-limZ, Math.min(limZ, position[2])),
+        ];
+        group.position.set(position[0], position[1], position[2]);
+      }
+
+      const q = group.quaternion;
+      const hoistGroup = group.userData?.hoistGroup as THREE.Object3D | undefined;
+      if (hoistGroup) {
+        hoistGroup.quaternion.copy(q).invert();
+      }
+      const rot: Quaternion = [q.x, q.y, q.z, q.w];
+      spec.position = [...position] as Vec3;
+      spec.rotation = [...rot] as Quaternion;
+
+      this.callbacks.onStructureTransform?.({
+        structureId,
+        position,
+        rotation: rot,
+        commit,
+      });
+
+      this.tmpEuler.setFromQuaternion(q, 'YXZ');
+      const readout: LiveTransformReadout = {
+        label: spec.name || structureId,
+        kind: 'structure',
+        position,
+        yawDeg: THREE.MathUtils.radToDeg(this.tmpEuler.y),
+        snapLabel,
+      };
+      this.callbacks.onTransformReadout?.(readout);
+      return readout;
+    }
+
+    // Venue object
+    const { group, spec, objectId } = this.attached;
+    const p = group.position;
+    let position: Vec3 = [p.x, p.y, p.z];
+    let snapLabel: string | undefined;
+
+    if (applySnap && this.tool === 'move') {
+      const snap = snapObjectPosition(position, this.room);
+      position = snap.position;
+      snapLabel = snap.snapLabel;
+      group.position.set(position[0], position[1], position[2]);
+    } else {
+      const limX = Math.max(0.25, this.room.width * 0.5 - 0.25);
+      const limZ = Math.max(0.25, this.room.length * 0.5 - 0.25);
+      position = [
+        Math.max(-limX, Math.min(limX, position[0])),
+        Math.max(0, Math.min(this.room.height - 0.15, position[1])),
+        Math.max(-limZ, Math.min(limZ, position[2])),
+      ];
+      group.position.set(position[0], position[1], position[2]);
+    }
+
+    const q = group.quaternion;
+    const rot: Quaternion = [q.x, q.y, q.z, q.w];
+    const scale: Vec3 = [group.scale.x, group.scale.y, group.scale.z];
+    spec.position = [...position] as Vec3;
+    spec.rotation = [...rot] as Quaternion;
+    spec.scale = [...scale] as Vec3;
+
+    this.callbacks.onObjectTransform?.({
+      objectId,
       position,
-      rotation: [q.x, q.y, q.z, q.w],
-      mount,
-      parentId,
-      distanceAlongM,
+      rotation: rot,
+      scale,
+      commit,
+    });
+
+    this.tmpEuler.setFromQuaternion(q, 'YXZ');
+    const readout: LiveTransformReadout = {
+      label: spec.name || objectId,
+      kind: 'object',
+      position,
+      yawDeg: THREE.MathUtils.radToDeg(this.tmpEuler.y),
+      snapLabel,
     };
+    this.callbacks.onTransformReadout?.(readout);
+    return readout;
   }
 }

@@ -135,7 +135,8 @@ void registerRigRoutes(Engine e) {
   try {
     final linked = places != null && places.isNotEmpty ? store.move(env, heads, places) : store.sync(env, hung: heads);
     final r = linked ?? rigLayoutApply(env, heads, places: places?.map((p) => (id: p.id, x: p.x!, y: p.y!, h: p.h)).toList());
-    return (out: '\n\n  Beat scenes and views (from the room layout):\n${r.out}', scenes: r.scenes);
+    final origin = linked == null ? 'from where the heads are in the 2D view' : 'from the venue layout';
+    return (out: '\n\n  Beat scenes and views ($origin):\n${r.out}', scenes: r.scenes);
   } on ToolError catch (x) {
     if (strict) rethrow;
     return (out: '\n\n  Beat scenes and views NOT updated: ${x.message}', scenes: <String>{});

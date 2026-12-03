@@ -409,6 +409,7 @@ class VizApp {
         mirrorBallSparkles: this.venueObjects?.getActiveSparkleCount() ?? 0,
         ledScreens: this.ledScreens?.getStats() ?? null,
         atmosphere: this.atmosphere?.getStats() ?? null,
+        gdtf: this.rig?.getGdtfStats() ?? null,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -583,7 +584,10 @@ class VizApp {
     this.venue.setAmbient(this.ambient);
     this.scene.add(this.venue.group);
 
-    this.rig = new FixtureRig(this.labelsEl);
+    this.rig = new FixtureRig(this.labelsEl, () => {
+      if (this.venue) this.venue.sceneVersion++;
+      this.lightSystem?.shadowAtlas.invalidateAll();
+    });
     this.rig.loadFixtures(venueSpec.fixtures);
     this.rig.setLabelMode(this.labelMode);
     this.scene.add(this.rig.group);

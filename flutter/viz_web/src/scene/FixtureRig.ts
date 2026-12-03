@@ -8,6 +8,12 @@ import {
   type FixtureSpec,
   type LabelMode,
 } from '../protocol';
+import {
+  computeAxisRotationQuaternion,
+  GdtfFixtureAssetCache,
+  hasUsableGdtfGeometry,
+  type GdtfAxisBinding,
+} from './GdtfFixtureBuilder';
 
 export interface FixtureInstance {
   readonly key: string;
@@ -28,6 +34,8 @@ export interface FixtureInstance {
   readonly worldDir: THREE.Vector3;
   readonly worldRight: THREE.Vector3;
   readonly lensRadiusM: number;
+  gdtfAxes: GdtfAxisBinding[];
+  usingGdtf: boolean;
   strobePhase: number;
   poseDirty: boolean;
   labelEl: HTMLDivElement | null;
@@ -170,9 +178,12 @@ export class FixtureRig {
   public readonly byKey = new Map<string, FixtureInstance>();
 
   private readonly labelsContainer: HTMLElement | null;
+  private readonly onContentChanged?: () => void;
+  private readonly gdtfCache = new GdtfFixtureAssetCache();
   private readonly selectedKeys = new Set<string>();
   private labelMode: LabelMode = 'off';
   private setupMode = false;
+  private rigGeneration = 0;
 
   private readonly chassisMat: THREE.MeshStandardMaterial;
   private readonly accentMat: THREE.MeshStandardMaterial;
@@ -187,10 +198,15 @@ export class FixtureRig {
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpProj = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpQuat = new THREE.Quaternion();
 
-  constructor(labelsContainer: HTMLElement | null) {
+  constructor(
+    labelsContainer: HTMLElement | null,
+    onContentChanged?: () => void
+  ) {
     this.group.name = 'FixtureRig';
     this.labelsContainer = labelsContainer;
+    this.onContentChanged = onContentChanged;
 
     // Satin powder-coated die-cast chassis (reads cleanly under architectural IBL + key/rim)
     this.chassisMat = new THREE.MeshStandardMaterial({
@@ -228,6 +244,7 @@ export class FixtureRig {
   }
 
   public loadFixtures(specs: FixtureSpec[]): void {
+    this.rigGeneration++;
     this.clearFixtures();
     for (const spec of specs) {
       const instance = this.buildFixture(spec);
@@ -242,6 +259,18 @@ export class FixtureRig {
       this.syncWorldBasis(fx, true);
     }
     this.refreshLabelText();
+  }
+
+  public getGdtfStats() {
+    let gdtfFixtureCount = 0;
+    for (const fx of this.fixtures) {
+      if (fx.usingGdtf) gdtfFixtureCount++;
+    }
+    return {
+      gdtfFixtureCount,
+      gdtfPendingLoads: this.gdtfCache.pendingLoads,
+      gdtfLoadedMeshes: this.gdtfCache.loadedMeshCount,
+    };
   }
 
   public applyPosePatches(patches: FixturePosePatch[]): void {
@@ -454,7 +483,14 @@ export class FixtureRig {
         cur.strobeOn = target.strobeOn;
       }
 
-      if (
+      if (fx.usingGdtf && fx.gdtfAxes.length > 0) {
+        for (const binding of fx.gdtfAxes) {
+          const angle =
+            binding.channel === 'pan' ? cur.panRad : cur.tiltRad;
+          computeAxisRotationQuaternion(binding.axis, angle, this.tmpQuat);
+          binding.pivot.quaternion.copy(this.tmpQuat);
+        }
+      } else if (
         fx.spec.category === 'moving_head' ||
         fx.spec.category === 'wash'
       ) {
@@ -681,13 +717,14 @@ export class FixtureRig {
     const baseGroup = new THREE.Group();
     const yokeGroup = new THREE.Group();
     const headGroup = new THREE.Group();
-    const beamAnchor = new THREE.Object3D();
+    let beamAnchor = new THREE.Object3D();
 
     root.add(mountGroup);
-    mountGroup.add(baseGroup);
-    baseGroup.add(yokeGroup);
-    yokeGroup.add(headGroup);
-    headGroup.add(beamAnchor);
+
+    const pickKey: FixtureKey = {
+      fixtureId: spec.fixtureId,
+      member: spec.member,
+    };
 
     const phys = spec.physical;
     const lensMaterial = new THREE.MeshBasicMaterial({
@@ -697,6 +734,8 @@ export class FixtureRig {
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];
     let lensMesh: THREE.Mesh;
     let lensRadiusM = 0.072;
+    let gdtfAxes: GdtfAxisBinding[] = [];
+    let usingGdtf = false;
 
     // Bounding box in canonical HUNG local coordinates for tight CAD selection brackets
     let bbMinX = -0.18;
@@ -706,7 +745,67 @@ export class FixtureRig {
     let bbMinZ = -0.16;
     let bbMaxZ = 0.16;
 
-    if (spec.category === 'moving_head' || spec.category === 'wash') {
+    const gen = this.rigGeneration;
+    if (hasUsableGdtfGeometry(spec.gdtfGeometry)) {
+      usingGdtf = true;
+      const gdtfBuilt = this.gdtfCache.buildArticulatedTree(
+        spec.gdtfGeometry!,
+        pickKey,
+        {
+          chassisMat: this.chassisMat,
+          accentMat: this.accentMat,
+          lensMat: lensMaterial,
+        },
+        (g) => this.trackGeo(g),
+        {
+          onMeshLoaded: () => {
+            if (gen !== this.rigGeneration) return;
+            this.onContentChanged?.();
+          },
+          onAllMeshesFailed: () => {
+            if (gen !== this.rigGeneration) return;
+            // All GDTF meshes failed to load with no primitive fallback: rebuild using built-in model
+            const fallbackSpec: FixtureSpec = { ...spec, gdtfGeometry: null };
+            const existing = this.byKey.get(key);
+            if (!existing) return;
+            const replacement = this.buildFixture(fallbackSpec);
+            replacement.frontArrow.visible = this.setupMode;
+            replacement.root.visible = existing.root.visible;
+            const idx = this.fixtures.indexOf(existing);
+            if (idx >= 0) this.fixtures[idx] = replacement;
+            this.byKey.set(key, replacement);
+            this.group.remove(existing.root);
+            this.group.add(replacement.root);
+            existing.labelEl?.remove();
+            this.group.updateMatrixWorld(true);
+            this.syncWorldBasis(replacement, true);
+            this.onContentChanged?.();
+          },
+        }
+      );
+
+      mountGroup.add(gdtfBuilt.treeRoot);
+      gdtfAxes = gdtfBuilt.axes;
+      beamAnchor = gdtfBuilt.beamAnchor;
+      lensMesh = gdtfBuilt.lensMesh;
+      lensRadiusM = gdtfBuilt.lensRadiusM;
+
+      bbMinX = Math.min(-0.14, gdtfBuilt.bounds.min.x - 0.03);
+      bbMaxX = Math.max(0.14, gdtfBuilt.bounds.max.x + 0.03);
+      bbMinY = Math.min(-0.32, gdtfBuilt.bounds.min.y - 0.03);
+      bbMaxY = Math.max(0.04, gdtfBuilt.bounds.max.y + 0.03);
+      bbMinZ = Math.min(-0.14, gdtfBuilt.bounds.min.z - 0.03);
+      bbMaxZ = Math.max(0.14, gdtfBuilt.bounds.max.z + 0.03);
+    } else {
+      mountGroup.add(baseGroup);
+      baseGroup.add(yokeGroup);
+      yokeGroup.add(headGroup);
+      headGroup.add(beamAnchor);
+    }
+
+    if (usingGdtf) {
+      // Built above via articulated GDTF geometry tree
+    } else if (spec.category === 'moving_head' || spec.category === 'wash') {
       const isWash = spec.category === 'wash';
       // Canonical HUNG local frame: clamp/omega at y = 0, yoke & head hang along local -Y
       const baseW = phys?.widthM ?? (isWash ? 0.25 : 0.30);
@@ -1328,10 +1427,6 @@ export class FixtureRig {
     selectionOutline.renderOrder = 999;
     root.add(selectionOutline);
 
-    const pickKey: FixtureKey = {
-      fixtureId: spec.fixtureId,
-      member: spec.member,
-    };
     root.traverse((obj) => {
       obj.userData.fixtureKey = pickKey;
     });
@@ -1354,7 +1449,7 @@ export class FixtureRig {
       yokeGroup,
       headGroup,
       frontArrow,
-      lensMesh,
+      lensMesh: lensMesh!,
       lensMaterial,
       pixelMaterials,
       beamAnchor,
@@ -1364,6 +1459,8 @@ export class FixtureRig {
       worldDir: new THREE.Vector3(0, -1, 0),
       worldRight: new THREE.Vector3(1, 0, 0),
       lensRadiusM,
+      gdtfAxes,
+      usingGdtf,
       strobePhase: 0,
       poseDirty: true,
       labelEl,

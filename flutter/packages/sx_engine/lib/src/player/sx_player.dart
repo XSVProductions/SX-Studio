@@ -311,6 +311,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     os2l = await Os2lListener.start(
       cfg.os2lPort,
       announce: cfg.announce,
+      loopbackOnly: cfg.dmx is FakeDmxSpec,
       onMessage: (j) {
         try {
           core.os2lMessage(j, now());

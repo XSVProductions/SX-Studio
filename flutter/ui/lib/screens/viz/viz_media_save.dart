@@ -44,6 +44,12 @@ Future<String?> saveVizMedia(VizMediaFile f) async {
     acceptedTypeGroups: [
       if (ext == 'pdf')
         const XTypeGroup(label: 'PDF', extensions: ['pdf'], mimeTypes: ['application/pdf'], uniformTypeIdentifiers: ['com.adobe.pdf'])
+      else if (ext == 'png')
+        const XTypeGroup(label: 'PNG', extensions: ['png'], mimeTypes: ['image/png'], uniformTypeIdentifiers: ['public.png'])
+      else if (ext == 'mp4')
+        const XTypeGroup(label: 'MP4', extensions: ['mp4'], mimeTypes: ['video/mp4'], uniformTypeIdentifiers: ['public.mpeg-4'])
+      else if (ext == 'webm')
+        const XTypeGroup(label: 'WebM', extensions: ['webm'], mimeTypes: ['video/webm'], uniformTypeIdentifiers: ['org.webmproject.webm'])
       else if (ext.isNotEmpty)
         XTypeGroup(label: ext.toUpperCase(), extensions: [ext]),
     ],

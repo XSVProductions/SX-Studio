@@ -15,9 +15,11 @@ import '../../viz/gdtf.dart';
 import '../../viz/model_store.dart';
 import '../../viz/mvr.dart';
 import '../../viz/network_input.dart';
+import '../../viz/rig_layout.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
 import '../engine.dart';
+import 'rig.dart';
 
 /// Registers the venue library and the SX Player's read-only visual feed.
 void registerVizRoutes(Engine e) {
@@ -39,6 +41,8 @@ void registerVizRoutes(Engine e) {
     network: network,
   );
   e.provide(stream);
+  final rigLayout = VizRigLayout(venues, e.settingsFolder, () => stream.scene((venueId: null, rigId: null)).patch);
+  e.provide(rigLayout);
   e.onStop(stream.stop);
   e.api.get('/api/viz/input', (_) => {'ok': true, 'settings': stream.input.toJson()});
   e.api.post('/api/viz/input/save', (req) async {
@@ -91,7 +95,19 @@ void registerVizRoutes(Engine e) {
     '/api/viz/venue/save',
     (req) => _validate(() {
       final venue = VizVenue.fromJson(req.body.obj('venue'));
-      return {'ok': true, 'venue': venues.save(venue, _revision(req.body)).toJson()};
+      final revision = _revision(req.body);
+      ShowEnv? env;
+      try {
+        env = e.show();
+      } on ToolError {
+        // The venue library is available when no show is loaded.
+      }
+      final rigId = env == null ? null : rigLayout.rigToSync(env, venue);
+      if (env == null || rigId == null) return {'ok': true, 'venue': venues.save(venue, revision).toJson()};
+      if (!e.sx.running) return {'ok': true, 'venue': rigLayout.saveVenue(env, venue, revision, rigId).toJson()};
+      final saved = venues.save(venue, revision);
+      e.queue.add(e.api.find(vizRigLayoutSyncPath)!, {'show': env.root, 'venueId': venue.id, 'rigId': rigId});
+      return {'ok': true, 'venue': saved.toJson(), 'layoutQueued': true};
     }),
   );
   e.api.post(

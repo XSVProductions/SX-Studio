@@ -126,7 +126,7 @@ extension _SetupPanel on _VizScreenState {
   List<Widget> _trussRows(VizVenue v, VizStructure t) {
     final open = _openTruss == t.id;
     final bar = vizBar(t);
-    final hung = vizRig(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
+    final hung = _rigFor(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
     return [
       InkWell(
         borderRadius: BorderRadius.circular(8),

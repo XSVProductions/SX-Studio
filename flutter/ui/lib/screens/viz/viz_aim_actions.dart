@@ -59,7 +59,7 @@ extension _VizAimActions on _VizScreenState {
     try {
       final result = await _client.vizAim(
         venueId: venue.id,
-        rigId: vizRig(venue)?.id,
+        rigId: _rigFor(venue)?.id,
         target: vizVector(message, 'target'),
         fixtures: List.of(_picked),
         commit: message['commit'] == true,

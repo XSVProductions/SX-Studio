@@ -142,7 +142,7 @@ class _VizScreenState extends State<VizScreen> {
     final cameBack = shown && !_shownTab;
     _shownTab = shown;
     _pushActive();
-    if (cameBack && !_dirty && _scene != null) unawaited(_loadScene());
+    if (cameBack && !_dirty && _scene != null) unawaited(_refreshLayoutVenue());
   }
 
   @override
@@ -191,7 +191,43 @@ class _VizScreenState extends State<VizScreen> {
 
   Future<void> _loadAll() async {
     await _loadVenues();
+    if (!mounted) return;
+    try {
+      if (_app.vizScene.venueId == null) {
+        final linked = await _client.linkedRigLayout();
+        if (!mounted) return;
+        if (linked.strOrNull('venueId') case final id? when _venues.any((v) => v.id == id)) {
+          _app.setVizScene(venueId: id, rigId: linked.strOrNull('rigId'));
+        }
+      }
+      if (_app.vizScene.venueId case final id? when !_dirty && _venues.any((v) => v.id == id)) {
+        await _pickVenue(id);
+        return;
+      }
+    } on ApiException {
+      // The venue library also works without a show or a linked room.
+    }
     await _loadScene();
+  }
+
+  VizRig? _rigFor(VizVenue venue) => vizRig(venue, _app.vizScene.venueId == venue.id ? _app.vizScene.rigId : null);
+
+  Future<void> _refreshLayoutVenue() async {
+    final id = _app.vizScene.venueId ?? _saved?.id;
+    if (id == null) return _loadScene();
+    if (id != _venueId) {
+      await _loadVenues();
+      if (mounted && !_dirty) await _pickVenue(id);
+      return;
+    }
+    try {
+      final response = await _client.vizVenue(id);
+      if (!mounted || _dirty || _venueId != id) return;
+      setState(() => _saved = _draft = VizVenue.fromJson(response.obj('venue')));
+    } on ApiException {
+      // The scene request reports a venue that has been removed.
+    }
+    if (mounted) await _loadScene();
   }
 
   Future<void> _loadVenues() async {
@@ -208,7 +244,7 @@ class _VizScreenState extends State<VizScreen> {
     // a new venue isn't on the laptop yet: the sample scene, with the venue previewed over it
     final saved = _saved;
     try {
-      final j = await _client.vizScene(venueId: saved?.id, rigId: saved == null ? null : vizRig(saved)?.id);
+      final j = await _client.vizScene(venueId: saved?.id, rigId: saved == null ? null : _rigFor(saved)?.id);
       if (!mounted) return;
       final scene = VizSceneInfo.fromEnvelope(j);
       setState(() {
@@ -234,7 +270,7 @@ class _VizScreenState extends State<VizScreen> {
 
   Future<String> _fetchTicket() async {
     final id = _saved?.id;
-    final j = await _client.vizTicket(venueId: id, rigId: id == null ? null : vizRig(_saved!)?.id);
+    final j = await _client.vizTicket(venueId: id, rigId: id == null ? null : _rigFor(_saved!)?.id);
     final path = j.str('streamPath');
     if (!path.startsWith('/')) throw const FormatException('The laptop sent no stream path.');
     return path;
@@ -371,7 +407,7 @@ class _VizScreenState extends State<VizScreen> {
     try {
       await _selectionWrite;
       final venue = _saved;
-      final r = await _client.vizWindow(_tier, venueId: venue?.id, rigId: venue == null ? null : vizRig(venue)?.id);
+      final r = await _client.vizWindow(_tier, venueId: venue?.id, rigId: venue == null ? null : _rigFor(venue)?.id);
       if (!r.ok) throw ApiException(r.error.isEmpty ? 'Could not open the 3D window.' : r.error);
     } on ApiException catch (error) {
       if (!mounted) return;
@@ -422,7 +458,7 @@ class _VizScreenState extends State<VizScreen> {
 
   /// Changes the rig of the venue being edited.
   void _editRig(VizRig Function(VizVenue v, VizRig r) change) => _edit((v) {
-    final r = vizRig(v);
+    final r = _rigFor(v);
     if (r == null) return v;
     return vizWithRig(v, change(v, r));
   });
@@ -441,7 +477,7 @@ class _VizScreenState extends State<VizScreen> {
   void _sendPreview() {
     final v = _draft, s = _scene;
     if (v == null || s == null) return;
-    _host.send({'type': 'scene.load', 'envelope': vizPreviewEnvelope(s.envelope, v, vizRig(v))});
+    _host.send({'type': 'scene.load', 'envelope': vizPreviewEnvelope(s.envelope, v, _rigFor(v))});
     _sendSelection();
   }
 
@@ -454,7 +490,7 @@ class _VizScreenState extends State<VizScreen> {
       final parent = j.strOrNull('parentId');
       final along = j.numberOrNull('distanceAlongM');
       final v = _draft!;
-      final r = vizRig(v);
+      final r = _rigFor(v);
       if (r == null) return;
       // the page already shows it there: no preview to send
       setState(() {
@@ -584,6 +620,11 @@ class _VizScreenState extends State<VizScreen> {
       });
       await _loadVenues();
       await _loadScene();
+      if (mounted && j.boolean('layoutQueued')) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('ShowXpress views and BEAT scenes will update after ShowXpress closes.')));
+      }
       // a new venue needs a stream for it; a saved one gets its new scene on the stream it has
       if (isNew) _restartStream();
     } on ApiException catch (e) {
@@ -972,7 +1013,7 @@ class _VizScreenState extends State<VizScreen> {
   /// Whether the venue being edited gives [id] a position of its own.
   VizPlacement? _placement(VizMemberId id) {
     final v = _draft;
-    return v == null ? null : vizRig(v)?.placements[id];
+    return v == null ? null : _rigFor(v)?.placements[id];
   }
 
   Widget _row(VizSceneInfo s, VizSceneFixture f) {

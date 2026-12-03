@@ -41,6 +41,7 @@ const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
+const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2150,6 +2151,77 @@ runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, an
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_woman.glb')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/metal_fixture_black/albedo.webp')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
+});
+
+runTest('G12 offline path-traced render: bridge validation, job spec normalization, turntable math, and jobId media chunks', () => {
+  // 1. Bridge validates render.start and render.cancel with safe clamping
+  const startMsg = bridge.validateInboundMessage({
+    type: 'render.start',
+    jobId: 'job-42',
+    kind: 'turntable',
+    width: 9999,
+    height: 100,
+    samples: 500,
+    durationSec: 45,
+    fps: 120,
+    format: 'mp4',
+  });
+  assert.deepEqual(startMsg, {
+    type: 'render.start',
+    jobId: 'job-42',
+    kind: 'turntable',
+    width: 3840,
+    height: 240,
+    samples: 256,
+    durationSec: 30,
+    fps: 60,
+    format: 'mp4',
+  });
+
+  const cancelMsg = bridge.validateInboundMessage({
+    type: 'render.cancel',
+    jobId: 'job-42',
+  });
+  assert.deepEqual(cancelMsg, { type: 'render.cancel', jobId: 'job-42' });
+
+  // 2. Job spec normalization applies sensible still vs clip defaults
+  const stillSpec = offlineRenderMod.normalizeRenderJobSpec({ kind: 'still' });
+  assert.equal(stillSpec.width, 1920);
+  assert.equal(stillSpec.height, 1080);
+  assert.equal(stillSpec.samples, 48);
+  assert.equal(stillSpec.format, 'png');
+  assert.ok(stillSpec.jobId.length > 0);
+
+  const clipSpec = offlineRenderMod.normalizeRenderJobSpec({ kind: 'turntable', jobId: 'c16-1' });
+  assert.equal(clipSpec.jobId, 'c16-1');
+  assert.equal(clipSpec.width, 1280);
+  assert.equal(clipSpec.height, 720);
+  assert.equal(clipSpec.samples, 16);
+  assert.equal(clipSpec.format, 'mp4');
+
+  // 3. Monotonic progress and bounded 360-degree turntable orbit
+  assert.equal(offlineRenderMod.computeRenderProgress(0, 1, 24, 48), 0.5);
+  assert.equal(offlineRenderMod.computeRenderProgress(1, 4, 8, 16), 0.375);
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const tt0 = offlineRenderMod.evaluateTurntablePose([0, 1.8, 2], [-5.8, 2.5, -8.4], 0, bounds);
+  const ttHalf = offlineRenderMod.evaluateTurntablePose([0, 1.8, 2], [-5.8, 2.5, -8.4], 0.5, bounds);
+  assert.ok(Math.hypot(tt0.position[0] - ttHalf.position[0], tt0.position[2] - ttHalf.position[2]) > 8);
+  assert.ok(ttHalf.position[1] >= 0.8 && ttHalf.position[1] <= bounds.maxY);
+
+  // 4. Chunked media.export attaches optional jobId for C16 correlation
+  const chunks = recMod.splitBase64IntoExportChunks(
+    'exp-1',
+    'snapshot',
+    'image/png',
+    'sx-render.png',
+    120,
+    'ABCD'.repeat(50),
+    80,
+    'c16-job-99'
+  );
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].jobId, 'c16-job-99');
+  assert.equal(chunks[2].jobId, 'c16-job-99');
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

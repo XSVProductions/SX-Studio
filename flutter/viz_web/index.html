@@ -396,6 +396,157 @@
       color: #9fb0c8;
       line-height: 1.4;
     }
+    #viz-render-popover {
+      position: absolute;
+      right: 12px;
+      bottom: 48px;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px 12px;
+      min-width: 248px;
+      border-radius: 8px;
+      background: rgba(13, 17, 25, 0.94);
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+      z-index: 15;
+    }
+    .render-pop-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #f1f5f9;
+      letter-spacing: 0.02em;
+    }
+    .render-pop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .render-pop-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .render-pop-group {
+      display: flex;
+      gap: 3px;
+    }
+    .render-start-btn {
+      width: 100%;
+      margin-top: 2px;
+      padding: 6px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(163, 230, 53, 0.85);
+      background: rgba(163, 230, 53, 0.22);
+      color: #ecfccb;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .render-start-btn:hover {
+      background: rgba(163, 230, 53, 0.34);
+    }
+    #viz-render-modal {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 18px;
+      background: rgba(7, 10, 16, 0.90);
+      backdrop-filter: blur(6px);
+      z-index: 40;
+    }
+    .render-modal-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: min(920px, 94vw);
+      max-height: 92vh;
+      padding: 14px;
+      border-radius: 10px;
+      background: rgba(15, 20, 30, 0.96);
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72);
+    }
+    .render-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .render-modal-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .render-modal-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #bef264;
+      background: rgba(163, 230, 53, 0.14);
+      border: 1px solid rgba(163, 230, 53, 0.4);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+    #viz-render-preview {
+      width: 100%;
+      max-height: 66vh;
+      object-fit: contain;
+      border-radius: 6px;
+      background: #070a10;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .render-progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+    .render-progress-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #84cc16, #38bdf8);
+      transition: width 0.12s linear;
+    }
+    .render-modal-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .render-modal-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .render-cancel-btn {
+      padding: 5px 12px;
+      border-radius: 5px;
+      border: 1px solid rgba(248, 113, 113, 0.72);
+      background: rgba(127, 29, 29, 0.55);
+      color: #fee2e2;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .render-cancel-btn:hover {
+      background: rgba(153, 27, 27, 0.78);
+    }
+    @media (max-width: 620px) {
+      #viz-render-popover {
+        right: 8px;
+        top: 42px;
+        bottom: auto;
+      }
+    }
   </style>
 </head>
 <body>
@@ -411,6 +562,23 @@
     <div id="viz-haze-bar" role="group" aria-label="Haze density"></div>
     <div id="viz-media-bar" role="group" aria-label="Capture and presentation"></div>
     <div id="viz-path-popover" role="group" aria-label="Camera flythrough path"></div>
+    <div id="viz-render-popover" role="dialog" aria-label="Offline render options"></div>
+    <div id="viz-render-modal" role="dialog" aria-label="Offline render progress">
+      <div class="render-modal-card">
+        <div class="render-modal-head">
+          <span class="render-modal-title">Photorealistic Render</span>
+          <span id="viz-render-badge" class="render-modal-badge">Path Tracer</span>
+        </div>
+        <canvas id="viz-render-preview"></canvas>
+        <div class="render-progress-track">
+          <div id="viz-render-bar" class="render-progress-fill"></div>
+        </div>
+        <div class="render-modal-foot">
+          <span id="viz-render-meta" class="render-modal-meta">Preparing...</span>
+          <button id="viz-render-cancel" type="button" class="render-cancel-btn">Cancel</button>
+        </div>
+      </div>
+    </div>
     <div id="viz-rec-pill" aria-live="polite"></div>
     <div id="viz-standalone-hud"></div>
   </div>

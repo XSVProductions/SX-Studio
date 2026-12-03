@@ -397,6 +397,36 @@ export interface ViewPresentationMessage {
   enabled: boolean;
 }
 
+export type RenderKind = 'still' | 'turntable' | 'flythrough';
+export type RenderFormat = 'png' | 'mp4' | 'webm';
+export type RenderStatus =
+  | 'starting'
+  | 'running'
+  | 'encoding'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface RenderStartOptions {
+  kind?: RenderKind;
+  width?: number;
+  height?: number;
+  samples?: number;
+  durationSec?: number;
+  fps?: number;
+  format?: RenderFormat;
+}
+
+export interface RenderStartMessage extends RenderStartOptions {
+  type: 'render.start';
+  jobId?: string;
+}
+
+export interface RenderCancelMessage {
+  type: 'render.cancel';
+  jobId?: string;
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
@@ -415,7 +445,9 @@ export type InboundMessage =
   | CameraPathMessage
   | ViewPresentationMessage
   | ScreenSetMessage
-  | AtmosphereSetMessage;
+  | AtmosphereSetMessage
+  | RenderStartMessage
+  | RenderCancelMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -505,6 +537,7 @@ export interface AimTargetMessage {
 export interface MediaExportMessage {
   type: 'media.export';
   exportId: string;
+  jobId?: string;
   kind: 'snapshot' | 'video';
   mimeType: string;
   filename: string;
@@ -512,6 +545,23 @@ export interface MediaExportMessage {
   chunkIndex: number;
   chunkCount: number;
   dataBase64: string;
+}
+
+export interface RenderRequestMessage extends RenderStartOptions {
+  type: 'render.request';
+}
+
+export interface RenderProgressMessage {
+  type: 'render.progress';
+  jobId: string;
+  kind: RenderKind;
+  status: RenderStatus;
+  progress: number;
+  sample: number;
+  totalSamples: number;
+  frame: number;
+  totalFrames: number;
+  message?: string;
 }
 
 export interface MediaStatusMessage {
@@ -562,7 +612,9 @@ export type OutboundMessage =
   | CameraPathStateMessage
   | ViewPresentationChangedMessage
   | ObjectPickMessage
-  | ObjectTransformMessage;
+  | ObjectTransformMessage
+  | RenderRequestMessage
+  | RenderProgressMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

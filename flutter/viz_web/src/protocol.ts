@@ -357,11 +357,24 @@ export interface StreamCloseMessage {
   type: 'stream.close';
 }
 
+export type AimInteractionMode = 'live' | 'point' | 'calibrate';
+
+export interface AimSolvedFixture {
+  fixtureId: string;
+  member: number;
+  panDeg: number;
+  tiltDeg: number;
+  inRange: boolean;
+}
+
 export interface AimSetMessage {
   type: 'aim.set';
   enabled: boolean;
   target?: Vec3 | null;
   aimPath?: string;
+  mode?: AimInteractionMode;
+  label?: string;
+  nudgeStepM?: number;
 }
 
 export interface MediaSnapshotMessage {
@@ -544,6 +557,18 @@ export interface AimTargetMessage {
   surface: AimSurfaceKind;
   fixtures: FixtureKey[];
   commit: boolean;
+  mode?: AimInteractionMode;
+  label?: string;
+  nudge?: boolean;
+  solved?: AimSolvedFixture[];
+}
+
+export interface AimCalibrationMessage {
+  type: 'aim.calibration';
+  action: 'confirm' | 'nudge' | 'reset' | 'cancel';
+  target: Vec3;
+  offsetM: Vec3;
+  fixtures: FixtureKey[];
 }
 
 export interface MediaExportMessage {
@@ -633,6 +658,7 @@ export type OutboundMessage =
   | StreamStatusMessage
   | ViewHazeMessage
   | AimTargetMessage
+  | AimCalibrationMessage
   | MediaExportMessage
   | MediaStatusMessage
   | CameraPathStateMessage

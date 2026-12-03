@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'boot/boot_io.dart' show debugPageStore;
 import 'page_store.dart';
 
 // The laptop app has no browser storage. It keeps the settings in its own
@@ -18,4 +19,4 @@ final class _Prefs implements PageStore {
 }
 
 /// The laptop's store.
-Future<PageStore> open() async => _Prefs(await SharedPreferences.getInstance());
+Future<PageStore> open() async => debugPageStore ?? _Prefs(await SharedPreferences.getInstance());

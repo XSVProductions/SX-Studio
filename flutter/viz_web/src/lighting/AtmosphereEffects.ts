@@ -60,7 +60,8 @@ export function stepHazerControl(
     hazerDensity: number;
   },
   detected: { found: number; output: number },
-  dtSec: number
+  dtSec: number,
+  publishedHaze = current.hazerDensity
 ): HazerControlStep {
   const hazerFixtureCount = detected.found;
   const hazerOutput =
@@ -72,15 +73,11 @@ export function stepHazerControl(
     hazerAuto = true;
   }
 
-  let hazerDensity = current.hazerDensity;
-  let hazeDriven = false;
-  if (hazerAuto) {
-    const nextDensity = stepHazerDensity(hazerDensity, hazerOutput, dtSec);
-    if (Math.abs(nextDensity - hazerDensity) > 0.002) {
-      hazerDensity = nextDensity;
-      hazeDriven = true;
-    }
-  }
+  // Integrate every frame, even when a low-output hazer changes the density
+  // too little to update the renderer's controls on that particular frame.
+  const hazerDensity = hazerAuto
+    ? stepHazerDensity(current.hazerDensity, hazerOutput, dtSec)
+    : current.hazerDensity;
 
   return {
     hazerAuto,
@@ -88,7 +85,7 @@ export function stepHazerControl(
     hazerOutput,
     hazerDensity,
     hazerFixtureCount,
-    hazeDriven,
+    hazeDriven: hazerAuto && Math.abs(hazerDensity - publishedHaze) > 0.002,
   };
 }
 
@@ -621,7 +618,7 @@ export class AtmosphereEffects {
     const prevAuto = this.state.hazerAuto;
     const prevCount = this.state.hazerFixtureCount;
     const hazer = detectHazerFixtureOutput(fixtures, states);
-    const step = stepHazerControl(this.state, hazer, dt);
+    const step = stepHazerControl(this.state, hazer, dt, currentHaze);
     this.state.hazerFixtureCount = step.hazerFixtureCount;
     this.state.hazerOutput = step.hazerOutput;
     this.state.hazerAuto = step.hazerAuto;

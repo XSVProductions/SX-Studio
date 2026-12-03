@@ -1786,6 +1786,14 @@ runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atm
   }
   assert.equal(ctrl.hazerAuto, true);
   assert.ok(ctrl.hazerDensity > 0.4, `expected auto haze resume > 0.4, got ${ctrl.hazerDensity}`);
+
+  ctrl = { ...ctrl, hazerDensity: 0 };
+  let displayedHaze = 0;
+  for (let i = 0; i < 30; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, { found: 1, output: 0.12 }, 1 / 30, displayedHaze);
+    if (ctrl.hazeDriven) displayedHaze = ctrl.hazerDensity;
+  }
+  assert.ok(displayedHaze > 0.025, 'accumulates and displays small changes from a low-output hazer');
 });
 
 runTest('Merged venue scene keeps MVR model origins and promotes placed LED walls', () => {

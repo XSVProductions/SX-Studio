@@ -53,6 +53,7 @@ const queueablePaths = {
   '/api/apply',
   '/api/home',
   '/api/aim/install',
+  '/api/aim/point/save',
   '/api/color/apply',
   '/api/skip/apply',
   '/api/rig/apply',

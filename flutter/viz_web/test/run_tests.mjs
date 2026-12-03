@@ -35,12 +35,14 @@ const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
 const gdtfMod = await loadTsModule('src/scene/GdtfFixtureBuilder.ts');
 const venueMatMod = await loadTsModule('src/scene/VenueMaterials.ts');
+const venueSceneMod = await loadTsModule('src/scene/VenueScene.ts');
 const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
+const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2150,6 +2152,228 @@ runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, an
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_woman.glb')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/metal_fixture_black/albedo.webp')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
+});
+
+runTest('G12 offline path-traced render: bridge validation, job spec normalization, turntable math, and jobId media chunks', () => {
+  // 1. Bridge validates render.start and render.cancel with safe clamping
+  const startMsg = bridge.validateInboundMessage({
+    type: 'render.start',
+    jobId: 'job-42',
+    kind: 'turntable',
+    width: 9999,
+    height: 100,
+    samples: 500,
+    durationSec: 45,
+    fps: 120,
+    format: 'mp4',
+  });
+  assert.deepEqual(startMsg, {
+    type: 'render.start',
+    jobId: 'job-42',
+    kind: 'turntable',
+    width: 3840,
+    height: 240,
+    samples: 256,
+    durationSec: 30,
+    fps: 60,
+    format: 'mp4',
+  });
+
+  const cancelMsg = bridge.validateInboundMessage({
+    type: 'render.cancel',
+    jobId: 'job-42',
+  });
+  assert.deepEqual(cancelMsg, { type: 'render.cancel', jobId: 'job-42' });
+
+  // 2. Job spec normalization applies sensible still vs clip defaults
+  const stillSpec = offlineRenderMod.normalizeRenderJobSpec({ kind: 'still' });
+  assert.equal(stillSpec.width, 1920);
+  assert.equal(stillSpec.height, 1080);
+  assert.equal(stillSpec.samples, 48);
+  assert.equal(stillSpec.format, 'png');
+  assert.ok(stillSpec.jobId.length > 0);
+
+  const clipSpec = offlineRenderMod.normalizeRenderJobSpec({ kind: 'turntable', jobId: 'c16-1' });
+  assert.equal(clipSpec.jobId, 'c16-1');
+  assert.equal(clipSpec.width, 1280);
+  assert.equal(clipSpec.height, 720);
+  assert.equal(clipSpec.samples, 16);
+  assert.equal(clipSpec.format, 'mp4');
+
+  // 3. Monotonic progress and bounded 360-degree turntable orbit
+  assert.equal(offlineRenderMod.computeRenderProgress(0, 1, 24, 48), 0.5);
+  assert.equal(offlineRenderMod.computeRenderProgress(1, 4, 8, 16), 0.375);
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const tt0 = offlineRenderMod.evaluateTurntablePose([0, 1.8, 2], [-5.8, 2.5, -8.4], 0, bounds);
+  const ttHalf = offlineRenderMod.evaluateTurntablePose([0, 1.8, 2], [-5.8, 2.5, -8.4], 0.5, bounds);
+  assert.ok(Math.hypot(tt0.position[0] - ttHalf.position[0], tt0.position[2] - ttHalf.position[2]) > 8);
+  assert.ok(ttHalf.position[1] >= 0.8 && ttHalf.position[1] <= bounds.maxY);
+
+  // 4. Chunked media.export attaches optional jobId for C16 correlation
+  const chunks = recMod.splitBase64IntoExportChunks(
+    'exp-1',
+    'snapshot',
+    'image/png',
+    'sx-render.png',
+    120,
+    'ABCD'.repeat(50),
+    80,
+    'c16-job-99'
+  );
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].jobId, 'c16-job-99');
+  assert.equal(chunks[2].jobId, 'c16-job-99');
+});
+
+runTest('G14 setup drag, truss/object snapping, arrow-key nudge, tooltips, and Crowd Off peopleGroup fix', () => {
+  // 1. Bridge validates select.structure and select.object
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.structure', structureId: 'front_truss' }),
+    { type: 'select.structure', structureId: 'front_truss' }
+  );
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.structure', structureId: null }),
+    { type: 'select.structure', structureId: null }
+  );
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.object', objectId: 'obj_dj' }),
+    { type: 'select.object', objectId: 'obj_dj' }
+  );
+
+  // 2. Nudge step sizes: 1 inch, Shift 1 ft, Alt 0.1 inch; Q/E rotate 1 deg, Shift 15 deg
+  assert.ok(Math.abs(setup.computeNudgeStepMeters() - 0.0254) < 1e-6);
+  assert.ok(Math.abs(setup.computeNudgeStepMeters({ shift: true }) - 0.3048) < 1e-6);
+  assert.ok(Math.abs(setup.computeNudgeStepMeters({ alt: true }) - 0.00254) < 1e-6);
+  assert.equal(setup.computeRotateNudgeDeg(), 1);
+  assert.equal(setup.computeRotateNudgeDeg({ shift: true }), 15);
+
+  // 3. Truss snapping: upright totem sits on floor, horizontal truss snaps end-to-end and to walls
+  const room = { width: 18, length: 24, height: 4.5, danceFloorWidth: 8, danceFloorLength: 8 };
+  const totem = { id: 't_totem', name: 'Totem L', kind: 'box_truss', orientation: 'vertical', position: [-4, 1.35, 3], length: 2.4, size: 0.29 };
+  const snapTotem = setup.snapStructurePosition([-4, 1.35, 3], totem, [], room);
+  assert.equal(snapTotem.snapped, true);
+  assert.ok(Math.abs(snapTotem.position[1] - 1.2) < 1e-4, 'upright totem base snaps onto floor');
+
+  const trussA = { id: 't_a', name: 'Truss A', kind: 'box_truss', orientation: 'x', position: [-2, 3.6, 2], length: 4.0, size: 0.29 };
+  const trussB = { id: 't_b', name: 'Truss B', kind: 'box_truss', orientation: 'x', position: [2.15, 3.6, 2.08], length: 4.0, size: 0.29 };
+  const snapEnd = setup.snapStructurePosition([2.15, 3.6, 2.08], trussB, [trussA], room);
+  assert.equal(snapEnd.snapped, true);
+  assert.ok(Math.abs(snapEnd.position[0] - 2.0) < 1e-4, 'truss B snaps end-to-end onto truss A');
+  assert.ok(Math.abs(snapEnd.position[2] - 2.0) < 1e-4);
+
+  const snapWall = setup.snapStructurePosition([0, 3.6, -11.75], trussA, [], room);
+  assert.equal(snapWall.snapLabel, 'Back wall');
+
+  // 4. Object snapping to floor & walls
+  const objSnap = setup.snapObjectPosition([-8.65, 0.14, 0], room);
+  assert.equal(objSnap.snapped, true);
+  assert.equal(objSnap.position[1], 0);
+  assert.equal(objSnap.snapLabel, 'Left wall');
+
+  // 5. Gizmo tooltips & transform readout contain plain words, no em dashes
+  const tipMove = setup.describeGizmoAxisTooltip('X', 'move');
+  const tipRot = setup.describeGizmoAxisTooltip('Y', 'rotate');
+  assert.ok(tipMove && tipMove.includes('Left and Right') && !tipMove.includes('\u2014'));
+  assert.ok(tipRot && tipRot.includes('turn left and right') && !tipRot.includes('\u2014'));
+  const readout = setup.formatTransformReadoutText({
+    label: 'Front Truss',
+    kind: 'structure',
+    position: [0, 3.6, 2.4],
+    yawDeg: 15,
+    snapLabel: 'Floor',
+  });
+  assert.ok(readout.includes('Front Truss') && readout.includes('Snap: Floor') && !readout.includes('\u2014'));
+
+  // 6. Crowd Off hides VenueScene.peopleGroup too (v2.0.17 bug fix)
+  assert.equal(venueSceneMod.shouldShowVenuePeople('off', true), false);
+  assert.equal(venueSceneMod.shouldShowVenuePeople(0, true), false);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('light', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('medium', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('packed', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('light', false), false);
+});
+
+runTest('G13 aim-point mode and floor calibration: bridge aim.set validation and arrow-key nudge math', () => {
+  // 1. Legacy aim.set message stays backwards-compatible
+  const legacy = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    target: [1.5, 0.0, 2.0],
+  });
+  assert.deepEqual(legacy, {
+    type: 'aim.set',
+    enabled: true,
+    target: [1.5, 0.0, 2.0],
+  });
+
+  // 2. Extended aim.set accepts mode, label, and clamped nudgeStepM
+  const pointMsg = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'point',
+    label: 'Cake Table',
+    nudgeStepM: 0.2,
+    target: [1.2, 0.01, 1.8],
+  });
+  assert.deepEqual(pointMsg, {
+    type: 'aim.set',
+    enabled: true,
+    mode: 'point',
+    label: 'Cake Table',
+    nudgeStepM: 0.2,
+    target: [1.2, 0.01, 1.8],
+  });
+
+  const calibMsg = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    label: 'Center Mark',
+    nudgeStepM: 9.5, // clamps to 1.0
+  });
+  assert.equal(calibMsg.mode, 'calibrate');
+  assert.equal(calibMsg.label, 'Center Mark');
+  assert.equal(calibMsg.nudgeStepM, 1.0);
+
+  const clampedSmall = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'live',
+    nudgeStepM: 0.001, // clamps to 0.01
+  });
+  assert.equal(clampedSmall.nudgeStepM, 0.01);
+
+  // Unknown mode is ignored safely without rejecting the message
+  const badMode = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'invalid_mode',
+  });
+  assert.equal(badMode.mode, undefined);
+
+  // 3. Camera-aligned aim-point arrow-key nudge (standard + Shift fine + height)
+  // Camera facing +Z => forward=(0,0,1), right=(-1,0,0)
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowUp', 0.15, false, [0, 1]), [0, 0, 0.15]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowDown', 0.15, false, [0, 1]), [0, 0, -0.15]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowRight', 0.15, false, [0, 1]), [-0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowLeft', 0.15, false, [0, 1]), [0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('PageUp', 0.15, false, [0, 1]), [0, 0.15, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('PageDown', 0.15, true, [0, 1]), [0, -0.03, 0]);
+
+  // Camera facing -Z => forward=(0,0,-1), right=(+1,0,0)
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowRight', 0.15, false, [0, -1]), [0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowUp', 0.15, true, [0, -1]), [0, 0, -0.03]);
+
+  // 4. applyAimTargetNudge clamps inside room bounds cleanly
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 6.5, minZ: -12, maxZ: 12 };
+  assert.deepEqual(
+    aimMod.applyAimTargetNudge([1.0, 0.01, 2.0], [0.15, 0, -0.03], bounds),
+    [1.15, 0.01, 1.97]
+  );
+  assert.deepEqual(
+    aimMod.applyAimTargetNudge([8.9, 0.01, 11.9], [0.5, -0.5, 0.5], bounds),
+    [8.92, 0, 11.92]
+  );
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

@@ -121,6 +121,47 @@ void main() {
     await finish(tester, app);
   });
 
+  testWidgets('connected grid saves exact feet and the venue revision', (tester) async {
+    final e = _engine();
+    e.gets['/api/rig/places'] = {
+      'ok': true,
+      'layout': {
+        'venueId': 'hall',
+        'venueName': 'Hall',
+        'rigId': 'main',
+        'revision': 8,
+        'room': {'width': 18.288, 'length': 24.384, 'height': 4.572, 'danceFloorWidth': 10, 'danceFloorLength': 12},
+      },
+      'heads': [
+        {
+          ..._place('1', 448, 296),
+          'positionFeet': [0.125, 9, -.125],
+        },
+      ],
+    };
+    final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
+    expect(app.vizScene.venueId, 'hall');
+    await tester.tapAt(tester.getCenter(find.byType(RoomGrid)));
+    await tester.pumpAndSettle();
+    final field = find.descendant(of: find.byKey(const ValueKey('1-height')), matching: find.byType(TextField));
+    await tester.enterText(field, '10.25');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    final body = e.posts.single.body;
+    expect(body['layout'], {'venueId': 'hall', 'rigId': 'main', 'revision': 8});
+    expect(body['places'], [
+      {
+        'id': '1',
+        'x': 448,
+        'y': 296,
+        'h': 10.25,
+        'positionFeet': [.125, 10.25, -.125],
+      },
+    ]);
+    await finish(tester, app);
+  });
+
   testWidgets('Undo puts the saved rig back; no heads ticked means no save', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);

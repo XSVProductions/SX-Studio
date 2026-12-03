@@ -8,11 +8,13 @@ import '../../tools/rig.dart';
 import '../../tools/rig_layout.dart';
 import '../../tools/rig_test.dart';
 import '../../tools/skip_flash.dart';
+import '../../viz/rig_layout.dart';
 import '../api.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
 final _digits = RegExp(r'^\d+$');
+const vizRigLayoutSyncPath = '/api/rig/layout/sync';
 
 /// Tonight's Rig (with Reverse Heads), Strobe and Rig Test.
 ///
@@ -31,18 +33,26 @@ void registerRigRoutes(Engine e) {
     return skipApply(e.show(), ids);
   });
 
-  e.api.get(
-    '/api/rig/places',
-    (req) => {
-      'ok': true,
-      'heads': [for (final p in rigPlaces(e.show())) p.toJson()],
-    },
-  );
+  VizRigLayout layoutStore() => e.find<VizRigLayout>()!;
+  e.api.get('/api/rig/places', (_) => layoutStore().places(e.show()));
+  e.api.get('/api/rig/layout/linked', (_) => layoutStore().linked(e.show()));
+  e.api.post('/api/rig/layout/connect', (req) => layoutStore().connect(e.show(), venueId: req.body.strOrNull('venueId'), rigId: req.body.strOrNull('rigId')));
+  e.api.post(vizRigLayoutSyncPath, queue: Queueable('3D venue layout', key: (body) => '3d-layout-${body.str('show')}'), (req) {
+    final env = e.show();
+    final linked = layoutStore().linked(env);
+    if (req.body['show'] != env.root || req.body['venueId'] != linked['venueId'] || req.body['rigId'] != linked['rigId']) {
+      throw ToolError('The show or linked venue changed before the layout could be synced.');
+    }
+    return layoutStore().sync(env)?.out ?? '';
+  });
 
   e.api.post('/api/rig/apply', queue: const Queueable("Tonight's Rig"), (req) {
     final ids = bodyTexts(req.body['heads']);
     if (ids.any((i) => !_digits.hasMatch(i)) || ids.isEmpty) throw ToolError('Tick at least one head.');
     final env = e.show();
+    final places = _places(req.body['places']);
+    final source = req.body.objOrNull('layout');
+    if (source != null && places?.isNotEmpty == true) layoutStore().checkRevision(env, source);
     // Reversed heads are saved from this tab too, always the full list, so a
     // queued save that replaces an older one keeps it
     var fo = '';
@@ -62,7 +72,7 @@ void registerRigRoutes(Engine e) {
       }
       if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
     }
-    final layout = _layout(env, ids, _places(req.body['places']));
+    final layout = _layout(layoutStore(), env, ids, places, source != null);
     final String out;
     try {
       out = rigApply(env, ids, leave: layout.scenes);
@@ -96,7 +106,7 @@ void registerRigRoutes(Engine e) {
       final rigHeads = last('RIGHEADS');
       var layoutOut = '';
       if (rigHeads != null) {
-        final layout = _layout(env, rigHeadIds([rigHeads]));
+        final layout = _layout(layoutStore(), env, rigHeadIds([rigHeads]));
         layoutOut = layout.out;
         try {
           out += "\n\n  Tonight's Rig:\n${rigApply(env, rigHeadIds([rigHeads]), leave: layout.scenes)}";
@@ -110,7 +120,7 @@ void registerRigRoutes(Engine e) {
     } else {
       // the heads moved but which are hung didn't change: the beat scenes and views follow
       final hung = RigState.read(env).hung ?? [for (final m in showMovers(env)) m.id];
-      out += _layout(env, hung).out;
+      out += _layout(layoutStore(), env, hung).out;
     }
     return out;
   });
@@ -121,11 +131,14 @@ void registerRigRoutes(Engine e) {
 /// reported, not thrown, so the rest of the save still goes ahead.
 ///
 /// New in the Flutter app.
-({String out, Set<String> scenes}) _layout(ShowEnv env, List<String> heads, [List<HeadPlace>? places]) {
+({String out, Set<String> scenes}) _layout(VizRigLayout store, ShowEnv env, List<String> heads, [List<RigPlace>? places, bool strict = false]) {
   try {
-    final r = rigLayoutApply(env, heads, places: places);
-    return (out: '\n\n  Beat scenes and views (from where the heads are in the 2D view):\n${r.out}', scenes: r.scenes);
+    final linked = places != null && places.isNotEmpty ? store.move(env, heads, places) : store.sync(env, hung: heads);
+    final r = linked ?? rigLayoutApply(env, heads, places: places?.map((p) => (id: p.id, x: p.x!, y: p.y!, h: p.h)).toList());
+    final origin = linked == null ? 'from where the heads are in the 2D view' : 'from the venue layout';
+    return (out: '\n\n  Beat scenes and views ($origin):\n${r.out}', scenes: r.scenes);
   } on ToolError catch (x) {
+    if (strict) rethrow;
     return (out: '\n\n  Beat scenes and views NOT updated: ${x.message}', scenes: <String>{});
   }
 }
@@ -158,19 +171,21 @@ Map<String, Object?> _properties(Object? v) => switch (v) {
 
 /// The Room layout grid's places from a save, or null when it sent none.
 /// New in the Flutter app.
-List<HeadPlace>? _places(Object? body) {
+List<RigPlace>? _places(Object? body) {
   if (body is! List) return null;
   return [
     for (final p in body)
-      if (p case {'id': final Object id, 'x': final num x, 'y': final num y})
-        (
+      if (p case {'id': final Object id, 'x': final num x, 'y': final num y} && final Json j when x.isFinite && y.isFinite)
+        RigPlace(
           id: '$id',
+          label: '',
           x: x.round(),
           y: y.round(),
-          h: switch (p['h']) {
-            final num h => h.toDouble(),
+          h: switch (j['h']) {
+            final num h when h.isFinite => h.toDouble(),
             _ => defaultHeight,
           },
+          positionFeet: j['positionFeet'] == null ? null : vizVector(j, 'positionFeet'),
         ),
   ].where((p) => _digits.hasMatch(p.id)).toList();
 }

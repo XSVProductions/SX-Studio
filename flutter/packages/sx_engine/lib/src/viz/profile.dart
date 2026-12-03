@@ -163,6 +163,9 @@ class VizProfile {
   /// True for a profiled pan and tilt fixture with positive ranges.
   bool get canAim => _pan != null && _tilt != null && panRange > 0 && tiltRange > 0;
 
+  /// The Aim Movers scene writer stores the original ShowXpress four-channel layout.
+  bool get canSaveAimScene => canAim && _pan == 0 && _panFine == 1 && _tilt == 2 && _tiltFine == 3;
+
   /// Encodes physical angles to 1-based patched DMX writes. The fixture
   /// profile and the per-head rig reversal each apply once on the way out.
   Map<int, int> aimWrites(int address, double pan, double tilt, {required bool reversePan, required bool reverseTilt}) {

@@ -1,6 +1,7 @@
 export interface MediaExportChunk {
   type: 'media.export';
   exportId: string;
+  jobId?: string;
   kind: 'snapshot' | 'video';
   mimeType: string;
   filename: string;
@@ -12,6 +13,7 @@ export interface MediaExportChunk {
 
 export interface RecordedMediaSummary {
   exportId: string;
+  jobId?: string;
   kind: 'snapshot' | 'video';
   mimeType: string;
   filename: string;
@@ -71,13 +73,42 @@ export function pickSupportedVideoMimeType(): string {
   return '';
 }
 
-function extensionForMime(mimeType: string): string {
+export function pickPreferredRenderVideoMimeType(preferredFormat?: 'mp4' | 'webm'): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const mp4First = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  const webmFirst = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+  ];
+  const candidates = preferredFormat === 'webm' ? webmFirst : mp4First;
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        return mime;
+      }
+    } catch {
+      // Ignore probe errors
+    }
+  }
+  return '';
+}
+
+export function extensionForMime(mimeType: string): string {
   if (mimeType.includes('mp4')) return 'mp4';
   if (mimeType.includes('png')) return 'png';
   return 'webm';
 }
 
-function triggerBrowserDownload(blob: Blob, filename: string): void {
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
   // Inside the SX Studio app (Mac WKWebView or Windows WebView2) the app saves the
   // media.export chunks itself with a save dialog, so the page does not download too.
   if (isMacWkWebViewHost() || isWindowsWebViewHost()) return;
@@ -127,12 +158,13 @@ export function splitBase64IntoExportChunks(
   filename: string,
   byteLength: number,
   dataBase64: string,
-  maxChunkChars = EXPORT_CHUNK_CHARS
+  maxChunkChars = EXPORT_CHUNK_CHARS,
+  jobId?: string
 ): MediaExportChunk[] {
   const chunkCount = Math.max(1, Math.ceil(dataBase64.length / maxChunkChars));
   const out: MediaExportChunk[] = [];
   for (let i = 0; i < chunkCount; i++) {
-    out.push({
+    const chunk: MediaExportChunk = {
       type: 'media.export',
       exportId,
       kind,
@@ -142,10 +174,16 @@ export function splitBase64IntoExportChunks(
       chunkIndex: i,
       chunkCount,
       dataBase64: dataBase64.slice(i * maxChunkChars, (i + 1) * maxChunkChars),
-    });
+    };
+    if (jobId) {
+      chunk.jobId = jobId;
+    }
+    out.push(chunk);
   }
   return out;
 }
+
+export { blobToBase64, base64ToBlob, formatTimestamp, makeExportId };
 
 /**
  * Snapshot PNG + MediaRecorder video capture with dual delivery:

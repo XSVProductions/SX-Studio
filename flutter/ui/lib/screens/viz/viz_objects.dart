@@ -48,11 +48,11 @@ extension _VizObjects on _VizScreenState {
     if (venue.objects.isEmpty) Text('No objects yet.', style: Sx.sub),
     for (final object in venue.objects)
       if (object.id == _openObject)
-        ..._objectFields(object)
+        ..._objectFields(object, venue.room)
       else
         Align(
           alignment: Alignment.centerLeft,
-          child: MiniButton(object.name, onPressed: () => _set(() => _openObject = object.id)),
+          child: MiniButton(object.name, onPressed: () => _pickObject(object.id)),
         ),
   ];
 
@@ -127,7 +127,7 @@ extension _VizObjects on _VizScreenState {
     final y = model.modelRef == 'mirror_ball' ? (venue.room.height - .5).clamp(0.0, 1000.0) : 0.0;
     final object = VizObject(id, model.name, model.modelRef, VizPose((x: 0, y: y, z: 0), vizIdentity.rotation), (x: 1, y: 1, z: 1));
     _edit((v) => vizCopy(v, objects: [...v.objects, object]));
-    _set(() => _openObject = id);
+    _pickObject(id);
   }
 
   void _changeObject(String id, Json fields) {
@@ -143,7 +143,7 @@ extension _VizObjects on _VizScreenState {
 
   void _objectTransform(Json message) {
     final id = message['objectId'];
-    if (!_setup || id is! String || _draft?.objects.any((object) => object.id == id) != true) return;
+    if (!_setup || id is! String || message['commit'] == false || _draft?.objects.any((object) => object.id == id) != true) return;
     try {
       _changeObject(id, {
         for (final key in ['position', 'rotation', 'scale'])
@@ -154,22 +154,21 @@ extension _VizObjects on _VizScreenState {
     }
   }
 
-  List<Widget> _objectFields(VizObject object) {
+  List<Widget> _objectFields(VizObject object, VizRoom room) {
     final id = object.id, position = vizVectorJson(object.pose.position), scale = vizVectorJson(object.scale);
     const axes = ['X', 'Y', 'Z'];
     final forward = vizRotate(object.pose.rotation, (x: 0, y: 0, z: 1));
     final yaw = forward.y.abs() < .999999 ? math.atan2(forward.x, forward.z) * 180 / math.pi : 0.0;
     return [
-      MiniButton(object.name, on: true, onPressed: () => _set(() => _openObject = null)),
+      MiniButton(object.name, on: true, onPressed: () => _pickObject(null)),
       VizTextField(key: ValueKey('$id-name'), label: 'Object name', text: object.name, onCommit: (name) => _changeObject(id, {'name': name})),
       for (var i = 0; i < axes.length; i++)
-        VizNumField.length(
-          key: ValueKey('$id-position-$i'),
-          label: 'Position ${axes[i]}',
-          metres: position[i],
-          feet: _feet,
-          min: -1000,
-          onCommit: (value) => _changeObject(id, {
+        _positionField(
+          ValueKey('$id-position-$i'),
+          axes[i].toLowerCase(),
+          position[i],
+          room,
+          (value) => _changeObject(id, {
             'position': [...position]..[i] = value,
           }),
         ),

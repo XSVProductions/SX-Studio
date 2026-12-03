@@ -25,7 +25,7 @@ class VizAim {
 
   /// Updates the shared selection after validating it against the current patch.
   Json setSelection(Json request) {
-    final chosen = _readFixtures(request);
+    final chosen = vizAimFixtures(request);
     if (chosen.indexed.every((entry) => entry.$1 < _selected.length && _selected[entry.$1] == entry.$2) && chosen.length == _selected.length) {
       return selection;
     }
@@ -46,13 +46,9 @@ class VizAim {
     final target = vizVector(request, 'target');
     final venueId = request.strOrNull('venueId');
     if (venueId == null || venueId.isEmpty) throw ToolError('Choose a saved venue before aiming fixtures.');
-    final selected = request.containsKey('fixtures') ? _readFixtures(request) : _selected;
+    final selected = request.containsKey('fixtures') ? vizAimFixtures(request) : _selected;
     if (selected.isEmpty) throw ToolError('Select at least one placed moving fixture.');
     final current = scene((venueId: venueId, rigId: request.strOrNull('rigId')));
-    final venue = current.venue!;
-    final rig = current.rig;
-    if (rig == null || rig.patchBinding != current.patch.binding) throw ToolError('Confirm the venue rig against the current fixture patch.');
-    _checkTarget(venue.room, target);
     final output = commit == true ? player() : null;
     final env = show();
     if (commit == true) {
@@ -60,6 +56,18 @@ class VizAim {
       if (env.sxRunning()) throw ToolError('Close ShowXpress before applying an aim.');
       if (!current.patch.matches(output.patch)) throw ToolError('Restart SX Player to use the current patch before aiming.');
     }
+    final (aimed: aimed, writes: writes) = solve(current, env, target, selected);
+    if (output != null && !await output.setAimOverride(writes)) throw ToolError('SX Player could not apply the aim. Check that the output is available.');
+    return {'ok': true, 'target': vizVectorJson(target), 'applied': output != null, 'aimed': aimed};
+  }
+
+  /// Shared by the live programmer and the Aim Movers scene editor.
+  ({List<Json> aimed, Map<int, int> writes}) solve(VizScene current, ShowEnv env, VizVec target, List<VizMemberId> selected) {
+    final venue = current.venue;
+    final rig = current.rig;
+    if (venue == null || rig == null || rig.patchBinding != current.patch.binding) throw ToolError('Confirm the venue rig against the current fixture patch.');
+    checkVizAimTarget(venue.room, target);
+    if (selected.isEmpty) throw ToolError('Select at least one placed moving fixture.');
     final flips = FlipState.read(env);
     final geometry = VizVenueGeometry(venue);
     final slots = {for (final slot in current.patch.slots) slot.id: slot};
@@ -94,8 +102,7 @@ class VizAim {
         ],
       });
     }
-    if (output != null && !await output.setAimOverride(writes)) throw ToolError('SX Player could not apply the aim. Check that the output is available.');
-    return {'ok': true, 'target': vizVectorJson(target), 'applied': output != null, 'aimed': aimed};
+    return (aimed: aimed, writes: writes);
   }
 
   /// Releases just the visualiser's movement override, if it is still held.
@@ -105,23 +112,23 @@ class VizAim {
     }
     return {'ok': true};
   }
+}
 
-  static List<VizMemberId> _readFixtures(Json request) {
-    final items = request['fixtures'];
-    if (items is! List<Object?> || items.length > vizMaxFixtures) throw const FormatException('Fixtures must be a list from the patch.');
-    final ids = <VizMemberId>{};
-    for (final item in items) {
-      if (item is! Json) throw const FormatException('Each selected fixture needs an ID and member.');
-      ids.add(vizMemberId(item));
-    }
-    return ids.toList(growable: false);
+List<VizMemberId> vizAimFixtures(Json request) {
+  final items = request['fixtures'];
+  if (items is! List<Object?> || items.length > vizMaxFixtures) throw const FormatException('Fixtures must be a list from the patch.');
+  final ids = <VizMemberId>{};
+  for (final item in items) {
+    if (item is! Json) throw const FormatException('Each selected fixture needs an ID and member.');
+    ids.add(vizMemberId(item));
   }
+  return ids.toList(growable: false);
+}
 
-  static void _checkTarget(VizRoom room, VizVec at) {
-    const tolerance = .05;
-    if (at.x.abs() > room.width * .5 + tolerance || at.z.abs() > room.length * .5 + tolerance || at.y < -tolerance || at.y > room.height + tolerance) {
-      throw ToolError('Choose a point on a surface inside the venue.');
-    }
+void checkVizAimTarget(VizRoom room, VizVec at) {
+  const tolerance = .05;
+  if (at.x.abs() > room.width * .5 + tolerance || at.z.abs() > room.length * .5 + tolerance || at.y < -tolerance || at.y > room.height + tolerance) {
+    throw ToolError('Choose a point on a surface inside the venue.');
   }
 }
 

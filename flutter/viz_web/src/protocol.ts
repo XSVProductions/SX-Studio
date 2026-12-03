@@ -287,6 +287,16 @@ export interface SelectSetMessage {
   ids: FixtureKey[];
 }
 
+export interface SelectStructureMessage {
+  type: 'select.structure';
+  structureId: string | null;
+}
+
+export interface SelectObjectMessage {
+  type: 'select.object';
+  objectId: string | null;
+}
+
 export interface ModeSetMessage {
   type: 'mode.set';
   mode: VizMode;
@@ -347,11 +357,24 @@ export interface StreamCloseMessage {
   type: 'stream.close';
 }
 
+export type AimInteractionMode = 'live' | 'point' | 'calibrate';
+
+export interface AimSolvedFixture {
+  fixtureId: string;
+  member: number;
+  panDeg: number;
+  tiltDeg: number;
+  inRange: boolean;
+}
+
 export interface AimSetMessage {
   type: 'aim.set';
   enabled: boolean;
   target?: Vec3 | null;
   aimPath?: string;
+  mode?: AimInteractionMode;
+  label?: string;
+  nudgeStepM?: number;
 }
 
 export interface MediaSnapshotMessage {
@@ -397,11 +420,43 @@ export interface ViewPresentationMessage {
   enabled: boolean;
 }
 
+export type RenderKind = 'still' | 'turntable' | 'flythrough';
+export type RenderFormat = 'png' | 'mp4' | 'webm';
+export type RenderStatus =
+  | 'starting'
+  | 'running'
+  | 'encoding'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface RenderStartOptions {
+  kind?: RenderKind;
+  width?: number;
+  height?: number;
+  samples?: number;
+  durationSec?: number;
+  fps?: number;
+  format?: RenderFormat;
+}
+
+export interface RenderStartMessage extends RenderStartOptions {
+  type: 'render.start';
+  jobId?: string;
+}
+
+export interface RenderCancelMessage {
+  type: 'render.cancel';
+  jobId?: string;
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
   | CameraPresetMessage
   | SelectSetMessage
+  | SelectStructureMessage
+  | SelectObjectMessage
   | ModeSetMessage
   | ToolSetMessage
   | SceneLoadMessage
@@ -415,7 +470,9 @@ export type InboundMessage =
   | CameraPathMessage
   | ViewPresentationMessage
   | ScreenSetMessage
-  | AtmosphereSetMessage;
+  | AtmosphereSetMessage
+  | RenderStartMessage
+  | RenderCancelMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -500,11 +557,24 @@ export interface AimTargetMessage {
   surface: AimSurfaceKind;
   fixtures: FixtureKey[];
   commit: boolean;
+  mode?: AimInteractionMode;
+  label?: string;
+  nudge?: boolean;
+  solved?: AimSolvedFixture[];
+}
+
+export interface AimCalibrationMessage {
+  type: 'aim.calibration';
+  action: 'confirm' | 'nudge' | 'reset' | 'cancel';
+  target: Vec3;
+  offsetM: Vec3;
+  fixtures: FixtureKey[];
 }
 
 export interface MediaExportMessage {
   type: 'media.export';
   exportId: string;
+  jobId?: string;
   kind: 'snapshot' | 'video';
   mimeType: string;
   filename: string;
@@ -512,6 +582,23 @@ export interface MediaExportMessage {
   chunkIndex: number;
   chunkCount: number;
   dataBase64: string;
+}
+
+export interface RenderRequestMessage extends RenderStartOptions {
+  type: 'render.request';
+}
+
+export interface RenderProgressMessage {
+  type: 'render.progress';
+  jobId: string;
+  kind: RenderKind;
+  status: RenderStatus;
+  progress: number;
+  sample: number;
+  totalSamples: number;
+  frame: number;
+  totalFrames: number;
+  message?: string;
 }
 
 export interface MediaStatusMessage {
@@ -543,6 +630,20 @@ export interface ObjectTransformMessage {
   position: Vec3;
   rotation: Quaternion;
   scale: Vec3;
+  commit?: boolean;
+}
+
+export interface StructurePickMessage {
+  type: 'structure.pick';
+  structureId: string;
+}
+
+export interface StructureTransformMessage {
+  type: 'structure.transform';
+  structureId: string;
+  position: Vec3;
+  rotation: Quaternion;
+  commit?: boolean;
 }
 
 export type OutboundMessage =
@@ -557,12 +658,17 @@ export type OutboundMessage =
   | StreamStatusMessage
   | ViewHazeMessage
   | AimTargetMessage
+  | AimCalibrationMessage
   | MediaExportMessage
   | MediaStatusMessage
   | CameraPathStateMessage
   | ViewPresentationChangedMessage
   | ObjectPickMessage
-  | ObjectTransformMessage;
+  | ObjectTransformMessage
+  | RenderRequestMessage
+  | RenderProgressMessage
+  | StructurePickMessage
+  | StructureTransformMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

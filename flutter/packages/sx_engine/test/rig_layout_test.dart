@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/viz/scene.dart';
 import 'package:test/test.dart';
 
 final _bom = String.fromCharCode(0xFEFF);
@@ -273,4 +276,98 @@ void main() {
     expect(read('3DView/fixtures.ini'), contains('Position = 6.04,9.00,-10.00'));
     expect(() => rigLayoutApply(env(), _ids, places: [(id: '999', x: 0, y: 0, h: 9)]), throwsA(isA<ToolError>()));
   });
+
+  test('venue and grid share positions, migrate once and queue ShowXpress changes', () async {
+    final fixtures = [
+      for (final (i, id) in _ids.indexed) '[Fixture${i + 1}]\naddress = ${1 + i * 19}\nid = $id\nmodel = $_m\nname = ${_name(i + 1)}\nquantity = 1',
+    ].join('\n');
+    write('fixtures.ini', fixtures);
+    write('fixtures/$_m.txt', 'Channel = pan\nChannel = upan\nChannel = tilt\nChannel = utilt\n');
+    write('rig_layout.json', '{"heights":{"12":"12.5"}}');
+    final sx = _FakeSx();
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'layout', showPath: root, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    await engine.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'layout');
+    addTearDown(() async {
+      client.close();
+      await engine.stop();
+    });
+    const first = (fixtureId: '11', member: 0);
+    const venueId = '9da548ad-f0c6-47da-a11a-e8428b052997';
+    final binding = VizPatch.read(env()).binding;
+    const measured = VizPose((x: 1.524, y: 3.048, z: 0), (x: 0, y: 0, z: 0, w: 1));
+    final original = VizVenue(
+      venueId,
+      'Hall',
+      0,
+      const VizRoom(18.288, 24.384, 4.572, 10, 12),
+      const [],
+      [
+        VizRig('main', 'Main', binding, const {first: VizPlacement(0, measured, null, null)}),
+      ],
+      const [],
+      const [],
+    );
+    await client.saveVizVenue(original, 0);
+    expect((await client.rigRoomLayout())['unlinked'], true);
+    final connected = await client.connectRigLayout(venueId: venueId, rigId: 'main');
+    final source = RigLayoutSource.fromJson(connected.obj('layout'));
+    final grid = connected.list('heads', RigPlace.fromJson);
+    expect(grid.first.positionFeet, (x: 5.0, y: 10.0, z: 0.0));
+    expect(grid[1].positionFeet!.y, closeTo(12.5, 1e-9));
+    expect(grid[1].positionFeet!.z, closeTo(-10, 1e-9));
+    expect(read('rig_layout.json'), '{"heights":{"12":"12.5"}}');
+    expect((await client.connectRigLayout(venueId: venueId)).obj('layout')['revision'], source.revision);
+
+    final moved = grid.first.copyWith(positionFeet: (x: -12.5, y: 11.25, z: 4), h: 11.25);
+    final saved = await client.rigApply(_ids, const {}, places: [moved], layout: source);
+    expect(saved.ok, isTrue, reason: saved.error);
+    expect(read('3DView/fixtures.ini'), contains('Position = -12.50,11.25,4.00'));
+    final compatibility = jsonDecode(read('rig_layout.json')) as Json;
+    expect(compatibility.obj('positionsFeet')['11'], ['-12.5', '11.25', '4']);
+    expect(_lit(read('scenes/BEAT LEFT RIGHT.scex')), [
+      {1, 3, 4},
+      {2},
+    ]);
+    expect((await client.rigApply(_ids, const {}, places: [moved], layout: source)).error, contains('venue layout changed'));
+    final savedVenue = VizVenue.fromJson((await client.vizVenue(venueId)).obj('venue'));
+    final rig = savedVenue.rigs.single;
+    expect(rig.placements[first]!.pose.position.x, closeTo(-3.81, 1e-8));
+    final edited = VizVenue(
+      venueId,
+      savedVenue.name,
+      savedVenue.revision,
+      savedVenue.room,
+      const [],
+      [
+        VizRig(rig.id, rig.name, rig.patchBinding, {...rig.placements, first: const VizPlacement(0, measured, null, null)}),
+      ],
+      const [],
+      const [],
+    );
+    final before = read('3DView/fixtures.ini');
+    sx.running = true;
+    final response = await client.saveVizVenue(edited, savedVenue.revision);
+    expect(response['layoutQueued'], true);
+    expect(read('3DView/fixtures.ini'), before);
+    sx.running = false;
+    await engine.queue.run(reopen: false);
+    expect(read('3DView/fixtures.ini'), contains('Position = 5.00,10.00,0.00'));
+    expect((await client.rigPlaces()).first.positionFeet, (x: 5.0, y: 10.0, z: 0.0));
+    expect(read('fixtures.ini'), fixtures);
+  });
+}
+
+class _FakeSx implements SxApp {
+  @override
+  bool running = false;
+
+  @override
+  Future<ToolResult> close({bool force = false}) async => const ToolResult(ok: true);
+
+  @override
+  Future<ToolResult> launch() async => const ToolResult(ok: true);
 }

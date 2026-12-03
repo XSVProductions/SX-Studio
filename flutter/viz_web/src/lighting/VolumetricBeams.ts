@@ -1058,6 +1058,10 @@ export class VolumetricBeams {
     this.roomDiagM = Math.max(16, Math.hypot(dx, dy, dz));
   }
 
+  public getTier(): QualityTier {
+    return this.tier;
+  }
+
   public setTier(tier: QualityTier): void {
     this.tier = tier;
   }

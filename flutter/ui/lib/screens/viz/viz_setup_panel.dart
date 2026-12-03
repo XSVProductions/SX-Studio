@@ -12,8 +12,9 @@ extension _SetupPanel on _VizScreenState {
     final room = v.room;
     final trusses = [
       for (final s in v.structures)
-        if (s.kind == VizStructureKind.truss) s,
+        if (s.isTruss) s,
     ];
+    final bars = trusses.where((t) => !t.upright && vizBar(t) != null).toList();
     final s = _scene;
     final picked = [
       if (s != null)
@@ -52,10 +53,13 @@ extension _SetupPanel on _VizScreenState {
           ),
           Text('Length runs from the back of the room to the stage.', style: TextStyle(color: Sx.dim, fontSize: 11.5)),
           gap,
-          Row(
+          Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(child: Text('TRUSSES', style: Sx.label)),
+              Text('TRUSSES', style: Sx.label),
               MiniButton('Add truss', icon: Icons.add, onPressed: () => _addTruss(v)),
+              MiniButton('Add upright truss', icon: Icons.add, onPressed: () => _addTruss(v, upright: true)),
             ],
           ),
           const SizedBox(height: 8),
@@ -63,7 +67,7 @@ extension _SetupPanel on _VizScreenState {
           for (final t in trusses) ..._trussRows(v, t),
           gap,
           ..._objectsPanel(v),
-          if (picked.isNotEmpty && trusses.isNotEmpty) ...[gap, ..._hangForm(v, trusses, picked)],
+          if (picked.isNotEmpty && bars.isNotEmpty) ...[gap, ..._hangForm(v, bars, picked)],
           if (picked.length == 1) ...[gap, ..._placeForm(v, picked.single)],
           if (picked.isEmpty) ...[gap, Text('Pick fixtures in the list or the view to hang them on a truss or set where they are.', style: Sx.sub)],
           if (_saved != null) ...[
@@ -88,49 +92,67 @@ extension _SetupPanel on _VizScreenState {
     onCommit: (x) => _edit((v) => vizWithRoom(v, room(x))),
   );
 
+  Widget _positionField(Key key, String axis, double value, VizRoom room, ValueChanged<double> set, {String? heightLabel, double? heightMax}) =>
+      VizNumField.length(
+        key: key,
+        label: switch (axis) {
+          'x' => 'Left to right, minus is left',
+          'z' => 'Front to back, minus is towards the back',
+          _ => heightLabel ?? 'Height above floor',
+        },
+        metres: value,
+        feet: _feet,
+        min: switch (axis) {
+          'x' => -room.width / 2,
+          'z' => -room.length / 2,
+          _ => 0,
+        },
+        max: switch (axis) {
+          'x' => room.width / 2,
+          'z' => room.length / 2,
+          _ => heightMax ?? room.height,
+        },
+        showRange: true,
+        onCommit: set,
+      );
+
   // ---------------------------------------------------------------- trusses
 
-  void _addTruss(VizVenue v) {
+  void _addTruss(VizVenue v, {bool upright = false}) {
     final id = vizFreeStructureId(v);
-    final n = v.structures.where((s) => s.kind == VizStructureKind.truss).length;
+    final n = v.structures.where((s) => s.isTruss).length;
     final room = v.room;
-    final length = (20 * vizFootM).clamp(.5, room.width);
-    final height = (12 * vizFootM).clamp(.5, room.height - .3);
+    final length = upright ? math.min(8 * vizFootM, room.height) : math.min(20 * vizFootM, room.width);
+    final height = upright ? 0.0 : math.min(12 * vizFootM, room.height);
     // the first over the front of the dance floor, then further back each time
-    final z = (room.danceFloorLength / 2 - n * 3 * vizFootM * 2).clamp(-room.length / 2 + .5, room.length / 2 - .5);
-    _edit((v) => vizPutTruss(v, vizTruss(id: id, name: 'Truss ${n + 1}', length: length, height: height, z: z)));
-    _set(() {
-      _openTruss = id;
-      _hangTruss ??= id;
-    });
+    final z = (room.danceFloorLength / 2 - n * 6 * vizFootM).clamp(-room.length / 2, room.length / 2);
+    final name = upright ? 'Upright truss ${n + 1}' : 'Truss ${n + 1}';
+    _edit((v) => vizPutTruss(v, vizTruss(id: id, name: name, length: length, height: height, z: z, upright: upright)));
+    _pickStructure(id);
+    if (!upright) _set(() => _hangTruss ??= id);
   }
 
-  void _changeTruss(VizStructure t, {String? name, double? length, double? height, double? x, double? z, double? turn}) {
-    final bar = vizBar(t);
+  void _changeTruss(VizStructure t, {String? name, double? length, double? height, double? x, double? z, double? turn, double? tilt, bool? upright}) {
     _edit(
       (v) => vizPutTruss(
         v,
-        vizTruss(
-          id: t.id,
-          name: name ?? t.name,
-          length: length ?? bar?.length ?? t.size.x,
-          height: height ?? t.pose.position.y,
-          x: x ?? t.pose.position.x,
-          z: z ?? t.pose.position.z,
-          turnDeg: turn ?? vizTurnDeg(t.pose.rotation),
-        ),
+        vizEditTruss(v, vizStructure(v, t.id) ?? t, name: name, length: length, height: height, x: x, z: z, turn: turn, tilt: tilt, upright: upright),
       ),
     );
   }
 
   List<Widget> _trussRows(VizVenue v, VizStructure t) {
     final open = _openTruss == t.id;
-    final bar = vizBar(t);
-    final hung = vizRig(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
+    final pose = vizStructureWorld(v, t.id) ?? t.pose;
+    final halfHeight = vizTrussHalfHeight(t.size, pose.rotation);
+    final height = pose.position.y - (t.upright ? halfHeight : 0);
+    final angles = vizTrussAngles(t, pose.rotation);
+    final lengthLimit = t.upright ? math.max(.1, v.room.height - height) : 1000.0;
+    final hung = _rigFor(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
     return [
       InkWell(
         borderRadius: BorderRadius.circular(8),
-        onTap: () => _set(() => _openTruss = open ? null : t.id),
+        onTap: () => _pickStructure(open ? null : t.id),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
@@ -140,9 +162,12 @@ extension _SetupPanel on _VizScreenState {
               Expanded(
                 child: Text(t.name, style: TextStyle(color: Sx.text, fontSize: 13)),
               ),
-              Text(
-                '${_len(bar?.length ?? t.size.x)} at ${_len(t.pose.position.y)}${hung > 0 ? ', $hung hung' : ''}',
-                style: TextStyle(color: Sx.dim, fontSize: 12),
+              Flexible(
+                child: Text(
+                  '${_len(t.span)} at ${_len(height)}${hung > 0 ? ', $hung mounted' : ''}',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(color: Sx.dim, fontSize: 12),
+                ),
               ),
             ],
           ),
@@ -163,47 +188,49 @@ extension _SetupPanel on _VizScreenState {
                 text: t.name,
                 onCommit: (n) => _changeTruss(t, name: n),
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Seg<bool>(
+                  value: t.upright,
+                  options: const {false: 'Horizontal', true: 'Upright'},
+                  onChanged: (value) => _changeTruss(t, upright: value),
+                ),
+              ),
               VizNumField.length(
                 key: ValueKey('${t.id}-len'),
                 label: 'Length',
-                metres: bar?.length ?? t.size.x,
+                metres: t.span,
                 feet: _feet,
                 min: .1,
+                max: lengthLimit,
+                showRange: t.upright,
                 onCommit: (x) => _changeTruss(t, length: x),
               ),
-              VizNumField.length(
-                key: ValueKey('${t.id}-h'),
-                label: 'Height',
-                metres: t.pose.position.y,
-                feet: _feet,
-                max: v.room.height,
-                onCommit: (x) => _changeTruss(t, height: x),
+              _positionField(
+                ValueKey('${t.id}-h'),
+                'y',
+                height,
+                v.room,
+                (x) => _changeTruss(t, height: x),
+                heightLabel: t.upright ? 'Base height above floor' : 'Centre height above floor',
+                heightMax: t.upright ? math.max(0, v.room.height - 2 * halfHeight) : v.room.height,
               ),
-              VizNumField.length(
-                key: ValueKey('${t.id}-z'),
-                label: 'Towards stage',
-                metres: t.pose.position.z,
-                feet: _feet,
-                min: -v.room.length / 2,
-                max: v.room.length / 2,
-                onCommit: (x) => _changeTruss(t, z: x),
-              ),
-              VizNumField.length(
-                key: ValueKey('${t.id}-x'),
-                label: 'Left, right',
-                metres: t.pose.position.x,
-                feet: _feet,
-                min: -v.room.width / 2,
-                max: v.room.width / 2,
-                onCommit: (x) => _changeTruss(t, x: x),
-              ),
+              _positionField(ValueKey('${t.id}-z'), 'z', pose.position.z, v.room, (x) => _changeTruss(t, z: x)),
+              _positionField(ValueKey('${t.id}-x'), 'x', pose.position.x, v.room, (x) => _changeTruss(t, x: x)),
               VizNumField.degrees(
                 key: ValueKey('${t.id}-turn'),
                 label: 'Turn',
-                deg: vizTurnDeg(t.pose.rotation),
+                deg: angles.heading,
                 onCommit: (d) => _changeTruss(t, turn: d),
               ),
-              Text('Measured to the middle of the truss from the dance floor centre.', style: TextStyle(color: Sx.dim, fontSize: 11.5)),
+              VizNumField.degrees(
+                key: ValueKey('${t.id}-tilt'),
+                label: 'Tilt',
+                deg: angles.tilt,
+                limit: 89,
+                onCommit: (d) => _changeTruss(t, tilt: d),
+              ),
+              Text('Left and front positions are measured from the room centre.', style: TextStyle(color: Sx.dim, fontSize: 11.5)),
               const SizedBox(height: 6),
               Align(
                 alignment: Alignment.centerLeft,
@@ -213,8 +240,8 @@ extension _SetupPanel on _VizScreenState {
                     _edit((v) => vizRemoveStructure(v, t.id));
                     _set(() {
                       if (_hangTruss == t.id) _hangTruss = null;
-                      _openTruss = null;
                     });
+                    _pickStructure(null);
                   },
                 ),
               ),
@@ -295,7 +322,8 @@ extension _SetupPanel on _VizScreenState {
     final forget = MiniButton('Back to rough spot', onPressed: () => _editRig((v, r) => vizUnplace(r, f.id)));
     if (a != null) {
       final t = vizStructure(v, a.structureId);
-      final bar = t == null ? null : vizBar(t);
+      final mount = t?.mounts.where((m) => m.id == a.mountId).firstOrNull;
+      final onTop = t?.upright == true && mount?.length == 0;
       final drop = -p.pose.position.y;
       final turn = vizTurnDeg(p.pose.rotation);
       void hung({double? along, double? below, double? deg}) =>
@@ -303,22 +331,25 @@ extension _SetupPanel on _VizScreenState {
       return [
         ...head,
         VizFact('On truss', t?.name ?? a.structureId),
-        VizNumField.length(
-          key: ValueKey('${f.fixtureId}-${f.member}-along'),
-          label: 'From its left end',
-          metres: a.distance,
-          feet: _feet,
-          max: bar?.length ?? 1000,
-          onCommit: (x) => hung(along: x),
-        ),
+        if (!onTop)
+          VizNumField.length(
+            key: ValueKey('${f.fixtureId}-${f.member}-along'),
+            label: t?.upright == true ? 'From the base' : 'From its left end',
+            metres: a.distance,
+            feet: _feet,
+            max: mount?.length ?? 1000,
+            showRange: true,
+            onCommit: (x) => hung(along: x),
+          ),
         VizNumField.length(
           key: ValueKey('${f.fixtureId}-${f.member}-drop'),
-          label: 'Below the truss',
-          metres: drop,
+          label: onTop ? 'Above the top' : 'Below the truss',
+          metres: onTop ? -drop : drop,
           feet: _feet,
           min: -10,
           max: 10,
-          onCommit: (x) => hung(below: x),
+          showRange: true,
+          onCommit: (x) => hung(below: onTop ? -x : x),
         ),
         VizNumField.degrees(
           key: ValueKey('${f.fixtureId}-${f.member}-turn'),
@@ -350,32 +381,9 @@ extension _SetupPanel on _VizScreenState {
         _editRig((v, r) => vizPlaceAt(r, f.id, (x: x ?? pos.x, y: y ?? pos.y, z: z ?? pos.z), vizFixtureRotation(deg ?? turn, standing: stand ?? standing)));
     return [
       ...head,
-      VizNumField.length(
-        key: ValueKey('${f.fixtureId}-${f.member}-x'),
-        label: 'Left, right',
-        metres: pos.x,
-        feet: _feet,
-        min: -v.room.width / 2,
-        max: v.room.width / 2,
-        onCommit: (x) => at(x: x),
-      ),
-      VizNumField.length(
-        key: ValueKey('${f.fixtureId}-${f.member}-y'),
-        label: 'Height',
-        metres: pos.y,
-        feet: _feet,
-        max: v.room.height,
-        onCommit: (y) => at(y: y),
-      ),
-      VizNumField.length(
-        key: ValueKey('${f.fixtureId}-${f.member}-z'),
-        label: 'Towards stage',
-        metres: pos.z,
-        feet: _feet,
-        min: -v.room.length / 2,
-        max: v.room.length / 2,
-        onCommit: (z) => at(z: z),
-      ),
+      _positionField(ValueKey('${f.fixtureId}-${f.member}-x'), 'x', pos.x, v.room, (x) => at(x: x)),
+      _positionField(ValueKey('${f.fixtureId}-${f.member}-y'), 'y', pos.y, v.room, (y) => at(y: y)),
+      _positionField(ValueKey('${f.fixtureId}-${f.member}-z'), 'z', pos.z, v.room, (z) => at(z: z)),
       VizNumField.degrees(
         key: ValueKey('${f.fixtureId}-${f.member}-turn'),
         label: 'Turn',

@@ -4,6 +4,10 @@ import { parseVizQueryConfig, stripTicketFromUrl } from './config';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import {
+  OfflinePathTracer,
+  type OfflineRenderResult,
+} from './lighting/OfflinePathTracer';
+import {
   computeCinematicPostParams,
   PostPipeline,
 } from './lighting/PostPipeline';
@@ -26,6 +30,8 @@ import {
   HAZE_PRESET_VALUES,
   hazeValueToPreset,
   resolveFixtureRecordToState,
+  type AimInteractionMode,
+  type AimSolvedFixture,
   type CameraPresetName,
   type CrowdDensityPreset,
   type FixtureDynamicState,
@@ -37,6 +43,9 @@ import {
   type LedScreenSpec,
   type PerfMessage,
   type QualityTier,
+  type RenderFormat,
+  type RenderKind,
+  type RenderStartOptions,
   type RequestedTier,
   type SetupToolKind,
   type VenueObjectSpec,
@@ -48,13 +57,18 @@ import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
 import { VenueObjectsManager } from './scene/VenueObjects';
 import { LedScreenSystem, resolveVenueScreens, type ScreenPatch } from './scene/LedScreenSystem';
-import { createVenueEnvironmentMap, VenueScene } from './scene/VenueScene';
+import {
+  createVenueEnvironmentMap,
+  shouldShowVenuePeople,
+  VenueScene,
+} from './scene/VenueScene';
 import { VizStreamClient } from './stream';
 import {
   AimTool,
   serializeAimRequest,
   solveHungAimAngles,
   type AimHitResult,
+  type AimNudgeKey,
 } from './tools/AimTool';
 import { CameraRig } from './tools/CameraRig';
 import {
@@ -63,7 +77,12 @@ import {
 } from './tools/FlythroughRig';
 import { FixturePicker } from './tools/picking';
 import { RecorderTools } from './tools/RecorderTools';
-import { SetupTools } from './tools/SetupTools';
+import {
+  formatTransformReadoutText,
+  SetupTools,
+  type LiveTransformReadout,
+  type NudgeKey,
+} from './tools/SetupTools';
 
 const DEFAULT_FPS_CAP: Record<QualityTier, number> = {
   lite: 30,
@@ -145,14 +164,30 @@ class VizApp {
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
   private readonly aimReadoutEl: HTMLElement | null;
+  private readonly transformLabelEl: HTMLElement | null;
+  private readonly gizmoTooltipEl: HTMLElement | null;
+  private readonly keysPanelEl: HTMLElement | null;
+  private readonly calibrationOverlayEl: HTMLElement | null;
   private readonly statusPillEl: HTMLElement | null;
   private readonly mediaBarEl: HTMLElement | null;
   private readonly pathPopoverEl: HTMLElement | null;
+  private readonly renderPopoverEl: HTMLElement | null;
+  private readonly renderModalEl: HTMLElement | null;
+  private readonly renderPreviewCanvas: HTMLCanvasElement | null;
+  private readonly renderBarEl: HTMLElement | null;
+  private readonly renderMetaEl: HTMLElement | null;
+  private readonly renderBadgeEl: HTMLElement | null;
+  private readonly renderCancelBtn: HTMLButtonElement | null;
   private readonly recPillEl: HTMLElement | null;
   private readonly hudEl: HTMLElement | null;
   private readonly stream: VizStreamClient;
   private readonly flythrough = new FlythroughRig();
   private readonly recorder: RecorderTools;
+  private offlineTracer: OfflinePathTracer | null = null;
+  private renderPopoverOpen = false;
+  private renderOptKind: RenderKind = 'still';
+  private renderOptRes: '720p' | '1080p' | '4k' = '1080p';
+  private renderOptSamples = 48;
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
@@ -176,6 +211,10 @@ class VizApp {
   private setupTools: SetupTools | null = null;
   private aimTool: AimTool | null = null;
   private aimMode = false;
+  private aimInteractionMode: AimInteractionMode = 'live';
+  private aimPointLabel = '';
+  private calibrationFine = false;
+  private lastAimSolved: AimSolvedFixture[] = [];
   private aimEndpoint: string | null = null;
   private windowTicket: string | null = null;
   private windowSelectionTimer: number | null = null;
@@ -206,6 +245,7 @@ class VizApp {
   private haze = HAZE_PRESET_VALUES.medium;
   private hazePreset: HazePreset = 'medium';
   private crowdDensityPreset: CrowdDensityPreset = 'off';
+  private showPeopleOption = true;
   private ambient = 0.5;
   private exposure = 1.12;
   private labelMode: LabelMode = 'off';
@@ -213,6 +253,15 @@ class VizApp {
   private mode: VizMode = 'live';
   private tool: SetupToolKind = 'select';
   private selectedIds: FixtureKey[] = [];
+  private selectedStructureId: string | null = null;
+  private selectedObjectId: string | null = null;
+  private keysPanelCollapsed = false;
+  private transformLabelTimer: number | null = null;
+  private lastTransformReadoutText = '';
+  private readonly pressedMoveKeys = new Set<string>();
+  private shiftHeld = false;
+  private readonly dblClickRaycaster = new THREE.Raycaster();
+  private readonly dblClickNdc = new THREE.Vector2();
 
   private active = true;
   private contextLost = false;
@@ -290,11 +339,43 @@ class VizApp {
     this.labelsEl = document.getElementById('viz-labels');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
     this.aimReadoutEl = document.getElementById('viz-aim-readout');
+    this.transformLabelEl = document.getElementById('viz-transform-label');
+    this.gizmoTooltipEl = document.getElementById('viz-gizmo-tooltip');
+    this.keysPanelEl = document.getElementById('viz-keys-panel');
+    this.calibrationOverlayEl = document.getElementById('viz-calibration-overlay');
     this.statusPillEl = document.getElementById('viz-status-pill');
+
+    try {
+      this.keysPanelCollapsed =
+        window.localStorage?.getItem('sx_viz_keys_collapsed') === '1';
+    } catch {
+      this.keysPanelCollapsed = false;
+    }
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
+    this.renderPopoverEl = document.getElementById('viz-render-popover');
+    this.renderModalEl = document.getElementById('viz-render-modal');
+    this.renderPreviewCanvas = document.getElementById(
+      'viz-render-preview'
+    ) as HTMLCanvasElement | null;
+    this.renderBarEl = document.getElementById('viz-render-bar');
+    this.renderMetaEl = document.getElementById('viz-render-meta');
+    this.renderBadgeEl = document.getElementById('viz-render-badge');
+    this.renderCancelBtn = document.getElementById(
+      'viz-render-cancel'
+    ) as HTMLButtonElement | null;
     this.recPillEl = document.getElementById('viz-rec-pill');
     this.hudEl = document.getElementById('viz-standalone-hud');
+
+    if (this.renderCancelBtn) {
+      this.renderCancelBtn.onclick = () => {
+        if (this.offlineTracer?.isRunning()) {
+          this.cancelOfflineRender();
+        } else {
+          this.hideRenderModal();
+        }
+      };
+    }
 
     this.recorder = new RecorderTools({
       onExportChunk: (chunk) => {
@@ -460,11 +541,23 @@ class VizApp {
           target: [x, y, z],
           normal: y > 0.2 ? [0, 0, -1] : [0, 1, 0],
           surface: y > 0.2 ? 'wall' : 'floor',
-          objectName: 'ManualTarget',
+          objectName: this.aimPointLabel || 'ManualTarget',
         };
         this.aimTool?.setTarget(hit.target, hit.normal, hit.surface);
-        this.handleAimHit(hit, true);
+        this.handleAimHit(hit, true, false);
       },
+      nudgeAimPoint: (key: AimNudgeKey, fine = false) =>
+        this.aimTool?.nudgeTarget(key, fine, this.venue?.getRoomBounds()) ?? null,
+      confirmAimCalibration: () => this.emitCalibrationAction('confirm'),
+      getAimState: () => ({
+        enabled: this.aimMode,
+        mode: this.aimInteractionMode,
+        label: this.aimPointLabel,
+        target: this.aimTool?.getTarget() ?? null,
+        offsetM: this.aimTool?.getCalibrationOffset() ?? [0, 0, 0],
+        solvedCount: this.lastAimSolved.length,
+        inRangeCount: this.lastAimSolved.filter((s) => s.inRange).length,
+      }),
       getCameraPose: () => this.cameraRig?.getPose() ?? null,
       captureSnapshot: (triggerDownload = true) =>
         this.captureSnapshotNow(triggerDownload),
@@ -491,22 +584,99 @@ class VizApp {
         this.atmosphere?.applyPatch(patch);
         this.updateHazeBarButtons();
       },
+      startRender: (options?: RenderStartOptions & { jobId?: string }) =>
+        this.startOfflineRender(options),
+      cancelRender: () => this.cancelOfflineRender(),
+      getRenderState: () =>
+        this.offlineTracer?.getState() ?? {
+          running: false,
+          jobId: null,
+          lastProgress: null,
+        },
+      selectStructure: (structureId: string | null) => {
+        this.selectStructureById(structureId, false);
+      },
+      selectObject: (objectId: string | null) => {
+        this.selectObjectById(objectId, false);
+      },
+      nudgeSelected: (key: NudgeKey, mods?: { shift?: boolean; alt?: boolean }) =>
+        this.setupTools?.nudgeSelected(key, mods) ?? null,
+      frameSelected: () => this.frameSelectedItem(),
+      getTransformReadout: () => this.lastTransformReadoutText,
+      setKeysPanelCollapsed: (collapsed: boolean) => {
+        this.setKeysPanelCollapsed(collapsed);
+      },
     };
 
     this.buildHazeBar();
     this.buildMediaBar();
+    this.buildKeysPanel();
+    this.buildCalibrationOverlay();
     if (this.showStandaloneHud) {
       this.buildStandaloneHud();
     }
 
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && this.presentationMode) {
-        this.setPresentationMode(false);
+      if (ev.key === 'Escape') {
+        if (this.offlineTracer?.isRunning()) {
+          ev.preventDefault();
+          this.cancelOfflineRender();
+          return;
+        }
+        if (this.renderModalEl?.style.display === 'flex') {
+          ev.preventDefault();
+          this.hideRenderModal();
+          return;
+        }
+        if (this.aimMode && this.aimInteractionMode === 'calibrate') {
+          this.emitCalibrationAction('cancel');
+          this.setAimMode(false);
+          return;
+        }
+        if (this.presentationMode) {
+          this.setPresentationMode(false);
+          return;
+        }
+      }
+      if (
+        this.aimMode &&
+        (this.aimInteractionMode === 'point' ||
+          this.aimInteractionMode === 'calibrate')
+      ) {
+        const target = ev.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (
+          ev.key === 'ArrowUp' ||
+          ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+        ) {
+          ev.preventDefault();
+          this.aimTool?.nudgeTarget(
+            ev.key as AimNudgeKey,
+            ev.shiftKey || this.calibrationFine,
+            this.venue?.getRoomBounds()
+          );
+        }
       }
     });
-    this.canvas3d.addEventListener('dblclick', () => {
+    this.bindSetupAndCameraShortcuts();
+    this.canvas3d.addEventListener('dblclick', (ev) => {
       if (this.presentationMode) {
         this.setPresentationMode(false);
+        return;
+      }
+      if (this.mode === 'setup' && !this.aimMode) {
+        this.handleSetupDoubleClick(ev);
       }
     });
     document.addEventListener('fullscreenchange', () => {
@@ -594,6 +764,7 @@ class VizApp {
 
     this.venue = new VenueScene(venueSpec, this.tier);
     this.venue.setAmbient(this.ambient);
+    this.syncVenuePeopleVisibility();
     this.scene.add(this.venue.group);
 
     this.rig = new FixtureRig(this.labelsEl, () => {
@@ -685,6 +856,10 @@ class VizApp {
       ],
       (objectId) => {
         this.handleVenueObjectPicked(objectId);
+      },
+      () => (this.mode === 'setup' ? (this.venue?.getPickableStructures() ?? []) : []),
+      (structureId) => {
+        this.handleStructurePicked(structureId);
       }
     );
 
@@ -701,6 +876,41 @@ class VizApp {
       onCommit: (payload) => {
         this.bridge.send({ type: 'gizmo.commit', ...payload });
       },
+      onStructureTransform: (payload) => {
+        this.venue?.updateTrussPose(
+          payload.structureId,
+          payload.position,
+          payload.rotation
+        );
+        this.bridge.send({
+          type: 'structure.transform',
+          structureId: payload.structureId,
+          position: payload.position,
+          rotation: payload.rotation,
+          commit: payload.commit,
+        });
+      },
+      onObjectTransform: (payload) => {
+        this.venueObjects?.updateObjectPose(
+          payload.objectId,
+          payload.position,
+          payload.rotation
+        );
+        this.bridge.send({
+          type: 'object.transform',
+          objectId: payload.objectId,
+          position: payload.position,
+          rotation: payload.rotation,
+          scale: payload.scale,
+          commit: payload.commit,
+        });
+      },
+      onTransformReadout: (info) => {
+        this.showTransformReadout(info);
+      },
+      onAxisTooltip: (text) => {
+        this.showGizmoAxisTooltip(text);
+      },
     });
     this.setupTools.setVenueContext(venueSpec.room, venueSpec.trusses);
     this.scene.add(this.setupTools.group);
@@ -716,8 +926,8 @@ class VizApp {
           ...(this.ledScreens?.getAimableObjects() ?? []),
         ],
         getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
-        getSelectedFixtures: () => this.getSelectedFixtureInstances(),
-        onAim: (hit, commit) => this.handleAimHit(hit, commit),
+        getSelectedFixtures: () => this.getAimTargetFixtures(),
+        onAim: (hit, commit, nudge) => this.handleAimHit(hit, commit, Boolean(nudge)),
       }
     );
     this.scene.add(this.aimTool.group);
@@ -742,6 +952,7 @@ class VizApp {
       this.venue.rebuild(spec);
       this.venue.setAmbient(this.ambient);
       this.venue.setSetupMode(this.mode === 'setup');
+      this.syncVenuePeopleVisibility();
       this.lightSystem.patchMaterials(this.venue.stageMaterials);
       this.lightSystem.shadowAtlas.invalidateAll();
     }
@@ -996,7 +1207,8 @@ class VizApp {
           this.beams?.setLineMode(this.lineMode);
         }
         if (msg.showPeople !== undefined) {
-          this.venue?.setShowPeople(msg.showPeople);
+          this.showPeopleOption = msg.showPeople;
+          this.syncVenuePeopleVisibility();
         }
         if (msg.crowdDensity !== undefined) {
           this.setCrowdDensity(msg.crowdDensity);
@@ -1010,12 +1222,24 @@ class VizApp {
       }
       case 'select.set': {
         this.selectedIds = msg.ids;
+        if (msg.ids.length > 0) {
+          this.selectedStructureId = null;
+          this.selectedObjectId = null;
+        }
         this.rig?.setSelection(msg.ids);
         this.fallback2d.setSelection(msg.ids);
         this.syncSetupAttachment();
         if (this.aimMode) {
           this.aimTool?.setEnabled(true);
         }
+        break;
+      }
+      case 'select.structure': {
+        this.selectStructureById(msg.structureId, false);
+        break;
+      }
+      case 'select.object': {
+        this.selectObjectById(msg.objectId, false);
         break;
       }
       case 'mode.set': {
@@ -1045,13 +1269,30 @@ class VizApp {
         if (msg.aimPath) {
           this.aimEndpoint = msg.aimPath;
         }
+        const nextMode: AimInteractionMode = msg.mode ?? 'live';
+        this.aimInteractionMode = nextMode;
+        this.aimPointLabel = msg.label ?? '';
+        this.aimTool?.setInteractionMode(nextMode, this.aimPointLabel, msg.nudgeStepM);
         this.setAimMode(msg.enabled);
         if (msg.target === null) {
           this.aimTool?.clearTarget();
           this.aimPreviewOverrides.clear();
+          this.lastAimSolved = [];
         } else if (msg.target) {
-          this.aimTool?.setTarget(msg.target, [0, 1, 0], 'floor');
+          if (nextMode === 'calibrate') {
+            this.aimTool?.setCalibrationOrigin(msg.target);
+          }
+          const surface = msg.target[1] <= 0.08 ? 'floor' : 'wall';
+          const normal: [number, number, number] = surface === 'floor' ? [0, 1, 0] : [0, 0, -1];
+          this.aimTool?.setTarget(msg.target, normal, surface);
+          this.applyLocalAimPreview(msg.target);
+        } else if (msg.enabled && nextMode === 'calibrate') {
+          const defaultMark: [number, number, number] = [0, 0.01, 0];
+          this.aimTool?.setCalibrationOrigin(defaultMark);
+          this.aimTool?.setTarget(defaultMark, [0, 1, 0], 'floor');
+          this.applyLocalAimPreview(defaultMark);
         }
+        this.updateCalibrationOverlay();
         break;
       }
       case 'scene.load': {
@@ -1136,17 +1377,92 @@ class VizApp {
         this.updateHazeBarButtons();
         break;
       }
+      case 'render.start': {
+        void this.startOfflineRender({
+          jobId: msg.jobId,
+          kind: msg.kind,
+          width: msg.width,
+          height: msg.height,
+          samples: msg.samples,
+          durationSec: msg.durationSec,
+          fps: msg.fps,
+          format: msg.format,
+        });
+        break;
+      }
+      case 'render.cancel': {
+        this.cancelOfflineRender(msg.jobId);
+        break;
+      }
     }
   }
 
+  private syncVenuePeopleVisibility(): void {
+    this.venue?.setShowPeople(
+      shouldShowVenuePeople(this.crowdDensityPreset, this.showPeopleOption)
+    );
+  }
+
+  private selectStructureById(structureId: string | null, emitPick: boolean): void {
+    this.selectedStructureId = structureId;
+    if (structureId) {
+      this.selectedIds = [];
+      this.selectedObjectId = null;
+      this.rig?.setSelection([]);
+      this.fallback2d.setSelection([]);
+      this.lastPickedLabel = `truss:${structureId}`;
+      if (this.mode === 'setup' && this.tool === 'select') {
+        this.tool = 'move';
+        this.setupTools?.setTool('move');
+        this.updateHudActiveButtons();
+      }
+      if (emitPick) {
+        this.bridge.send({ type: 'structure.pick', structureId });
+      }
+    }
+    this.syncSetupAttachment();
+  }
+
+  private selectObjectById(objectId: string | null, emitPick: boolean): void {
+    this.selectedObjectId = objectId;
+    if (objectId) {
+      this.selectedIds = [];
+      this.selectedStructureId = null;
+      this.rig?.setSelection([]);
+      this.fallback2d.setSelection([]);
+      this.lastPickedLabel = `obj:${objectId}`;
+      if (this.mode === 'setup' && this.tool === 'select') {
+        this.tool = 'move';
+        this.setupTools?.setTool('move');
+        this.updateHudActiveButtons();
+      }
+      if (emitPick) {
+        this.bridge.send({ type: 'object.pick', objectId });
+      }
+    }
+    this.syncSetupAttachment();
+  }
+
   private syncSetupAttachment(): void {
-    if (!this.setupTools || !this.rig) return;
-    if (this.mode === 'setup' && this.selectedIds.length === 1) {
+    if (!this.setupTools) return;
+    if (this.mode !== 'setup') {
+      this.setupTools.attachFixture(null);
+      this.updateKeysPanelVisibility();
+      return;
+    }
+    if (this.selectedIds.length === 1 && this.rig) {
       const fx = this.rig.byKey.get(fixtureKeyString(this.selectedIds[0])) ?? null;
       this.setupTools.attachFixture(fx);
+    } else if (this.selectedStructureId && this.venue) {
+      const target = this.venue.getStructureTarget(this.selectedStructureId);
+      this.setupTools.attachStructure(target);
+    } else if (this.selectedObjectId && this.venueObjects) {
+      const target = this.venueObjects.getObjectTarget(this.selectedObjectId);
+      this.setupTools.attachObject(target);
     } else {
       this.setupTools.attachFixture(null);
     }
+    this.updateKeysPanelVisibility();
   }
 
   private applyCameraPreset(name: string): void {
@@ -1176,9 +1492,17 @@ class VizApp {
     this.cameraRig.applyNamedCamera(name, true);
   }
 
+  private handleStructurePicked(structureId: string): void {
+    this.selectStructureById(structureId, true);
+  }
+
   private handleVenueObjectPicked(objectId: string): void {
-    this.bridge.send({ type: 'object.pick', objectId });
-    this.lastPickedLabel = `obj:${objectId}`;
+    if (this.mode === 'setup') {
+      this.selectObjectById(objectId, true);
+    } else {
+      this.bridge.send({ type: 'object.pick', objectId });
+      this.lastPickedLabel = `obj:${objectId}`;
+    }
   }
 
   private loadVenueObjects(spec: VenueSceneSpec): void {
@@ -1186,11 +1510,15 @@ class VizApp {
     const { objects, screens } = resolveVenueScreens(spec.objects ?? [], spec.screens ?? []);
     this.venueObjects?.loadObjects(objects, this.tier, this.venue.getRoomBounds());
     this.ledScreens?.loadScreens(screens, this.tier);
+    if (this.selectedObjectId) {
+      this.syncSetupAttachment();
+    }
   }
 
   private setCrowdDensity(density: CrowdDensityPreset | number): void {
     this.crowdDensityPreset =
       typeof density === 'number' ? crowdValueToPreset(density) : density;
+    this.syncVenuePeopleVisibility();
     if (this.venueObjects && this.venue) {
       this.venueObjects.setCrowdDensity(
         density,
@@ -1215,6 +1543,8 @@ class VizApp {
     this.lastPickedLabel = `${fixtureId}#${member}`;
 
     if (this.hostMode === 'standalone' || this.hostMode === 'window') {
+      this.selectedStructureId = null;
+      this.selectedObjectId = null;
       const clickedKey = `${fixtureId}:${member}`;
       if (additive) {
         const exists = this.selectedIds.some(
@@ -1299,24 +1629,81 @@ class VizApp {
     return out;
   }
 
+  private getAimTargetFixtures() {
+    const selected = this.getSelectedFixtureInstances();
+    if (selected.length > 0) return selected;
+    if (
+      this.rig &&
+      (this.aimInteractionMode === 'calibrate' || this.aimInteractionMode === 'point')
+    ) {
+      return this.rig.fixtures.filter(
+        (fx) =>
+          fx.root.visible &&
+          (fx.spec.category === 'moving_head' || fx.spec.category === 'wash')
+      );
+    }
+    return [];
+  }
+
   private setAimMode(enabled: boolean): void {
     this.aimMode = enabled;
     this.aimTool?.setEnabled(enabled);
     if (!enabled) {
       this.aimPreviewOverrides.clear();
+      this.lastAimSolved = [];
+      this.aimInteractionMode = 'live';
+      this.aimPointLabel = '';
+      this.aimTool?.setInteractionMode('live', '');
     }
+    this.updateCalibrationOverlay();
     this.updateHazeBarButtons();
     this.updateHudActiveButtons();
   }
 
-  private handleAimHit(hit: AimHitResult, commit: boolean): void {
-    const selected = this.getSelectedFixtureInstances();
-    const keys = selected.map((fx) => ({
+  private applyLocalAimPreview(target: [number, number, number]): AimSolvedFixture[] {
+    const fixtures = this.getAimTargetFixtures();
+    const solvedList: AimSolvedFixture[] = [];
+    for (const fx of fixtures) {
+      if (fx.spec.category !== 'moving_head' && fx.spec.category !== 'wash') {
+        continue;
+      }
+      const solved = solveHungAimAngles(
+        fx.spec.position,
+        fx.spec.rotation,
+        target,
+        fx.spec.panRangeDeg,
+        fx.spec.tiltRangeDeg
+      );
+      solvedList.push({
+        fixtureId: fx.spec.fixtureId,
+        member: fx.spec.member,
+        panDeg: Number(solved.panDeg.toFixed(2)),
+        tiltDeg: Number(solved.tiltDeg.toFixed(2)),
+        inRange: solved.inRange,
+      });
+      if (!this.stream.isConnected() || this.aimInteractionMode !== 'live') {
+        this.aimPreviewOverrides.set(fx.key, {
+          panRad: solved.panRad,
+          tiltRad: solved.tiltRad,
+        });
+      }
+    }
+    this.lastAimSolved = solvedList;
+    return solvedList;
+  }
+
+  private handleAimHit(hit: AimHitResult, commit: boolean, nudge = false): void {
+    if (this.aimInteractionMode === 'calibrate' && !nudge) {
+      this.aimTool?.setCalibrationOrigin(hit.target);
+    }
+    const targetFixtures = this.getAimTargetFixtures();
+    const keys = targetFixtures.map((fx) => ({
       fixtureId: fx.spec.fixtureId,
       member: fx.spec.member,
     }));
+    const solved = this.applyLocalAimPreview(hit.target);
 
-    // Notify host bridge so Flutter can call Codex's authenticated aim route
+    // Notify host bridge (display-only solved angles; Flutter explicit Save owns scene writes)
     this.bridge.send({
       type: 'aim.target',
       target: hit.target,
@@ -1324,10 +1711,29 @@ class VizApp {
       surface: hit.surface,
       fixtures: keys,
       commit,
+      mode: this.aimInteractionMode,
+      ...(this.aimPointLabel ? { label: this.aimPointLabel } : {}),
+      ...(nudge ? { nudge: true } : {}),
+      solved,
     });
 
-    // Optional direct same-origin POST to Codex's aim route when configured
-    if (this.aimEndpoint && keys.length > 0 && (!this.windowTicket || commit)) {
+    if (this.aimInteractionMode === 'calibrate' && nudge) {
+      this.bridge.send({
+        type: 'aim.calibration',
+        action: 'nudge',
+        target: hit.target,
+        offsetM: this.aimTool?.getCalibrationOffset() ?? [0, 0, 0],
+        fixtures: keys,
+      });
+    }
+
+    // Live mode continues to use existing temporary override route when configured
+    if (
+      this.aimInteractionMode === 'live' &&
+      this.aimEndpoint &&
+      keys.length > 0 &&
+      (!this.windowTicket || commit)
+    ) {
       const body = serializeAimRequest(
         hit.target,
         keys,
@@ -1346,27 +1752,132 @@ class VizApp {
       }
     }
 
-    // Immediate local aim preview for selected moving heads/washes
-    if (selected.length > 0 && !this.stream.isConnected()) {
-      for (const fx of selected) {
-        if (
-          fx.spec.category !== 'moving_head' &&
-          fx.spec.category !== 'wash'
-        ) {
-          continue;
-        }
-        const solved = solveHungAimAngles(
-          fx.spec.position,
-          fx.spec.rotation,
-          hit.target,
-          fx.spec.panRangeDeg,
-          fx.spec.tiltRangeDeg
-        );
-        this.aimPreviewOverrides.set(fx.key, {
-          panRad: solved.panRad,
-          tiltRad: solved.tiltRad,
-        });
+    this.updateCalibrationOverlay();
+  }
+
+  private emitCalibrationAction(action: 'confirm' | 'nudge' | 'reset' | 'cancel') {
+    const target = this.aimTool?.getTarget() ?? ([0, 0.01, 0] as [number, number, number]);
+    const offsetM = this.aimTool?.getCalibrationOffset() ?? ([0, 0, 0] as [number, number, number]);
+    const fixtures = this.getAimTargetFixtures().map((fx) => ({
+      fixtureId: fx.spec.fixtureId,
+      member: fx.spec.member,
+    }));
+    const msg = {
+      type: 'aim.calibration' as const,
+      action,
+      target,
+      offsetM,
+      fixtures,
+    };
+    this.bridge.send(msg);
+    if (action === 'confirm') {
+      this.showTransientToast('Calibration mark confirmed');
+    } else if (action === 'reset') {
+      const origin = this.aimTool?.getCalibrationOrigin() ?? ([0, 0.01, 0] as [number, number, number]);
+      this.aimTool?.setTarget(origin, [0, 1, 0], 'floor');
+      this.applyLocalAimPreview(origin);
+      this.updateCalibrationOverlay();
+    }
+    return msg;
+  }
+
+  private buildCalibrationOverlay(): void {
+    const el = this.calibrationOverlayEl;
+    if (!el) return;
+    el.innerHTML = '';
+    el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    el.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    el.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const title = document.createElement('div');
+    title.className = 'calib-title';
+    title.textContent = 'Floor Calibration Check';
+
+    const sub = document.createElement('div');
+    sub.className = 'calib-sub';
+    sub.textContent =
+      'All heads aim at one floor mark. Click the floor or use arrows to nudge until the real beams match the mark, then confirm.';
+
+    const meta = document.createElement('div');
+    meta.className = 'calib-meta';
+    meta.dataset.calibMeta = '1';
+    meta.textContent = 'Mark: L/R 0.00 ft, F/B 0.00 ft';
+
+    const grid = document.createElement('div');
+    grid.className = 'calib-nudge-grid';
+    const makePadBtn = (label: string, key?: AimNudgeKey) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'calib-btn';
+      b.textContent = label;
+      if (key) {
+        b.onclick = () => {
+          this.aimTool?.nudgeTarget(key, this.calibrationFine, this.venue?.getRoomBounds());
+        };
       }
+      return b;
+    };
+
+    const sp1 = document.createElement('div');
+    const upBtn = makePadBtn('Up', 'ArrowUp');
+    const fineBtn = makePadBtn('Fine');
+    fineBtn.dataset.calibFine = '1';
+    fineBtn.onclick = () => {
+      this.calibrationFine = !this.calibrationFine;
+      fineBtn.classList.toggle('active', this.calibrationFine);
+    };
+    const leftBtn = makePadBtn('Left', 'ArrowLeft');
+    const downBtn = makePadBtn('Down', 'ArrowDown');
+    const rightBtn = makePadBtn('Right', 'ArrowRight');
+    grid.append(sp1, upBtn, fineBtn, leftBtn, downBtn, rightBtn);
+
+    const actions = document.createElement('div');
+    actions.className = 'calib-actions';
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'calib-confirm-btn';
+    confirmBtn.textContent = 'Confirm Mark';
+    confirmBtn.onclick = () => {
+      this.emitCalibrationAction('confirm');
+    };
+    const resetBtn = makePadBtn('Reset');
+    resetBtn.onclick = () => {
+      this.emitCalibrationAction('reset');
+    };
+    const exitBtn = makePadBtn('Exit');
+    exitBtn.onclick = () => {
+      this.emitCalibrationAction('cancel');
+      this.setAimMode(false);
+    };
+    actions.append(confirmBtn, resetBtn, exitBtn);
+
+    el.append(title, sub, meta, grid, actions);
+    this.updateCalibrationOverlay();
+  }
+
+  private updateCalibrationOverlay(): void {
+    const el = this.calibrationOverlayEl;
+    if (!el) return;
+    const show =
+      this.aimMode &&
+      this.aimInteractionMode === 'calibrate' &&
+      !this.presentationMode &&
+      !this.contextLost;
+    el.style.display = show ? 'flex' : 'none';
+    if (!show) return;
+
+    const meta = el.querySelector<HTMLElement>('[data-calib-meta="1"]');
+    if (meta) {
+      const t = this.aimTool?.getTarget() ?? [0, 0, 0];
+      const off = this.aimTool?.getCalibrationOffset() ?? [0, 0, 0];
+      const ft = 3.2808399;
+      const inRange = this.lastAimSolved.filter((s) => s.inRange).length;
+      const total = this.lastAimSolved.length;
+      const lbl = this.aimPointLabel ? `Target: ${this.aimPointLabel}\n` : '';
+      meta.textContent =
+        `${lbl}Mark: L/R ${(t[0] * ft).toFixed(2)} ft, F/B ${(t[2] * ft).toFixed(2)} ft\n` +
+        `Offset: L/R ${(off[0] * ft).toFixed(2)} ft, F/B ${(off[2] * ft).toFixed(2)} ft\n` +
+        `Heads aimed: ${inRange}/${total} in range`;
     }
   }
 
@@ -1441,6 +1952,11 @@ class VizApp {
         if (ts - this.lastRenderMs < minInterval - 1.5) {
           return;
         }
+      }
+
+      // Strictly pause live loop while an on-demand offline path-traced render is active
+      if (this.offlineTracer?.isRunning()) {
+        return;
       }
 
       const dt = Math.min(0.1, Math.max(0.001, (ts - this.lastTickMs) * 0.001));
@@ -1534,6 +2050,17 @@ class VizApp {
     }
 
     if (this.cameraRig) {
+      if (this.pressedMoveKeys.size > 0 && !this.presentationMode) {
+        const fwd =
+          (this.pressedMoveKeys.has('w') ? 1 : 0) -
+          (this.pressedMoveKeys.has('s') ? 1 : 0);
+        const right =
+          (this.pressedMoveKeys.has('d') ? 1 : 0) -
+          (this.pressedMoveKeys.has('a') ? 1 : 0);
+        if (fwd !== 0 || right !== 0) {
+          this.cameraRig.slideOnFloor(fwd, right, dt, this.shiftHeld);
+        }
+      }
       if (this.flythrough.isPlaying()) {
         const wasPlaying = true;
         const pose = this.flythrough.step(dt);
@@ -1789,11 +2316,18 @@ class VizApp {
     };
     modeRow.appendChild(setupBtn);
 
+    const toolTips: Record<SetupToolKind, string> = {
+      select: 'Click any fixture, truss, or object to select it',
+      move: 'Drag red, green, or blue arrows to move (snaps to trusses, walls, and floor)',
+      rotate: 'Drag colored rings to rotate (or press Q and E keys)',
+      aim: 'Click a surface in 3D to aim selected fixtures there',
+    };
     for (const tk of ['select', 'move', 'rotate'] as SetupToolKind[]) {
       const btn = document.createElement('button');
       btn.className = 'hud-btn';
       btn.dataset.tool = tk;
       btn.textContent = tk[0].toUpperCase() + tk.slice(1);
+      btn.title = toolTips[tk];
       btn.onclick = () => this.handleInbound({ type: 'tool.set', tool: tk });
       modeRow.appendChild(btn);
     }
@@ -2183,6 +2717,7 @@ class VizApp {
     if (enabled) {
       this.presentationElapsedSec = 0;
       this.pathPopoverOpen = false;
+      this.renderPopoverOpen = false;
       const rootEl = document.documentElement;
       if (typeof rootEl.requestFullscreen === 'function' && !document.fullscreenElement) {
         void rootEl.requestFullscreen().catch(() => {
@@ -2214,6 +2749,10 @@ class VizApp {
       this.pathPopoverEl.style.display =
         !hide && this.showMediaBar && this.pathPopoverOpen ? 'flex' : 'none';
     }
+    if (this.renderPopoverEl) {
+      this.renderPopoverEl.style.display =
+        !hide && this.showMediaBar && this.renderPopoverOpen ? 'flex' : 'none';
+    }
     if (this.hudEl) {
       this.hudEl.style.display =
         !hide && this.showStandaloneHud ? 'flex' : 'none';
@@ -2221,6 +2760,8 @@ class VizApp {
     if (this.labelsEl) {
       this.labelsEl.style.display = hide ? 'none' : 'block';
     }
+    this.updateKeysPanelVisibility();
+    this.updateCalibrationOverlay();
     if (this.statusPillEl) {
       this.statusPillEl.style.display =
         !hide && this.hostMode === 'window' && this.statusText.length > 0
@@ -2370,6 +2911,7 @@ class VizApp {
     pathBtn.textContent = 'Path';
     pathBtn.onclick = () => {
       this.pathPopoverOpen = !this.pathPopoverOpen;
+      if (this.pathPopoverOpen) this.renderPopoverOpen = false;
       this.updateChromeVisibility();
       this.updateMediaBarUi();
       this.updatePathPopoverUi();
@@ -2386,8 +2928,308 @@ class VizApp {
     };
     bar.appendChild(presBtn);
 
+    const renderBtn = document.createElement('button');
+    renderBtn.type = 'button';
+    renderBtn.className = 'haze-bar-btn';
+    renderBtn.dataset.mediaAction = 'render';
+    renderBtn.textContent = 'Render';
+    renderBtn.onclick = () => {
+      this.renderPopoverOpen = !this.renderPopoverOpen;
+      if (this.renderPopoverOpen) this.pathPopoverOpen = false;
+      this.updateChromeVisibility();
+      this.updateMediaBarUi();
+      this.updateRenderPopoverUi();
+    };
+    bar.appendChild(renderBtn);
+
     this.buildPathPopover();
+    this.buildRenderPopover();
     this.updateMediaBarUi();
+  }
+
+  private buildRenderPopover(): void {
+    const pop = this.renderPopoverEl;
+    if (!pop) return;
+    pop.innerHTML = '';
+    pop.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    pop.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    pop.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const title = document.createElement('div');
+    title.className = 'render-pop-title';
+    title.textContent = 'Offline Path-Traced Render';
+    pop.appendChild(title);
+
+    // Mode selector: Still / Turntable / Flythrough
+    const modeRow = document.createElement('div');
+    modeRow.className = 'render-pop-row';
+    const modeLbl = document.createElement('span');
+    modeLbl.className = 'render-pop-label';
+    modeLbl.textContent = 'Mode';
+    const modeGrp = document.createElement('div');
+    modeGrp.className = 'render-pop-group';
+    for (const [k, label] of [
+      ['still', 'Still'],
+      ['turntable', 'Turntable'],
+      ['flythrough', 'Fly'],
+    ] as Array<[RenderKind, string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderKind = k;
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptKind = k;
+        if (k !== 'still' && this.renderOptRes === '4k') {
+          this.renderOptRes = '720p';
+        }
+        this.renderOptSamples = k === 'still' ? 48 : 16;
+        this.updateRenderPopoverUi();
+      };
+      modeGrp.appendChild(btn);
+    }
+    modeRow.append(modeLbl, modeGrp);
+    pop.appendChild(modeRow);
+
+    // Resolution selector
+    const resRow = document.createElement('div');
+    resRow.className = 'render-pop-row';
+    const resLbl = document.createElement('span');
+    resLbl.className = 'render-pop-label';
+    resLbl.textContent = 'Size';
+    const resGrp = document.createElement('div');
+    resGrp.className = 'render-pop-group';
+    for (const [r, label] of [
+      ['720p', '720p'],
+      ['1080p', '1080p'],
+      ['4k', '4K'],
+    ] as Array<['720p' | '1080p' | '4k', string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderRes = r;
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptRes = r;
+        this.updateRenderPopoverUi();
+      };
+      resGrp.appendChild(btn);
+    }
+    resRow.append(resLbl, resGrp);
+    pop.appendChild(resRow);
+
+    // Quality / Samples selector
+    const sppRow = document.createElement('div');
+    sppRow.className = 'render-pop-row';
+    const sppLbl = document.createElement('span');
+    sppLbl.className = 'render-pop-label';
+    sppLbl.textContent = 'Quality';
+    const sppGrp = document.createElement('div');
+    sppGrp.className = 'render-pop-group';
+    for (const [spp, label] of [
+      [16, 'Fast'],
+      [48, 'High'],
+      [96, 'Ultra'],
+    ] as Array<[number, string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderSpp = String(spp);
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptSamples = spp;
+        this.updateRenderPopoverUi();
+      };
+      sppGrp.appendChild(btn);
+    }
+    sppRow.append(sppLbl, sppGrp);
+    pop.appendChild(sppRow);
+
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'render-start-btn';
+    startBtn.textContent = 'Start Render';
+    startBtn.onclick = () => {
+      this.requestOrStartOfflineRender();
+    };
+    pop.appendChild(startBtn);
+
+    this.updateRenderPopoverUi();
+  }
+
+  private updateRenderPopoverUi(): void {
+    const pop = this.renderPopoverEl;
+    if (!pop) return;
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-kind]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.renderKind === this.renderOptKind);
+    });
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-res]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.renderRes === this.renderOptRes);
+    });
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-spp]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.renderSpp) === this.renderOptSamples);
+    });
+  }
+
+  private buildSelectedRenderOptions(): RenderStartOptions {
+    const dims =
+      this.renderOptRes === '4k'
+        ? [3840, 2160]
+        : this.renderOptRes === '720p'
+          ? [1280, 720]
+          : [1920, 1080];
+    const isClip = this.renderOptKind !== 'still';
+    const format: RenderFormat = isClip ? 'mp4' : 'png';
+    return {
+      kind: this.renderOptKind,
+      width: dims[0],
+      height: dims[1],
+      samples: this.renderOptSamples,
+      durationSec: isClip ? 4 : undefined,
+      fps: isClip ? 24 : undefined,
+      format,
+    };
+  }
+
+  private requestOrStartOfflineRender(): void {
+    const opts = this.buildSelectedRenderOptions();
+    this.renderPopoverOpen = false;
+    this.updateChromeVisibility();
+    this.updateMediaBarUi();
+    // Inside embedded Flutter hosts (iframe/webview), emit render.request so C16
+    // allocates the engine job ID and sends render.start back. Standalone runs directly.
+    if (this.hostMode === 'iframe' || this.hostMode === 'webview') {
+      this.bridge.send({ type: 'render.request', ...opts });
+      return;
+    }
+    void this.startOfflineRender(opts);
+  }
+
+  private hideRenderModal(): void {
+    if (this.renderModalEl) {
+      this.renderModalEl.style.display = 'none';
+    }
+  }
+
+  private cancelOfflineRender(jobId?: string): void {
+    this.offlineTracer?.cancel(jobId);
+  }
+
+  private async startOfflineRender(
+    options?: RenderStartOptions & { jobId?: string }
+  ): Promise<OfflineRenderResult | null> {
+    if (
+      !this.renderer ||
+      !this.scene ||
+      !this.cameraRig ||
+      !this.venue ||
+      !this.beams ||
+      !this.lightSystem ||
+      !this.renderPreviewCanvas
+    ) {
+      return null;
+    }
+    if (this.offlineTracer?.isRunning()) {
+      return null;
+    }
+
+    this.renderPopoverOpen = false;
+    this.pathPopoverOpen = false;
+    this.updateChromeVisibility();
+    this.updateMediaBarUi();
+
+    if (this.renderModalEl) {
+      this.renderModalEl.style.display = 'flex';
+    }
+    if (this.renderBarEl) {
+      this.renderBarEl.style.width = '0%';
+    }
+    if (this.renderMetaEl) {
+      this.renderMetaEl.textContent = 'Building path-tracing scene...';
+    }
+    if (this.renderBadgeEl) {
+      this.renderBadgeEl.textContent = 'Path Tracer';
+    }
+    if (this.renderCancelBtn) {
+      this.renderCancelBtn.textContent = 'Cancel';
+    }
+
+    // Lazily allocate OfflinePathTracer strictly on demand (never in live loop)
+    if (!this.offlineTracer) {
+      this.offlineTracer = new OfflinePathTracer();
+    }
+
+    const excludeSet = new Set<THREE.Object3D>([
+      this.beams.group,
+      this.venue.getSetupGuidesGroup(),
+    ]);
+    if (this.floorReflector) excludeSet.add(this.floorReflector.mesh);
+    if (this.setupTools) excludeSet.add(this.setupTools.group);
+    if (this.aimTool) excludeSet.add(this.aimTool.group);
+    if (this.venueObjects) excludeSet.add(this.venueObjects.effectsGroup);
+    if (this.atmosphere) excludeSet.add(this.atmosphere.effectsGroup);
+
+    const res = await this.offlineTracer.runJob(options, {
+      renderer: this.renderer,
+      liveScene: this.scene,
+      liveCamera: this.cameraRig.camera,
+      orbitTarget: this.cameraRig.controls.target,
+      roomBounds: this.venue.getRoomBounds(),
+      beams: this.beams,
+      activeSlots: this.lightSystem.activeSlots,
+      flythroughKeys: this.flythrough.getKeys(),
+      exposure: this.exposure,
+      halfFloatSupported: this.caps.halfFloatRenderTarget,
+      excludeFromPathTrace: excludeSet,
+      previewCanvas: this.renderPreviewCanvas,
+      browserDownload: this.hostMode !== 'webview',
+      onProgress: (msg) => {
+        this.bridge.send(msg);
+        if (this.renderBarEl) {
+          this.renderBarEl.style.width = `${Math.round(msg.progress * 100)}%`;
+        }
+        if (this.renderMetaEl) {
+          const pct = Math.round(msg.progress * 100);
+          this.renderMetaEl.textContent = `${msg.message ?? msg.status} (${pct}%)`;
+        }
+      },
+      onExportChunk: (chunk) => {
+        this.bridge.send(chunk);
+      },
+      renderFallbackRaster: (cam) => {
+        if (!this.post || !this.renderer || !this.scene || !this.beams) return;
+        this.post.render(this.renderer, this.scene, cam, this.beams);
+      },
+    });
+
+    if (this.renderBadgeEl) {
+      this.renderBadgeEl.textContent =
+        res.engine === 'pathtracer' ? 'Path Tracer + Volumetrics' : 'HDR Raster Fallback';
+    }
+
+    if (res.status === 'cancelled') {
+      this.hideRenderModal();
+      this.showTransientToast('Render cancelled');
+    } else if (res.status === 'completed') {
+      if (this.renderCancelBtn) {
+        this.renderCancelBtn.textContent = 'Close';
+      }
+      if (this.renderMetaEl) {
+        const secs = (res.elapsedMs / 1000).toFixed(1);
+        this.renderMetaEl.textContent = `Complete: ${res.samplesRendered} samples in ${secs}s`;
+      }
+      this.showTransientToast(this.hostMode === 'webview' ? 'Render ready to save' : 'Render complete');
+    } else {
+      if (this.renderCancelBtn) {
+        this.renderCancelBtn.textContent = 'Close';
+      }
+      this.showTransientToast(res.message || 'Render failed');
+    }
+
+    // Re-sync live render targets after restoring renderer dimensions
+    this.lastCssW = 0;
+    this.handleResize();
+    return res;
   }
 
   private buildPathPopover(): void {
@@ -2460,6 +3302,15 @@ class VizApp {
     if (presBtn) {
       presBtn.classList.toggle('active', this.presentationMode);
     }
+    const renderBtn = this.mediaBarEl.querySelector<HTMLButtonElement>(
+      '[data-media-action="render"]'
+    );
+    if (renderBtn) {
+      renderBtn.classList.toggle(
+        'active',
+        this.renderPopoverOpen || Boolean(this.offlineTracer?.isRunning())
+      );
+    }
   }
 
   private updatePathPopoverUi(): void {
@@ -2479,6 +3330,250 @@ class VizApp {
       const n = this.flythrough.getKeyCount();
       countEl.textContent = n === 1 ? '1 key' : `${n} keys`;
     }
+  }
+
+  private buildKeysPanel(): void {
+    const panel = this.keysPanelEl;
+    if (!panel) return;
+    panel.innerHTML = '';
+    panel.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    panel.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    panel.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const head = document.createElement('div');
+    head.className = 'keys-head';
+    const title = document.createElement('span');
+    title.className = 'keys-title';
+    title.textContent = 'Keys';
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'keys-toggle-btn';
+    toggleBtn.dataset.keysToggle = '1';
+    toggleBtn.textContent = this.keysPanelCollapsed ? 'Keys' : 'Hide';
+    toggleBtn.title = 'Show or hide the Setup keyboard and mouse help panel';
+    toggleBtn.onclick = () => {
+      this.setKeysPanelCollapsed(!this.keysPanelCollapsed);
+    };
+    head.append(title, toggleBtn);
+    panel.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'keys-body';
+
+    const addSection = (label: string) => {
+      const sec = document.createElement('div');
+      sec.className = 'keys-section';
+      sec.textContent = label;
+      body.appendChild(sec);
+    };
+    const addRow = (kbd: string, desc: string, tip: string) => {
+      const row = document.createElement('div');
+      row.className = 'keys-row';
+      row.title = tip;
+      const k = document.createElement('span');
+      k.className = 'keys-kbd';
+      k.textContent = kbd;
+      const d = document.createElement('span');
+      d.className = 'keys-desc';
+      d.textContent = desc;
+      row.append(k, d);
+      body.appendChild(row);
+    };
+
+    addSection('Selected Item');
+    addRow('Arrows / Rings', 'Move or Rotate', 'Drag colored Move arrows or Rotate rings on the selected item');
+    addRow('Arrow keys', 'Nudge 1 inch', 'Move the selected fixture, truss, or object by 1 inch on the floor');
+    addRow('Shift + Arrow', 'Nudge 1 ft', 'Move the selected item by 1 foot per press');
+    addRow('Alt + Arrow', 'Nudge 0.1 inch', 'Fine tune the selected item by 0.1 inch per press');
+    addRow('Page Up / Down', 'Change height', 'Raise or lower the selected item (Shift 1 ft, Alt 0.1 inch)');
+    addRow('Q / E', 'Rotate 1 deg', 'Turn the selected item 1 degree left or right (Shift for 15 degrees)');
+    addRow('Auto Snap', 'Floor, walls, ends', 'Dragging snaps to trusses, truss ends, walls, and floor');
+
+    addSection('Camera Reach');
+    addRow('Scroll / Pinch', 'Zoom to cursor', 'Scroll wheel or trackpad pinch zooms directly where the pointer sits');
+    addRow('Double-click', 'Focus target', 'Double-click any spot or item in Setup Mode to fly the view there');
+    addRow('F', 'Frame item', 'Fit the camera neatly around the selected fixture, truss, or object');
+    addRow('W A S D', 'Slide over floor', 'Slide the camera over the floor to reach the far wall (Shift faster)');
+    addRow('Right / Shift drag', 'Pan view', 'Right-drag, Shift-drag, or two-finger drag to orbit and slide');
+
+    panel.appendChild(body);
+    panel.classList.toggle('collapsed', this.keysPanelCollapsed);
+    this.updateKeysPanelVisibility();
+  }
+
+  private setKeysPanelCollapsed(collapsed: boolean): void {
+    this.keysPanelCollapsed = collapsed;
+    try {
+      window.localStorage?.setItem('sx_viz_keys_collapsed', collapsed ? '1' : '0');
+    } catch {
+      // Ignore storage errors in sandboxed frames
+    }
+    if (this.keysPanelEl) {
+      this.keysPanelEl.classList.toggle('collapsed', collapsed);
+      const btn = this.keysPanelEl.querySelector<HTMLButtonElement>('[data-keys-toggle="1"]');
+      if (btn) {
+        btn.textContent = collapsed ? 'Keys' : 'Hide';
+      }
+    }
+  }
+
+  private updateKeysPanelVisibility(): void {
+    if (!this.keysPanelEl) return;
+    const hasSelection =
+      this.selectedIds.length > 0 ||
+      this.selectedStructureId !== null ||
+      this.selectedObjectId !== null;
+    const visible =
+      this.mode === 'setup' &&
+      hasSelection &&
+      !this.aimMode &&
+      !this.presentationMode &&
+      !this.contextLost;
+    this.keysPanelEl.style.display = visible ? 'flex' : 'none';
+  }
+
+  private showTransformReadout(info: LiveTransformReadout | null): void {
+    if (!this.transformLabelEl) return;
+    if (this.transformLabelTimer !== null) {
+      window.clearTimeout(this.transformLabelTimer);
+      this.transformLabelTimer = null;
+    }
+    if (!info) {
+      this.transformLabelTimer = window.setTimeout(() => {
+        if (this.transformLabelEl) {
+          this.transformLabelEl.style.display = 'none';
+        }
+        this.transformLabelTimer = null;
+      }, 1200);
+      return;
+    }
+    const text = formatTransformReadoutText(info);
+    this.lastTransformReadoutText = text;
+    this.transformLabelEl.textContent = text;
+    this.transformLabelEl.style.display = 'block';
+    this.transformLabelTimer = window.setTimeout(() => {
+      if (this.transformLabelEl && !this.setupTools?.isDraggingGizmo()) {
+        this.transformLabelEl.style.display = 'none';
+      }
+      this.transformLabelTimer = null;
+    }, 2400);
+  }
+
+  private showGizmoAxisTooltip(text: string | null): void {
+    if (!this.gizmoTooltipEl) return;
+    if (!text || this.mode !== 'setup' || this.presentationMode) {
+      this.gizmoTooltipEl.style.display = 'none';
+      return;
+    }
+    this.gizmoTooltipEl.textContent = text;
+    this.gizmoTooltipEl.style.display = 'block';
+  }
+
+  private frameSelectedItem(): boolean {
+    if (!this.cameraRig) return false;
+    const targets: THREE.Object3D[] = [];
+    if (this.selectedIds.length > 0 && this.rig) {
+      for (const id of this.selectedIds) {
+        const fx = this.rig.byKey.get(fixtureKeyString(id));
+        if (fx) targets.push(fx.root);
+      }
+    } else if (this.selectedStructureId && this.venue) {
+      const t = this.venue.getStructureTarget(this.selectedStructureId);
+      if (t) targets.push(t.group);
+    } else if (this.selectedObjectId && this.venueObjects) {
+      const t = this.venueObjects.getObjectTarget(this.selectedObjectId);
+      if (t) targets.push(t.group);
+    }
+    if (targets.length === 0) return false;
+    this.cameraRig.applyPreset('fit', true, targets);
+    return true;
+  }
+
+  private handleSetupDoubleClick(ev: MouseEvent): void {
+    if (!this.cameraRig) return;
+    const rect = this.canvas3d.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.dblClickNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    this.dblClickNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    this.dblClickRaycaster.setFromCamera(this.dblClickNdc, this.cameraRig.camera);
+
+    const targets: THREE.Object3D[] = [
+      ...(this.rig?.getPickableObjects() ?? []),
+      ...(this.venue?.getPickableStructures() ?? []),
+      ...(this.venueObjects?.getPickableObjects() ?? []),
+      ...(this.venue?.getAimableObjects() ?? []),
+    ];
+    const hits = this.dblClickRaycaster.intersectObjects(targets, true);
+    for (const hit of hits) {
+      if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+      this.cameraRig.flyTargetTo([hit.point.x, hit.point.y, hit.point.z], true);
+      return;
+    }
+  }
+
+  private bindSetupAndCameraShortcuts(): void {
+    const isTyping = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Shift') this.shiftHeld = true;
+      if (ev.defaultPrevented || isTyping(ev.target) || this.renderModalEl?.style.display === 'flex') return;
+
+      if (ev.key === 'Escape' && this.presentationMode) {
+        this.setPresentationMode(false);
+        return;
+      }
+
+      const lower = ev.key.toLowerCase();
+      if (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd') {
+        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          this.pressedMoveKeys.add(lower);
+        }
+        return;
+      }
+
+      if (lower === 'f' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        if (this.frameSelectedItem()) {
+          ev.preventDefault();
+        }
+        return;
+      }
+
+      if (this.mode === 'setup' && !this.aimMode && this.setupTools?.hasSelection()) {
+        const nudgeKey =
+          ev.key === 'ArrowUp' ||
+          ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+            ? (ev.key as NudgeKey)
+            : lower === 'q' || lower === 'e'
+              ? (lower as NudgeKey)
+              : null;
+        if (nudgeKey) {
+          ev.preventDefault();
+          this.setupTools.nudgeSelected(nudgeKey, {
+            shift: ev.shiftKey,
+            alt: ev.altKey,
+          });
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (ev) => {
+      if (ev.key === 'Shift') this.shiftHeld = false;
+      const lower = ev.key.toLowerCase();
+      this.pressedMoveKeys.delete(lower);
+    });
+
+    window.addEventListener('blur', () => {
+      this.pressedMoveKeys.clear();
+      this.shiftHeld = false;
+    });
   }
 
   private updateHudActiveButtons(): void {

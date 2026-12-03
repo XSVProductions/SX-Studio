@@ -124,6 +124,29 @@ void main() {
       VizVenue.fromJson(roundTrip(v.toJson()));
     });
 
+    test('upright tilt keeps its base on the floor and its top fixture follows a world pose', () {
+      const base = VizStructure('base', 'Base plate', VizStructureKind.other, null, VizPose((x: 1, y: .1, z: 2), vizNoTurn), (x: 1, y: .2, z: 1), []);
+      final upright = vizTruss(id: 'totem', name: 'Totem', length: 2, height: .2, upright: true);
+      final child = VizStructure(upright.id, upright.name, upright.kind, base.id, upright.pose, upright.size, upright.mounts);
+      var v = vizCopy(venue, structures: [base, child]);
+      final tilted = vizEditTruss(v, child, tilt: 20);
+      v = vizPutTruss(v, tilted);
+      final w = vizStructureWorld(v, child.id)!;
+      close(vizTrussAngles(tilted, w.rotation).tilt, 20);
+      close(w.position.y - vizTrussHalfHeight(tilted.size, w.rotation), .3);
+      const member = (fixtureId: 'a', member: 0);
+      final top = vizMountPoint(v, child.id, 'top', 0)!;
+      final standing = top.compose(const VizPose((x: 0, y: .02, z: 0), vizStanding));
+      v = vizWithRig(v, vizFromGizmo(v, vizRig(v)!, member, standing, parentId: child.id, distanceAlong: 0));
+      final p = vizRig(v)!.placements[member]!;
+      expect(p.attachment!.mountId, 'top');
+      final across = vizTrussAt(v, tilted, VizPose((x: 3, y: w.position.y, z: w.position.z), w.rotation));
+      v = vizPutTruss(v, across);
+      close(vizStructureWorld(v, child.id)!.position.x, 3);
+      close(vizPlacementWorld(v, p)!.position.x - standing.position.x, 2);
+      expect(vizRig(v)!.placements[member]!.attachment!.mountId, 'top');
+    });
+
     test('a fixture placed by numbers, hung or standing, turned', () {
       final id = (fixtureId: 'up', member: 0);
       final rig = vizPlaceAt(vizRig(venue)!, id, (x: 3, y: .1, z: -4), vizFixtureRotation(-90, standing: true));

@@ -1,5 +1,6 @@
 import 'client.dart';
 import 'json.dart';
+import 'viz.dart';
 
 /// One moving head on the Tonight's Rig screen.
 class RigHead {
@@ -188,7 +189,7 @@ class FlipPreview {
 
 /// One mover on the Room layout grid. New in the Flutter app.
 class RigPlace {
-  const RigPlace({required this.id, required this.label, this.x, this.y, this.h = 9, this.hung = false});
+  const RigPlace({required this.id, required this.label, this.x, this.y, this.h = 9, this.hung = false, this.positionFeet});
 
   factory RigPlace.fromJson(Json j) => RigPlace(
     id: j.str('id'),
@@ -197,6 +198,7 @@ class RigPlace {
     y: j['y'] == null ? null : j.integer('y'),
     h: j.number('h').toDouble(),
     hung: j.boolean('hung'),
+    positionFeet: j['positionFeet'] == null ? null : vizVector(j, 'positionFeet'),
   );
 
   final String id;
@@ -211,28 +213,54 @@ class RigPlace {
 
   /// Shown in the 2D view, so hung tonight.
   final bool hung;
+  final VizVec? positionFeet;
 
-  RigPlace copyWith({int? x, int? y, double? h}) => RigPlace(id: id, label: label, x: x ?? this.x, y: y ?? this.y, h: h ?? this.h, hung: hung);
+  RigPlace copyWith({int? x, int? y, double? h, VizVec? positionFeet}) =>
+      RigPlace(id: id, label: label, x: x ?? this.x, y: y ?? this.y, h: h ?? this.h, hung: hung, positionFeet: positionFeet ?? this.positionFeet);
 
-  Json toJson() => {'id': id, 'label': label, 'x': x, 'y': y, 'h': h, 'hung': hung};
+  Json toJson() => {'id': id, 'label': label, 'x': x, 'y': y, 'h': h, 'hung': hung, if (positionFeet case final pos?) 'positionFeet': vizVectorJson(pos)};
+}
+
+/// The venue revision and room dimensions a Tonight's Rig edit was based on.
+class RigLayoutSource {
+  const RigLayoutSource(this.venueId, this.venueName, this.rigId, this.revision, this.room);
+
+  factory RigLayoutSource.fromJson(Json j) =>
+      RigLayoutSource(j.str('venueId'), j.str('venueName'), j.str('rigId'), j.integer('revision'), VizRoom.fromJson(j.obj('room')));
+
+  final String venueId, venueName, rigId;
+  final int revision;
+  final VizRoom room;
+
+  Json toJson() => {'venueId': venueId, 'rigId': rigId, 'revision': revision};
 }
 
 extension RigApi on SxClient {
   /// Every mover's place on the Room layout grid.
   Future<List<RigPlace>> rigPlaces() => get('/api/rig/places', (j) => j.list('heads', RigPlace.fromJson));
 
+  /// Reads the grid with its saved venue metadata when a rig is connected.
+  Future<Json> rigRoomLayout() => get('/api/rig/places', (j) => j);
+
+  /// Connects the grid to a venue and migrates its legacy places on first use.
+  Future<Json> connectRigLayout({String? venueId, String? rigId}) => post('/api/rig/layout/connect', {'venueId': ?venueId, 'rigId': ?rigId}, (j) => j);
+
+  /// The venue and rig shared with the 3D View at startup.
+  Future<Json> linkedRigLayout() => get('/api/rig/layout/linked', (j) => j);
+
   Future<RigPreview> rig() => get('/api/rig', RigPreview.fromJson);
 
   /// Saves tonight's hung heads and the full list of reversed heads. A head
   /// left out of [flip] goes back to normal.
   /// With [places], those heads move to their spot on the Room layout grid first.
-  Future<ToolResult> rigApply(List<String> heads, Map<String, Flip> flip, {List<RigPlace>? places}) => run('/api/rig/apply', {
+  Future<ToolResult> rigApply(List<String> heads, Map<String, Flip> flip, {List<RigPlace>? places, RigLayoutSource? layout}) => run('/api/rig/apply', {
     'heads': heads,
     if (places != null && places.isNotEmpty)
       'places': [
         for (final p in places)
-          if (p.x != null && p.y != null) {'id': p.id, 'x': p.x, 'y': p.y, 'h': p.h},
+          if (p.x != null && p.y != null) {'id': p.id, 'x': p.x, 'y': p.y, 'h': p.h, if (p.positionFeet case final pos?) 'positionFeet': vizVectorJson(pos)},
       ],
+    if (layout != null && places != null && places.isNotEmpty) 'layout': layout.toJson(),
     'flip': {
       for (final e in flip.entries)
         if (e.value.pan || e.value.tilt) e.key: {'pan': e.value.pan, 'tilt': e.value.tilt},

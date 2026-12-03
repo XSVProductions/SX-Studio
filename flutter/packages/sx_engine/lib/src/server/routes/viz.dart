@@ -21,9 +21,11 @@ import '../../viz/venue_store.dart';
 import '../engine.dart';
 import 'rig.dart';
 import 'viz_aim_points.dart';
+import 'viz_render.dart';
 
 /// Registers the venue library and the SX Player's read-only visual feed.
 void registerVizRoutes(Engine e) {
+  registerVizRenderRoutes(e);
   final venues = VizVenueStore(e.settingsFolder);
   final models = VizModelStore(e.settingsFolder);
   final gdtf = VizGdtfStore(e.settingsFolder, models);

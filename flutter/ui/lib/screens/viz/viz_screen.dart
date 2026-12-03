@@ -14,6 +14,7 @@ import 'viz_fields.dart';
 import 'viz_host.dart';
 import 'viz_input.dart';
 import 'viz_media_save.dart';
+import 'viz_render.dart';
 import 'viz_stream.dart';
 import 'viz_units.dart';
 import 'viz_venue_edit.dart';
@@ -58,6 +59,16 @@ class VizScreen extends StatefulWidget {
 class _VizScreenState extends State<VizScreen> {
   final _host = VizHostController();
   final _media = VizMediaChunks();
+  VizRenderController? _render;
+  VizRenderController get _renderController => _render ??= VizRenderController(
+    client: _client,
+    send: _host.send,
+    save: _saveMedia,
+    onError: (error) {
+      if (mounted) setState(() => _error = error);
+    },
+    nativeSave: !kIsWeb,
+  );
   StreamSubscription<Map<String, Object?>>? _sub;
   late final AppLifecycleListener _life;
   late final VizTicketer _ticketer = VizTicketer(fetch: _fetchTicket, open: _openStream, onError: _streamError);
@@ -152,6 +163,7 @@ class _VizScreenState extends State<VizScreen> {
     _ticketer.dispose();
     _life.dispose();
     _sub?.cancel();
+    _render?.dispose();
     _host.dispose();
     super.dispose();
   }
@@ -174,6 +186,7 @@ class _VizScreenState extends State<VizScreen> {
     final a = _active;
     _ticketer.setActive(a);
     if (!force && a == _sentActive) return;
+    if (!a) _render?.cancel();
     _sentActive = a;
     _host.setActive(a);
     if (a) {
@@ -337,8 +350,16 @@ class _VizScreenState extends State<VizScreen> {
         _pick((fixtureId: id, member: (m['member'] as num?)?.toInt() ?? 0), additive: m['additive'] == true);
       case 'aim.target':
         unawaited(_aimTarget(m));
+      case 'render.request':
+        if (_active) unawaited(_renderController.start(m));
+      case 'render.progress':
+        _render?.report(m);
       case 'media.export':
-        if (_media.add(m) case final f?) unawaited(_saveMedia(f));
+        if (m['jobId'] != null) {
+          _render?.media(m);
+        } else if (_media.add(m) case final f?) {
+          unawaited(_saveMedia(f));
+        }
       case 'stream.ticketNeeded':
         _ticketer.request();
       case 'stream.status':

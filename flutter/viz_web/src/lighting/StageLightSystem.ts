@@ -143,6 +143,56 @@ export interface ActiveBeamSlot {
  * Packs up to 64 fixtures into one 8x64 RGBA32F DataTexture (NearestFilter),
  * owns GoboAtlas and ShadowAtlas, and drives both surface lighting and beams.
  */
+export interface FloorBounceEstimate {
+  color: [number, number, number];
+  energy: number;
+}
+
+/**
+ * Computes real-time indirect colored floor-bounce light from active stage beams
+ * so ceiling trusses, fixture undersides, walls, and people pick up the show's
+ * live color palette (matching Capture/Depence indirect room bounce).
+ */
+export function computeFloorBounceLight(
+  slots: readonly ActiveBeamSlot[]
+): FloorBounceEstimate {
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let totalW = 0;
+
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s.intensity <= 0.05) continue;
+    // Beams pointing downward toward floor contribute strongest upward floor bounce;
+    // side/uplights still add a gentle room-spill share.
+    const downDot = Math.max(0, -s.fixture.worldDir.y);
+    const bounceWeight = (0.28 + 0.72 * downDot) * Math.min(24, s.intensity);
+    const cR = s.colorA[0] * (1 - s.splitMix) + s.colorB[0] * s.splitMix;
+    const cG = s.colorA[1] * (1 - s.splitMix) + s.colorB[1] * s.splitMix;
+    const cB = s.colorA[2] * (1 - s.splitMix) + s.colorB[2] * s.splitMix;
+    sumR += cR * bounceWeight;
+    sumG += cG * bounceWeight;
+    sumB += cB * bounceWeight;
+    totalW += bounceWeight;
+  }
+
+  if (totalW <= 1e-4) {
+    return { color: [0.35, 0.42, 0.54], energy: 0 };
+  }
+
+  const r = sumR / totalW;
+  const g = sumG / totalW;
+  const b = sumB / totalW;
+  const peak = Math.max(r, g, b, 0.001);
+  // Preserve vivid chromatic bounce tint without washing to grey
+  const nr = Math.min(1, r / peak);
+  const ng = Math.min(1, g / peak);
+  const nb = Math.min(1, b / peak);
+  const energy = Math.min(1, 1 - Math.exp(-totalW / 95));
+  return { color: [nr, ng, nb], energy };
+}
+
 export class StageLightSystem {
   public readonly stateTexture: THREE.DataTexture;
   public readonly goboAtlas: GoboAtlas;

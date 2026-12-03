@@ -100,7 +100,7 @@ export class VenueScene {
 
   private room: RoomSpec;
   private trusses: TrussSpec[] = [];
-  private tier: QualityTier = 'balanced';
+  private tier: QualityTier;
   private ambientLevel = 0.5;
   private setupMode = false;
   private showPeople = true;
@@ -125,8 +125,9 @@ export class VenueScene {
   private readonly ceilingBounceLight: THREE.DirectionalLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
-  constructor(spec: VenueSceneSpec) {
+  constructor(spec: VenueSceneSpec, tier: QualityTier = 'balanced') {
     this.room = { ...spec.room };
+    this.tier = tier;
     this.group.name = 'VenueScene';
     this.contentGroup.name = 'VenueContent';
     this.peopleGroup.name = 'VenuePeople';
@@ -242,6 +243,7 @@ export class VenueScene {
   }
 
   public setTier(tier: QualityTier): void {
+    if (this.tier === tier) return;
     this.tier = tier;
     for (const b of this.pbrBindings) {
       this.pbrAssets.applyToMaterial(b.mat, b.id, this.tier, b.opts);

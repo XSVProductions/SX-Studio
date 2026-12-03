@@ -54,6 +54,7 @@ export class VenuePbrAssetCache {
   private readonly texLoader = new THREE.TextureLoader();
   private readonly rgbeLoader = new RGBELoader();
   private readonly cache = new Map<string, CachedMaterialSet>();
+  private readonly normalMapMaterials = new WeakSet<THREE.MeshStandardMaterial>();
   private hdriEnvMap: THREE.Texture | null = null;
   private hdriRequested = false;
 
@@ -124,15 +125,20 @@ export class VenuePbrAssetCache {
     }
 
     if (policy.loadNormalMaps) {
+      this.normalMapMaterials.add(mat);
       loadOrGet('normal', 'normal.webp', false, (tex) => {
+        if (!this.normalMapMaterials.has(mat)) return;
         mat.normalMap = tex;
         const ns = opts.normalScale ?? 0.55;
         mat.normalScale.set(ns, ns);
         mat.needsUpdate = true;
       });
-    } else if (mat.normalMap) {
-      mat.normalMap = null;
-      mat.needsUpdate = true;
+    } else {
+      this.normalMapMaterials.delete(mat);
+      if (mat.normalMap) {
+        mat.normalMap = null;
+        mat.needsUpdate = true;
+      }
     }
   }
 

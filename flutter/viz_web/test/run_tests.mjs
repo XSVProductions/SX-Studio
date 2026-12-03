@@ -2043,6 +2043,35 @@ runTest('G10 polish: tier PBR/HDRI policy (Lite skips normal maps & HDRI) and dy
   assert.ok(liveBounce.color[2] > 0.75, `expected vivid cyan/magenta blue bounce, got ${liveBounce.color}`);
 });
 
+runTest('switching to Lite drops a normal map that finishes loading after the switch', () => {
+  const priorWindow = globalThis.window;
+  const priorImage = globalThis.Image;
+  globalThis.window = {};
+  globalThis.Image = class {};
+  try {
+    const assets = new venueMatMod.VenuePbrAssetCache();
+    const pendingNormals = [];
+    assets.texLoader.load = (url, onLoaded) => {
+      if (url.endsWith('/normal.webp')) pendingNormals.push(onLoaded);
+    };
+    const material = { normalMap: null, normalScale: { set() {} } };
+    const options = { repeatX: 1, repeatY: 1 };
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'balanced', options);
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'lite', options);
+    assert.equal(pendingNormals.length, 1);
+    const normal = { repeat: { set() {} } };
+    pendingNormals[0](normal);
+    assert.equal(material.normalMap, null);
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'balanced', options);
+    assert.equal(material.normalMap, normal);
+  } finally {
+    if (priorWindow === undefined) delete globalThis.window;
+    else globalThis.window = priorWindow;
+    if (priorImage === undefined) delete globalThis.Image;
+    else globalThis.Image = priorImage;
+  }
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

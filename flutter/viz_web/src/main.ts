@@ -583,7 +583,7 @@ class VizApp {
     this.scene.environment = this.envMap;
     this.scene.environmentIntensity = 0.16 + this.ambient * 0.18;
 
-    this.venue = new VenueScene(venueSpec);
+    this.venue = new VenueScene(venueSpec, this.tier);
     this.venue.setAmbient(this.ambient);
     this.scene.add(this.venue.group);
 

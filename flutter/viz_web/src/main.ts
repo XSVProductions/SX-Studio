@@ -26,6 +26,8 @@ import {
   HAZE_PRESET_VALUES,
   hazeValueToPreset,
   resolveFixtureRecordToState,
+  type AimInteractionMode,
+  type AimSolvedFixture,
   type CameraPresetName,
   type CrowdDensityPreset,
   type FixtureDynamicState,
@@ -55,6 +57,7 @@ import {
   serializeAimRequest,
   solveHungAimAngles,
   type AimHitResult,
+  type AimNudgeKey,
 } from './tools/AimTool';
 import { CameraRig } from './tools/CameraRig';
 import {
@@ -145,6 +148,7 @@ class VizApp {
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
   private readonly aimReadoutEl: HTMLElement | null;
+  private readonly calibrationOverlayEl: HTMLElement | null;
   private readonly statusPillEl: HTMLElement | null;
   private readonly mediaBarEl: HTMLElement | null;
   private readonly pathPopoverEl: HTMLElement | null;
@@ -176,6 +180,10 @@ class VizApp {
   private setupTools: SetupTools | null = null;
   private aimTool: AimTool | null = null;
   private aimMode = false;
+  private aimInteractionMode: AimInteractionMode = 'live';
+  private aimPointLabel = '';
+  private calibrationFine = false;
+  private lastAimSolved: AimSolvedFixture[] = [];
   private aimEndpoint: string | null = null;
   private windowTicket: string | null = null;
   private windowSelectionTimer: number | null = null;
@@ -290,6 +298,7 @@ class VizApp {
     this.labelsEl = document.getElementById('viz-labels');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
     this.aimReadoutEl = document.getElementById('viz-aim-readout');
+    this.calibrationOverlayEl = document.getElementById('viz-calibration-overlay');
     this.statusPillEl = document.getElementById('viz-status-pill');
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
@@ -460,11 +469,23 @@ class VizApp {
           target: [x, y, z],
           normal: y > 0.2 ? [0, 0, -1] : [0, 1, 0],
           surface: y > 0.2 ? 'wall' : 'floor',
-          objectName: 'ManualTarget',
+          objectName: this.aimPointLabel || 'ManualTarget',
         };
         this.aimTool?.setTarget(hit.target, hit.normal, hit.surface);
-        this.handleAimHit(hit, true);
+        this.handleAimHit(hit, true, false);
       },
+      nudgeAimPoint: (key: AimNudgeKey, fine = false) =>
+        this.aimTool?.nudgeTarget(key, fine, this.venue?.getRoomBounds()) ?? null,
+      confirmAimCalibration: () => this.emitCalibrationAction('confirm'),
+      getAimState: () => ({
+        enabled: this.aimMode,
+        mode: this.aimInteractionMode,
+        label: this.aimPointLabel,
+        target: this.aimTool?.getTarget() ?? null,
+        offsetM: this.aimTool?.getCalibrationOffset() ?? [0, 0, 0],
+        solvedCount: this.lastAimSolved.length,
+        inRangeCount: this.lastAimSolved.filter((s) => s.inRange).length,
+      }),
       getCameraPose: () => this.cameraRig?.getPose() ?? null,
       captureSnapshot: (triggerDownload = true) =>
         this.captureSnapshotNow(triggerDownload),
@@ -495,13 +516,52 @@ class VizApp {
 
     this.buildHazeBar();
     this.buildMediaBar();
+    this.buildCalibrationOverlay();
     if (this.showStandaloneHud) {
       this.buildStandaloneHud();
     }
 
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && this.presentationMode) {
-        this.setPresentationMode(false);
+      if (ev.key === 'Escape') {
+        if (this.aimMode && this.aimInteractionMode === 'calibrate') {
+          this.emitCalibrationAction('cancel');
+          this.setAimMode(false);
+          return;
+        }
+        if (this.presentationMode) {
+          this.setPresentationMode(false);
+          return;
+        }
+      }
+      if (
+        this.aimMode &&
+        (this.aimInteractionMode === 'point' ||
+          this.aimInteractionMode === 'calibrate')
+      ) {
+        const target = ev.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (
+          ev.key === 'ArrowUp' ||
+          ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+        ) {
+          ev.preventDefault();
+          this.aimTool?.nudgeTarget(
+            ev.key as AimNudgeKey,
+            ev.shiftKey || this.calibrationFine,
+            this.venue?.getRoomBounds()
+          );
+        }
       }
     });
     this.canvas3d.addEventListener('dblclick', () => {
@@ -716,8 +776,8 @@ class VizApp {
           ...(this.ledScreens?.getAimableObjects() ?? []),
         ],
         getFixtureObjects: () => this.rig?.getPickableObjects() ?? [],
-        getSelectedFixtures: () => this.getSelectedFixtureInstances(),
-        onAim: (hit, commit) => this.handleAimHit(hit, commit),
+        getSelectedFixtures: () => this.getAimTargetFixtures(),
+        onAim: (hit, commit, nudge) => this.handleAimHit(hit, commit, Boolean(nudge)),
       }
     );
     this.scene.add(this.aimTool.group);
@@ -1045,13 +1105,30 @@ class VizApp {
         if (msg.aimPath) {
           this.aimEndpoint = msg.aimPath;
         }
+        const nextMode: AimInteractionMode = msg.mode ?? 'live';
+        this.aimInteractionMode = nextMode;
+        this.aimPointLabel = msg.label ?? '';
+        this.aimTool?.setInteractionMode(nextMode, this.aimPointLabel, msg.nudgeStepM);
         this.setAimMode(msg.enabled);
         if (msg.target === null) {
           this.aimTool?.clearTarget();
           this.aimPreviewOverrides.clear();
+          this.lastAimSolved = [];
         } else if (msg.target) {
-          this.aimTool?.setTarget(msg.target, [0, 1, 0], 'floor');
+          if (nextMode === 'calibrate') {
+            this.aimTool?.setCalibrationOrigin(msg.target);
+          }
+          const surface = msg.target[1] <= 0.08 ? 'floor' : 'wall';
+          const normal: [number, number, number] = surface === 'floor' ? [0, 1, 0] : [0, 0, -1];
+          this.aimTool?.setTarget(msg.target, normal, surface);
+          this.applyLocalAimPreview(msg.target);
+        } else if (msg.enabled && nextMode === 'calibrate') {
+          const defaultMark: [number, number, number] = [0, 0.01, 0];
+          this.aimTool?.setCalibrationOrigin(defaultMark);
+          this.aimTool?.setTarget(defaultMark, [0, 1, 0], 'floor');
+          this.applyLocalAimPreview(defaultMark);
         }
+        this.updateCalibrationOverlay();
         break;
       }
       case 'scene.load': {
@@ -1299,24 +1376,78 @@ class VizApp {
     return out;
   }
 
+  private getAimTargetFixtures() {
+    const selected = this.getSelectedFixtureInstances();
+    if (selected.length > 0) return selected;
+    if (
+      this.rig &&
+      (this.aimInteractionMode === 'calibrate' || this.aimInteractionMode === 'point')
+    ) {
+      return this.rig.fixtures.filter(
+        (fx) =>
+          fx.root.visible &&
+          (fx.spec.category === 'moving_head' || fx.spec.category === 'wash')
+      );
+    }
+    return [];
+  }
+
   private setAimMode(enabled: boolean): void {
     this.aimMode = enabled;
     this.aimTool?.setEnabled(enabled);
     if (!enabled) {
       this.aimPreviewOverrides.clear();
+      this.lastAimSolved = [];
+      this.aimInteractionMode = 'live';
+      this.aimPointLabel = '';
+      this.aimTool?.setInteractionMode('live', '');
     }
+    this.updateCalibrationOverlay();
     this.updateHazeBarButtons();
     this.updateHudActiveButtons();
   }
 
-  private handleAimHit(hit: AimHitResult, commit: boolean): void {
-    const selected = this.getSelectedFixtureInstances();
-    const keys = selected.map((fx) => ({
+  private applyLocalAimPreview(target: [number, number, number]): AimSolvedFixture[] {
+    const fixtures = this.getAimTargetFixtures();
+    const solvedList: AimSolvedFixture[] = [];
+    for (const fx of fixtures) {
+      if (fx.spec.category !== 'moving_head' && fx.spec.category !== 'wash') {
+        continue;
+      }
+      const solved = solveHungAimAngles(
+        fx.spec.position,
+        fx.spec.rotation,
+        target,
+        fx.spec.panRangeDeg,
+        fx.spec.tiltRangeDeg
+      );
+      solvedList.push({
+        fixtureId: fx.spec.fixtureId,
+        member: fx.spec.member,
+        panDeg: Number(solved.panDeg.toFixed(2)),
+        tiltDeg: Number(solved.tiltDeg.toFixed(2)),
+        inRange: solved.inRange,
+      });
+      if (!this.stream.isConnected() || this.aimInteractionMode !== 'live') {
+        this.aimPreviewOverrides.set(fx.key, {
+          panRad: solved.panRad,
+          tiltRad: solved.tiltRad,
+        });
+      }
+    }
+    this.lastAimSolved = solvedList;
+    return solvedList;
+  }
+
+  private handleAimHit(hit: AimHitResult, commit: boolean, nudge = false): void {
+    const targetFixtures = this.getAimTargetFixtures();
+    const keys = targetFixtures.map((fx) => ({
       fixtureId: fx.spec.fixtureId,
       member: fx.spec.member,
     }));
+    const solved = this.applyLocalAimPreview(hit.target);
 
-    // Notify host bridge so Flutter can call Codex's authenticated aim route
+    // Notify host bridge (display-only solved angles; Flutter explicit Save owns scene writes)
     this.bridge.send({
       type: 'aim.target',
       target: hit.target,
@@ -1324,10 +1455,29 @@ class VizApp {
       surface: hit.surface,
       fixtures: keys,
       commit,
+      mode: this.aimInteractionMode,
+      ...(this.aimPointLabel ? { label: this.aimPointLabel } : {}),
+      ...(nudge ? { nudge: true } : {}),
+      solved,
     });
 
-    // Optional direct same-origin POST to Codex's aim route when configured
-    if (this.aimEndpoint && keys.length > 0 && (!this.windowTicket || commit)) {
+    if (this.aimInteractionMode === 'calibrate' && nudge) {
+      this.bridge.send({
+        type: 'aim.calibration',
+        action: 'nudge',
+        target: hit.target,
+        offsetM: this.aimTool?.getCalibrationOffset() ?? [0, 0, 0],
+        fixtures: keys,
+      });
+    }
+
+    // Live mode continues to use existing temporary override route when configured
+    if (
+      this.aimInteractionMode === 'live' &&
+      this.aimEndpoint &&
+      keys.length > 0 &&
+      (!this.windowTicket || commit)
+    ) {
       const body = serializeAimRequest(
         hit.target,
         keys,
@@ -1346,27 +1496,132 @@ class VizApp {
       }
     }
 
-    // Immediate local aim preview for selected moving heads/washes
-    if (selected.length > 0 && !this.stream.isConnected()) {
-      for (const fx of selected) {
-        if (
-          fx.spec.category !== 'moving_head' &&
-          fx.spec.category !== 'wash'
-        ) {
-          continue;
-        }
-        const solved = solveHungAimAngles(
-          fx.spec.position,
-          fx.spec.rotation,
-          hit.target,
-          fx.spec.panRangeDeg,
-          fx.spec.tiltRangeDeg
-        );
-        this.aimPreviewOverrides.set(fx.key, {
-          panRad: solved.panRad,
-          tiltRad: solved.tiltRad,
-        });
+    this.updateCalibrationOverlay();
+  }
+
+  private emitCalibrationAction(action: 'confirm' | 'nudge' | 'reset' | 'cancel') {
+    const target = this.aimTool?.getTarget() ?? ([0, 0.01, 0] as [number, number, number]);
+    const offsetM = this.aimTool?.getCalibrationOffset() ?? ([0, 0, 0] as [number, number, number]);
+    const fixtures = this.getAimTargetFixtures().map((fx) => ({
+      fixtureId: fx.spec.fixtureId,
+      member: fx.spec.member,
+    }));
+    const msg = {
+      type: 'aim.calibration' as const,
+      action,
+      target,
+      offsetM,
+      fixtures,
+    };
+    this.bridge.send(msg);
+    if (action === 'confirm') {
+      this.showTransientToast('Calibration mark confirmed');
+    } else if (action === 'reset') {
+      const origin = this.aimTool?.getCalibrationOrigin() ?? ([0, 0.01, 0] as [number, number, number]);
+      this.aimTool?.setTarget(origin, [0, 1, 0], 'floor');
+      this.applyLocalAimPreview(origin);
+      this.updateCalibrationOverlay();
+    }
+    return msg;
+  }
+
+  private buildCalibrationOverlay(): void {
+    const el = this.calibrationOverlayEl;
+    if (!el) return;
+    el.innerHTML = '';
+    el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    el.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    el.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const title = document.createElement('div');
+    title.className = 'calib-title';
+    title.textContent = 'Floor Calibration Check';
+
+    const sub = document.createElement('div');
+    sub.className = 'calib-sub';
+    sub.textContent =
+      'All heads aim at one floor mark. Click the floor or use arrows to nudge until the real beams match the mark, then confirm.';
+
+    const meta = document.createElement('div');
+    meta.className = 'calib-meta';
+    meta.dataset.calibMeta = '1';
+    meta.textContent = 'Mark: L/R 0.00 ft, F/B 0.00 ft';
+
+    const grid = document.createElement('div');
+    grid.className = 'calib-nudge-grid';
+    const makePadBtn = (label: string, key?: AimNudgeKey) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'calib-btn';
+      b.textContent = label;
+      if (key) {
+        b.onclick = () => {
+          this.aimTool?.nudgeTarget(key, this.calibrationFine, this.venue?.getRoomBounds());
+        };
       }
+      return b;
+    };
+
+    const sp1 = document.createElement('div');
+    const upBtn = makePadBtn('Up', 'ArrowUp');
+    const fineBtn = makePadBtn('Fine');
+    fineBtn.dataset.calibFine = '1';
+    fineBtn.onclick = () => {
+      this.calibrationFine = !this.calibrationFine;
+      fineBtn.classList.toggle('active', this.calibrationFine);
+    };
+    const leftBtn = makePadBtn('Left', 'ArrowLeft');
+    const downBtn = makePadBtn('Down', 'ArrowDown');
+    const rightBtn = makePadBtn('Right', 'ArrowRight');
+    grid.append(sp1, upBtn, fineBtn, leftBtn, downBtn, rightBtn);
+
+    const actions = document.createElement('div');
+    actions.className = 'calib-actions';
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'calib-confirm-btn';
+    confirmBtn.textContent = 'Confirm Mark';
+    confirmBtn.onclick = () => {
+      this.emitCalibrationAction('confirm');
+    };
+    const resetBtn = makePadBtn('Reset');
+    resetBtn.onclick = () => {
+      this.emitCalibrationAction('reset');
+    };
+    const exitBtn = makePadBtn('Exit');
+    exitBtn.onclick = () => {
+      this.emitCalibrationAction('cancel');
+      this.setAimMode(false);
+    };
+    actions.append(confirmBtn, resetBtn, exitBtn);
+
+    el.append(title, sub, meta, grid, actions);
+    this.updateCalibrationOverlay();
+  }
+
+  private updateCalibrationOverlay(): void {
+    const el = this.calibrationOverlayEl;
+    if (!el) return;
+    const show =
+      this.aimMode &&
+      this.aimInteractionMode === 'calibrate' &&
+      !this.presentationMode &&
+      !this.contextLost;
+    el.style.display = show ? 'flex' : 'none';
+    if (!show) return;
+
+    const meta = el.querySelector<HTMLElement>('[data-calib-meta="1"]');
+    if (meta) {
+      const t = this.aimTool?.getTarget() ?? [0, 0, 0];
+      const off = this.aimTool?.getCalibrationOffset() ?? [0, 0, 0];
+      const ft = 3.2808399;
+      const inRange = this.lastAimSolved.filter((s) => s.inRange).length;
+      const total = this.lastAimSolved.length;
+      const lbl = this.aimPointLabel ? `Target: ${this.aimPointLabel}\n` : '';
+      meta.textContent =
+        `${lbl}Mark: L/R ${(t[0] * ft).toFixed(2)} ft, F/B ${(t[2] * ft).toFixed(2)} ft\n` +
+        `Offset: L/R ${(off[0] * ft).toFixed(2)} ft, F/B ${(off[2] * ft).toFixed(2)} ft\n` +
+        `Heads aimed: ${inRange}/${total} in range`;
     }
   }
 
@@ -2221,6 +2476,7 @@ class VizApp {
     if (this.labelsEl) {
       this.labelsEl.style.display = hide ? 'none' : 'block';
     }
+    this.updateCalibrationOverlay();
     if (this.statusPillEl) {
       this.statusPillEl.style.display =
         !hide && this.hostMode === 'window' && this.statusText.length > 0

@@ -1,11 +1,78 @@
 import * as THREE from 'three';
 import type {
+  AimInteractionMode,
   AimSurfaceKind,
   FixtureKey,
   Quaternion,
   Vec3,
 } from '../protocol';
 import type { FixtureInstance } from '../scene/FixtureRig';
+import type { RoomBounds } from '../scene/VenueScene';
+
+export type AimNudgeKey =
+  | 'ArrowUp'
+  | 'ArrowDown'
+  | 'ArrowLeft'
+  | 'ArrowRight'
+  | 'PageUp'
+  | 'PageDown';
+
+export const DEFAULT_AIM_NUDGE_M = 0.15;
+export const FINE_AIM_NUDGE_M = 0.03;
+
+/**
+ * Computes a world-space aim-point nudge vector aligned with the camera's nearest
+ * room floor axis (ArrowUp = away from camera, ArrowRight = right of camera,
+ * PageUp/Down = height). Shift uses fine 0.03 m (~1.2 in) steps.
+ */
+export function computeAimNudgeDelta(
+  key: AimNudgeKey,
+  stepM = DEFAULT_AIM_NUDGE_M,
+  fine = false,
+  camForwardXZ: readonly [number, number] = [0, 1]
+): Vec3 {
+  const s = fine ? Math.min(FINE_AIM_NUDGE_M, stepM * 0.25) : stepM;
+  if (key === 'PageUp') return [0, s, 0];
+  if (key === 'PageDown') return [0, -s, 0];
+
+  let fx = 0;
+  let fz = 0;
+  if (Math.abs(camForwardXZ[1]) >= Math.abs(camForwardXZ[0])) {
+    fz = camForwardXZ[1] >= 0 ? 1 : -1;
+  } else {
+    fx = camForwardXZ[0] >= 0 ? 1 : -1;
+  }
+  const rx = -fz;
+  const rz = fx;
+
+  if (key === 'ArrowUp') return [fx * s || 0, 0, fz * s || 0];
+  if (key === 'ArrowDown') return [-fx * s || 0, 0, -fz * s || 0];
+  if (key === 'ArrowRight') return [rx * s || 0, 0, rz * s || 0];
+  return [-rx * s || 0, 0, -rz * s || 0];
+}
+
+export function applyAimTargetNudge(
+  target: Vec3,
+  delta: Vec3,
+  bounds?: RoomBounds
+): Vec3 {
+  let x = target[0] + delta[0];
+  let y = target[1] + delta[1];
+  let z = target[2] + delta[2];
+  if (bounds) {
+    const pad = 0.08;
+    x = Math.max(bounds.minX + pad, Math.min(bounds.maxX - pad, x));
+    y = Math.max(bounds.minY, Math.min(bounds.maxY - pad, y));
+    z = Math.max(bounds.minZ + pad, Math.min(bounds.maxZ - pad, z));
+  } else {
+    y = Math.max(0, y);
+  }
+  return [
+    Number(x.toFixed(4)),
+    Number(y.toFixed(4)),
+    Number(z.toFixed(4)),
+  ];
+}
 
 export interface SolvedAimAngles {
   panRad: number;
@@ -117,7 +184,7 @@ export interface AimToolCallbacks {
   getAimableObjects: () => THREE.Object3D[];
   getFixtureObjects: () => THREE.Object3D[];
   getSelectedFixtures: () => FixtureInstance[];
-  onAim: (hit: AimHitResult, commit: boolean) => void;
+  onAim: (hit: AimHitResult, commit: boolean, nudge?: boolean) => void;
 }
 
 /**
@@ -138,6 +205,10 @@ export class AimTool {
   private readonly ndc = new THREE.Vector2();
   private readonly reticleGroup = new THREE.Group();
   private readonly outerRing: THREE.Mesh;
+  private readonly calibOuterRing: THREE.Mesh;
+  private readonly ringMat: THREE.MeshBasicMaterial;
+  private readonly tickMat: THREE.LineBasicMaterial;
+  private readonly guideMat: THREE.LineBasicMaterial;
   private readonly dropLine: THREE.Line;
   private readonly dropPositions = new Float32Array(6);
   private readonly guideLines: THREE.LineSegments;
@@ -149,7 +220,12 @@ export class AimTool {
   private readonly tmpQuat = new THREE.Quaternion();
 
   private enabled = false;
+  private interactionMode: AimInteractionMode = 'live';
+  private targetLabel = '';
+  private nudgeStepM = DEFAULT_AIM_NUDGE_M;
+  private calibrationOrigin: Vec3 = [0, 0, 0];
   private activeTarget: Vec3 | null = null;
+  private activeNormal: Vec3 = [0, 1, 0];
   private activeSurface: AimSurfaceKind = 'floor';
   private activePointerIds = new Set<number>();
   private downPointerId: number | null = null;
@@ -175,7 +251,7 @@ export class AimTool {
     this.group.name = 'AimToolGroup';
 
     // Surface-normal-aligned 3D aim reticle (XY plane faces +Z locally)
-    const ringMat = new THREE.MeshBasicMaterial({
+    this.ringMat = new THREE.MeshBasicMaterial({
       color: 0xa3e635,
       transparent: true,
       opacity: 0.92,
@@ -190,31 +266,60 @@ export class AimTool {
       depthTest: false,
     });
 
-    this.outerRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.16, 0.21, 32),
-      ringMat
+    const backdropMat = new THREE.MeshBasicMaterial({
+      color: 0x090d14,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const innerBackdrop = new THREE.Mesh(
+      new THREE.RingGeometry(0.13, 0.25, 32),
+      backdropMat
     );
-    const centerPip = new THREE.Mesh(new THREE.CircleGeometry(0.036, 16), innerMat);
+    innerBackdrop.renderOrder = 997;
+
+    this.outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.16, 0.22, 32),
+      this.ringMat
+    );
+    this.outerRing.renderOrder = 998;
+    this.calibOuterRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.36, 0.43, 36),
+      this.ringMat
+    );
+    this.calibOuterRing.renderOrder = 998;
+    this.calibOuterRing.visible = false;
+    const centerPip = new THREE.Mesh(new THREE.CircleGeometry(0.042, 16), innerMat);
+    centerPip.renderOrder = 999;
 
     // 4 crisp crosshair tick bars
     const tickVerts = new Float32Array([
-      -0.32, 0, 0, -0.1, 0, 0,
-      0.1, 0, 0, 0.32, 0, 0,
-      0, -0.32, 0, 0, -0.1, 0,
-      0, 0.1, 0, 0, 0.32, 0,
+      -0.52, 0, 0, -0.1, 0, 0,
+      0.1, 0, 0, 0.52, 0, 0,
+      0, -0.52, 0, 0, -0.1, 0,
+      0, 0.1, 0, 0, 0.52, 0,
     ]);
     const tickGeo = new THREE.BufferGeometry();
     tickGeo.setAttribute('position', new THREE.BufferAttribute(tickVerts, 3));
-    const tickMat = new THREE.LineBasicMaterial({
+    this.tickMat = new THREE.LineBasicMaterial({
       color: 0xa3e635,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.96,
       depthTest: false,
+      depthWrite: false,
     });
-    const ticks = new THREE.LineSegments(tickGeo, tickMat);
+    const ticks = new THREE.LineSegments(tickGeo, this.tickMat);
+    ticks.renderOrder = 999;
 
-    this.reticleGroup.add(this.outerRing, centerPip, ticks);
-    this.reticleGroup.renderOrder = 998;
+    this.reticleGroup.add(
+      innerBackdrop,
+      this.outerRing,
+      this.calibOuterRing,
+      centerPip,
+      ticks
+    );
     this.reticleGroup.visible = false;
     this.group.add(this.reticleGroup);
 
@@ -237,13 +342,13 @@ export class AimTool {
       'position',
       new THREE.BufferAttribute(this.guidePositions, 3)
     );
-    const guideMat = new THREE.LineBasicMaterial({
+    this.guideMat = new THREE.LineBasicMaterial({
       color: 0xbef264,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.44,
       depthTest: true,
     });
-    this.guideLines = new THREE.LineSegments(guideGeo, guideMat);
+    this.guideLines = new THREE.LineSegments(guideGeo, this.guideMat);
     this.guideLines.frustumCulled = false;
     this.guideLines.visible = false;
     this.group.add(this.guideLines);
@@ -255,6 +360,78 @@ export class AimTool {
     this.canvas.addEventListener('pointerdown', this.onDownBound);
     this.canvas.addEventListener('pointerup', this.onUpBound);
     this.canvas.addEventListener('pointercancel', this.onCancelBound);
+  }
+
+  public setInteractionMode(
+    mode: AimInteractionMode,
+    label?: string,
+    nudgeStepM?: number
+  ): void {
+    this.interactionMode = mode;
+    if (label !== undefined) {
+      this.targetLabel = label;
+    }
+    if (nudgeStepM !== undefined && Number.isFinite(nudgeStepM) && nudgeStepM > 0) {
+      this.nudgeStepM = Math.max(0.01, Math.min(1.0, nudgeStepM));
+    }
+    const isCalib = mode === 'calibrate';
+    const colorHex = isCalib ? 0xf59e0b : 0xa3e635;
+    const guideHex = isCalib ? 0xfbbf24 : 0xbef264;
+    this.ringMat.color.setHex(colorHex);
+    this.tickMat.color.setHex(colorHex);
+    this.guideMat.color.setHex(guideHex);
+    this.guideMat.opacity = isCalib || mode === 'point' ? 0.65 : 0.44;
+    this.calibOuterRing.visible = isCalib;
+    this.updateReadout();
+  }
+
+  public getInteractionMode(): AimInteractionMode {
+    return this.interactionMode;
+  }
+
+  public getTargetLabel(): string {
+    return this.targetLabel;
+  }
+
+  public setCalibrationOrigin(origin: Vec3): void {
+    this.calibrationOrigin = [origin[0], origin[1], origin[2]];
+  }
+
+  public getCalibrationOrigin(): Vec3 {
+    return [...this.calibrationOrigin] as Vec3;
+  }
+
+  public getCalibrationOffset(): Vec3 {
+    if (!this.activeTarget) return [0, 0, 0];
+    return [
+      Number((this.activeTarget[0] - this.calibrationOrigin[0]).toFixed(4)),
+      Number((this.activeTarget[1] - this.calibrationOrigin[1]).toFixed(4)),
+      Number((this.activeTarget[2] - this.calibrationOrigin[2]).toFixed(4)),
+    ];
+  }
+
+  public nudgeTarget(
+    key: AimNudgeKey,
+    fine: boolean,
+    bounds?: RoomBounds
+  ): AimHitResult | null {
+    if (!this.enabled) return null;
+    const base: Vec3 = this.activeTarget ?? [0, 0.01, 0];
+    const camFwd = new THREE.Vector3();
+    this.camera.getWorldDirection(camFwd);
+    const delta = computeAimNudgeDelta(key, this.nudgeStepM, fine, [camFwd.x, camFwd.z]);
+    const next = applyAimTargetNudge(base, delta, bounds);
+    const surface: AimSurfaceKind = next[1] <= 0.08 ? 'floor' : this.activeSurface;
+    const normal: Vec3 = surface === 'floor' ? [0, 1, 0] : this.activeNormal;
+    this.setTarget(next, normal, surface);
+    const hit: AimHitResult = {
+      target: next,
+      normal,
+      surface,
+      objectName: this.targetLabel || 'AimPoint',
+    };
+    this.callbacks.onAim(hit, true, true);
+    return hit;
   }
 
   public setEnabled(enabled: boolean): void {
@@ -285,6 +462,7 @@ export class AimTool {
       return;
     }
     this.activeTarget = [target[0], target[1], target[2]];
+    this.activeNormal = [normal[0], normal[1], normal[2]];
     this.activeSurface = surface;
 
     this.tmpNormal.set(normal[0], normal[1], normal[2]).normalize();
@@ -444,24 +622,39 @@ export class AimTool {
     }
     const selCount = this.callbacks.getSelectedFixtures().length;
     this.readoutEl.style.display = 'block';
+    const prefix =
+      this.interactionMode === 'calibrate'
+        ? this.targetLabel
+          ? `Calibrate: ${this.targetLabel}`
+          : 'Calibration Mark'
+        : this.interactionMode === 'point'
+          ? this.targetLabel
+            ? `Aim Point: ${this.targetLabel}`
+            : 'Aim Point'
+          : 'Aim';
+
     if (!this.activeTarget) {
       this.readoutEl.textContent =
         selCount > 0
-          ? `Aim mode (${selCount} selected): click or tap floor, wall, or stage`
-          : 'Aim mode: select fixtures, then click or tap a surface to aim';
+          ? `${prefix} (${selCount} selected): click floor, wall, or stage to place mark`
+          : `${prefix}: select fixtures, then click a surface to aim`;
       return;
     }
     const [x, y, z] = this.activeTarget;
-    const xf = (x * FEET_PER_M).toFixed(1);
-    const yf = (y * FEET_PER_M).toFixed(1);
-    const zf = (z * FEET_PER_M).toFixed(1);
+    const xf = (x * FEET_PER_M).toFixed(2);
+    const yf = (y * FEET_PER_M).toFixed(2);
+    const zf = (z * FEET_PER_M).toFixed(2);
     const surf =
       this.activeSurface[0].toUpperCase() + this.activeSurface.slice(1);
     const countText =
       selCount > 0
         ? `${selCount} head${selCount === 1 ? '' : 's'}`
         : 'no heads selected';
-    this.readoutEl.textContent = `Aim ${surf}: ${xf} ft, ${yf} ft, ${zf} ft (${countText})`;
+    const nudgeHint =
+      this.interactionMode === 'point' || this.interactionMode === 'calibrate'
+        ? ' | Arrows nudge, Shift fine'
+        : '';
+    this.readoutEl.textContent = `${prefix} (${surf}): L/R ${xf} ft, H ${yf} ft, F/B ${zf} ft | ${countText}${nudgeHint}`;
   }
 
   private handlePointerDown(ev: PointerEvent): void {

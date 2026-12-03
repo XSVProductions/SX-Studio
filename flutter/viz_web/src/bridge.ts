@@ -1,5 +1,6 @@
 import {
   HAZE_PRESET_VALUES,
+  type AimInteractionMode,
   type CameraPresetName,
   type CrowdDensityPreset,
   type FixtureKey,
@@ -54,6 +55,12 @@ declare global {
       ) => void;
       setAimMode?: (enabled: boolean) => void;
       aimAtPoint?: (x: number, y: number, z: number) => void;
+      nudgeAimPoint?: (
+        key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'PageUp' | 'PageDown',
+        fine?: boolean
+      ) => unknown;
+      confirmAimCalibration?: () => unknown;
+      getAimState?: () => unknown;
       getCameraPose?: () => {
         position: [number, number, number];
         target: [number, number, number];
@@ -131,6 +138,7 @@ const VALID_SCREEN_PATTERNS = new Set<LedScreenPattern>([
   'logo',
 ]);
 const VALID_LASER_PATTERNS = new Set<LaserPattern>(['fan', 'sheet', 'tunnel']);
+const VALID_AIM_MODES = new Set<AimInteractionMode>(['live', 'point', 'calibrate']);
 const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
@@ -569,6 +577,22 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       }
       if (typeof obj.aimPath === 'string' && obj.aimPath.startsWith('/')) {
         out.aimPath = obj.aimPath;
+      }
+      if (
+        typeof obj.mode === 'string' &&
+        VALID_AIM_MODES.has(obj.mode as AimInteractionMode)
+      ) {
+        out.mode = obj.mode as AimInteractionMode;
+      }
+      if (typeof obj.label === 'string' && obj.label.trim().length > 0) {
+        out.label = obj.label.trim().slice(0, 64);
+      }
+      if (
+        typeof obj.nudgeStepM === 'number' &&
+        Number.isFinite(obj.nudgeStepM) &&
+        obj.nudgeStepM > 0
+      ) {
+        out.nudgeStepM = Math.max(0.01, Math.min(1.0, obj.nudgeStepM));
       }
       return out;
     }

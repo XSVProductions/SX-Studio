@@ -2152,6 +2152,89 @@ runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, an
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
 });
 
+runTest('G13 aim-point mode and floor calibration: bridge aim.set validation and arrow-key nudge math', () => {
+  // 1. Legacy aim.set message stays backwards-compatible
+  const legacy = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    target: [1.5, 0.0, 2.0],
+  });
+  assert.deepEqual(legacy, {
+    type: 'aim.set',
+    enabled: true,
+    target: [1.5, 0.0, 2.0],
+  });
+
+  // 2. Extended aim.set accepts mode, label, and clamped nudgeStepM
+  const pointMsg = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'point',
+    label: 'Cake Table',
+    nudgeStepM: 0.2,
+    target: [1.2, 0.01, 1.8],
+  });
+  assert.deepEqual(pointMsg, {
+    type: 'aim.set',
+    enabled: true,
+    mode: 'point',
+    label: 'Cake Table',
+    nudgeStepM: 0.2,
+    target: [1.2, 0.01, 1.8],
+  });
+
+  const calibMsg = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    label: 'Center Mark',
+    nudgeStepM: 9.5, // clamps to 1.0
+  });
+  assert.equal(calibMsg.mode, 'calibrate');
+  assert.equal(calibMsg.label, 'Center Mark');
+  assert.equal(calibMsg.nudgeStepM, 1.0);
+
+  const clampedSmall = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'live',
+    nudgeStepM: 0.001, // clamps to 0.01
+  });
+  assert.equal(clampedSmall.nudgeStepM, 0.01);
+
+  // Unknown mode is ignored safely without rejecting the message
+  const badMode = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'invalid_mode',
+  });
+  assert.equal(badMode.mode, undefined);
+
+  // 3. Camera-aligned aim-point arrow-key nudge (standard + Shift fine + height)
+  // Camera facing +Z => forward=(0,0,1), right=(-1,0,0)
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowUp', 0.15, false, [0, 1]), [0, 0, 0.15]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowDown', 0.15, false, [0, 1]), [0, 0, -0.15]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowRight', 0.15, false, [0, 1]), [-0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowLeft', 0.15, false, [0, 1]), [0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('PageUp', 0.15, false, [0, 1]), [0, 0.15, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('PageDown', 0.15, true, [0, 1]), [0, -0.03, 0]);
+
+  // Camera facing -Z => forward=(0,0,-1), right=(+1,0,0)
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowRight', 0.15, false, [0, -1]), [0.15, 0, 0]);
+  assert.deepEqual(aimMod.computeAimNudgeDelta('ArrowUp', 0.15, true, [0, -1]), [0, 0, -0.03]);
+
+  // 4. applyAimTargetNudge clamps inside room bounds cleanly
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 6.5, minZ: -12, maxZ: 12 };
+  assert.deepEqual(
+    aimMod.applyAimTargetNudge([1.0, 0.01, 2.0], [0.15, 0, -0.03], bounds),
+    [1.15, 0.01, 1.97]
+  );
+  assert.deepEqual(
+    aimMod.applyAimTargetNudge([8.9, 0.01, 11.9], [0.5, -0.5, 0.5], bounds),
+    [8.92, 0, 11.92]
+  );
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

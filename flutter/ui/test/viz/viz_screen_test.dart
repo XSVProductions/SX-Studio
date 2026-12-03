@@ -214,6 +214,45 @@ void main() {
     await end(tester, app);
   });
 
+  testWidgets('adds a standing truss, explains signed positions and preserves visible errors', (tester) async {
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Hall with totem');
+    await tap(tester, 'OK');
+    await tap(tester, 'Add upright truss');
+    expect(find.text('Base height above floor'), findsOneWidget);
+    expect(find.text('Left to right, minus is left'), findsOneWidget);
+    expect(find.text('-40 to 40 ft'), findsOneWidget);
+    Future<void> fill(String key, String text) async {
+      final field = find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(TextField));
+      await tester.enterText(field, text);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+    }
+
+    await fill('truss-1-z', '-90');
+    expect(find.text('Enter a value in the shown range.'), findsOneWidget);
+    expect(find.text('-90'), findsOneWidget);
+    await fill('truss-1-z', '-12');
+    expect(find.text('Enter a value in the shown range.'), findsNothing);
+    await fill('truss-1-tilt', '25');
+    await tap(tester, 'Save');
+    final upright = VizVenue.fromJson(engine.saved!).structures.single;
+    expect(upright.kind, VizStructureKind.totem);
+    expect(upright.pose.position.z, closeTo(-12 * .3048, 1e-8));
+    expect(upright.pose.rotation.z, isNot(0));
+    final length = upright.size.y;
+    await tap(tester, 'Upright truss 1');
+    await tap(tester, 'Horizontal');
+    expect(find.text('Centre height above floor'), findsOneWidget);
+    await tap(tester, 'Save');
+    final straight = VizVenue.fromJson(engine.saved!).structures.single;
+    expect(straight.kind, VizStructureKind.truss);
+    expect(straight.size.x, closeTo(length, 1e-8));
+    await end(tester, app);
+  });
+
   testWidgets('adds, moves, saves and removes an object in Setup', (tester) async {
     final engine = _Engine();
     final app = await pump(tester, engine);
@@ -224,7 +263,11 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'DJ booth');
     await tester.pumpAndSettle();
-    final field = find.descendant(of: find.widgetWithText(VizNumField, 'Position X'), matching: find.byType(TextField));
+    final field = find.descendant(of: find.widgetWithText(VizNumField, 'Left to right, minus is left'), matching: find.byType(TextField));
+    await tester.enterText(field, '-100');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.text('Enter a value in the shown range.'), findsOneWidget);
     await tester.enterText(field, '10');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();

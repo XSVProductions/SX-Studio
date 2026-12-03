@@ -262,6 +262,7 @@ class _VizScreenState extends State<VizScreen> {
     _host.send({'type': 'tool.set', 'tool': _tool});
     if (_dirty) _sendPreview();
     _sendSelection();
+    if (_setup) _sendSetupSelection();
     _pushActive(force: true);
     _ticketer.reset();
     _ticketer.request();
@@ -319,9 +320,14 @@ class _VizScreenState extends State<VizScreen> {
         });
       case 'gizmo.commit':
         _gizmoCommit(m);
+      case 'structure.pick':
+        final id = m.strOrNull('structureId');
+        if (_setup && id != null && _draft?.structures.any((s) => s.isTruss && s.id == id) == true) _pickStructure(id, notifyPage: false);
+      case 'structure.transform':
+        _structureTransform(m);
       case 'object.pick':
         if (_setup && _draft?.objects.any((object) => object.id == m['objectId']) == true) {
-          setState(() => _openObject = m.str('objectId'));
+          _pickObject(m.str('objectId'), notifyPage: false);
         }
       case 'object.transform':
         _objectTransform(m);
@@ -334,6 +340,7 @@ class _VizScreenState extends State<VizScreen> {
 
   void _pick(VizPick p, {required bool additive}) {
     setState(() {
+      _openTruss = _openObject = null;
       if (additive) {
         _picked.contains(p) ? _picked.remove(p) : _picked.add(p);
       } else {
@@ -347,6 +354,45 @@ class _VizScreenState extends State<VizScreen> {
   }
 
   void _sendSelection() => _host.send({'type': 'select.set', 'ids': _picked.map(vizMemberJson).toList()});
+
+  void _pickStructure(String? id, {bool notifyPage = true}) {
+    setState(() {
+      _openTruss = id;
+      _openObject = null;
+      _narrowPanel = 'side';
+    });
+    if (notifyPage) _host.send({'type': 'select.structure', 'structureId': id});
+  }
+
+  void _pickObject(String? id, {bool notifyPage = true}) {
+    setState(() {
+      _openTruss = null;
+      _openObject = id;
+      _narrowPanel = 'side';
+    });
+    if (notifyPage) _host.send({'type': 'select.object', 'objectId': id});
+  }
+
+  void _sendSetupSelection() {
+    if (_openTruss case final id?) {
+      _host.send({'type': 'select.structure', 'structureId': id});
+    } else if (_openObject case final id?) {
+      _host.send({'type': 'select.object', 'objectId': id});
+    }
+  }
+
+  void _structureTransform(Json message) {
+    final venue = _draft, id = message.strOrNull('structureId');
+    if (!_setup || venue == null || id == null || message['commit'] == false) return;
+    final truss = vizStructure(venue, id);
+    if (truss == null || !truss.isTruss) return;
+    try {
+      final pose = VizPose.fromJson(message);
+      _edit((v) => vizPutTruss(v, vizTrussAt(v, truss, pose)));
+    } on FormatException {
+      // An incomplete drag does not replace the draft.
+    }
+  }
 
   void _setTier(String t) {
     setState(() => _tier = t);
@@ -443,6 +489,7 @@ class _VizScreenState extends State<VizScreen> {
     if (v == null || s == null) return;
     _host.send({'type': 'scene.load', 'envelope': vizPreviewEnvelope(s.envelope, v, vizRig(v))});
     _sendSelection();
+    if (_setup) _sendSetupSelection();
   }
 
   void _gizmoCommit(Map<String, Object?> m) {

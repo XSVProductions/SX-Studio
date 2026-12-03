@@ -158,6 +158,15 @@ class VizStructure {
   final VizVec size;
   final List<VizMount> mounts;
 
+  /// Both styles of box truss can be edited in the truss inspector.
+  bool get isTruss => kind == VizStructureKind.truss || kind == VizStructureKind.totem;
+
+  /// A totem's long axis is its local Y axis.
+  bool get upright => kind == VizStructureKind.totem;
+
+  /// Length along the main axis, including trusses imported along local Z.
+  double get span => upright ? size.y : math.max(size.x, size.z);
+
   Json worldJson(VizPose world) => {'id': id, 'name': name, 'kind': kind.name, 'size': vizVectorJson(size), ...world.toJson()};
 
   Json toJson() => {

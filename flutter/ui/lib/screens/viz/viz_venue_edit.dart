@@ -275,13 +275,13 @@ VizRig vizBind(VizRig rig, String binding) => binding.isEmpty ? rig : _rigWith(r
 
 /// The id of the bar a truss hangs fixtures from.
 const vizTrussBar = 'bar';
+const _totemTop = 'top';
 
 /// The default truss thickness, a 12 inch box.
 const vizTrussSize = vizFootM;
 
-/// A straight truss [length] long, its centre [height] above the floor at
-/// ([x], [z]), turned [turnDeg] about the vertical. It has one bar along its
-/// length that fixtures hang from, measured from its left end (-X).
+/// A truss [length] long at ([x], [z]), turned [turnDeg] about the vertical.
+/// [height] measures to the base of a totem or the centre of a horizontal truss.
 VizStructure vizTruss({
   required String id,
   required String name,
@@ -290,15 +290,119 @@ VizStructure vizTruss({
   double x = 0,
   double z = 0,
   double turnDeg = 0,
+  bool upright = false,
 }) => VizStructure(
   id,
   name,
-  VizStructureKind.truss,
+  upright ? VizStructureKind.totem : VizStructureKind.truss,
   null,
-  VizPose((x: x, y: height, z: z), vizYaw(turnDeg)),
-  (x: length, y: vizTrussSize, z: vizTrussSize),
-  [VizMount(vizTrussBar, VizPose((x: -length / 2, y: 0, z: 0), vizNoTurn), length)],
+  VizPose((x: x, y: upright ? height + length / 2 : height, z: z), vizYaw(turnDeg)),
+  (x: upright ? vizTrussSize : length, y: upright ? length : vizTrussSize, z: vizTrussSize),
+  _trussMounts(length, upright: upright),
 );
+
+List<VizMount> _trussMounts(double length, {required bool upright}) => [
+  if (upright) ...[
+    VizMount(vizTrussBar, VizPose((x: 0, y: -length / 2, z: 0), _trussRoll(90)), length),
+    VizMount(_totemTop, VizPose((x: 0, y: length / 2, z: 0), vizNoTurn), 0),
+  ] else
+    VizMount(vizTrussBar, VizPose((x: -length / 2, y: 0, z: 0), vizNoTurn), length),
+];
+
+VizQuaternion _trussRoll(double deg) {
+  final half = deg * math.pi / 360;
+  return (x: 0, y: 0, z: math.sin(half), w: math.cos(half));
+}
+
+/// Distance from the truss centre to its lowest point at this rotation.
+double vizTrussHalfHeight(VizVec size, VizQuaternion rotation) =>
+    (vizRotate(rotation, (x: size.x, y: 0, z: 0)).y.abs() +
+        vizRotate(rotation, (x: 0, y: size.y, z: 0)).y.abs() +
+        vizRotate(rotation, (x: 0, y: 0, z: size.z)).y.abs()) /
+    2;
+
+/// Heading and signed tilt for the inspector, in world space.
+({double heading, double tilt}) vizTrussAngles(VizStructure t, VizQuaternion rotation) {
+  final heading = vizTurnDeg(rotation);
+  final unturned = _mul(vizYaw(-heading), rotation);
+  final upright = t.upright;
+  if (upright) {
+    final axis = vizRotate(unturned, (x: 0, y: 1, z: 0));
+    return (heading: heading, tilt: math.atan2(-axis.x, axis.y) * 180 / math.pi);
+  }
+  final axis = vizRotate(unturned, t.size.x >= t.size.z ? (x: 1, y: 0, z: 0) : (x: 0, y: 0, z: 1));
+  return (heading: heading, tilt: math.asin(axis.y.clamp(-1, 1)) * 180 / math.pi);
+}
+
+/// Replaces only the structure's local pose; mounts and attachment IDs follow.
+VizStructure vizTrussAt(VizVenue v, VizStructure t, VizPose world) {
+  final parent = t.parentId == null ? null : vizStructureWorld(v, t.parentId!);
+  return VizStructure(t.id, t.name, t.kind, t.parentId, parent == null ? world : vizRelative(parent, world), t.size, t.mounts);
+}
+
+/// Adjusts a truss by world measurements. For a totem, height is the base.
+VizStructure vizEditTruss(
+  VizVenue v,
+  VizStructure t, {
+  String? name,
+  double? length,
+  double? height,
+  double? x,
+  double? z,
+  double? turn,
+  double? tilt,
+  bool? upright,
+}) {
+  final world = vizStructureWorld(v, t.id) ?? t.pose;
+  final standing = upright ?? t.upright;
+  final changingKind = standing != t.upright;
+  final oldAngles = vizTrussAngles(t, world.rotation);
+  var size = t.size;
+  var mounts = t.mounts;
+  final span = length ?? (changingKind && standing ? math.min(t.span, v.room.height) : t.span);
+  if (changingKind) {
+    final cross = t.upright ? t.size.x : math.min(t.size.x, t.size.z);
+    size = standing ? (x: cross, y: span, z: t.size.y) : (x: span, y: cross, z: t.size.z);
+    final bar = vizBar(t);
+    mounts = [
+      for (final mount in _trussMounts(span, upright: standing))
+        if (mount.id == vizTrussBar && bar != null) VizMount(bar.id, mount.pose, mount.length) else mount,
+    ];
+  } else if (length != null) {
+    final alongX = !standing && t.size.x >= t.size.z;
+    final alongZ = !standing && !alongX;
+    size = (x: alongX ? span : size.x, y: standing ? span : size.y, z: alongZ ? span : size.z);
+    final scale = span / t.span;
+    mounts = [
+      for (final mount in mounts)
+        VizMount(
+          mount.id,
+          VizPose((
+            x: mount.pose.position.x * (alongX ? scale : 1),
+            y: mount.pose.position.y * (standing ? scale : 1),
+            z: mount.pose.position.z * (alongZ ? scale : 1),
+          ), mount.pose.rotation),
+          mount.length * scale,
+        ),
+    ];
+  }
+  final yawDelta = vizYaw((turn ?? oldAngles.heading) - oldAngles.heading);
+  var rotation = _mul(yawDelta, world.rotation);
+  if (tilt != null) {
+    final heading = vizYaw(turn ?? oldAngles.heading);
+    final half = (tilt - oldAngles.tilt) * math.pi / 360;
+    final roll = standing || size.x >= size.z ? _trussRoll(tilt - oldAngles.tilt) : (x: -math.sin(half), y: 0.0, z: 0.0, w: math.cos(half));
+    rotation = _mul(_mul(_mul(heading, roll), _conj(heading)), rotation);
+  }
+  final base = height ?? (changingKind && standing ? 0 : world.position.y - (t.upright && standing ? vizTrussHalfHeight(t.size, world.rotation) : 0));
+  final y = standing ? base + vizTrussHalfHeight(size, rotation) : base;
+  final kind = standing ? VizStructureKind.totem : VizStructureKind.truss;
+  return vizTrussAt(
+    v,
+    VizStructure(t.id, name ?? t.name, kind, t.parentId, t.pose, size, mounts),
+    VizPose((x: x ?? world.position.x, y: y, z: z ?? world.position.z), rotation),
+  );
+}
 
 /// A structure id not used yet in [v]: `truss-1`, `truss-2`, ...
 String vizFreeStructureId(VizVenue v, [String prefix = 'truss']) {
@@ -331,21 +435,21 @@ VizMount? vizBar(VizStructure s) {
 VizVenue vizPutTruss(VizVenue v, VizStructure t) {
   final old = vizStructure(v, t.id);
   final structures = old == null ? [...v.structures, t] : [for (final s in v.structures) s.id == t.id ? t : s];
-  final oldBar = old == null ? null : vizBar(old), newBar = vizBar(t);
-  var rigs = v.rigs;
-  if (oldBar != null && newBar != null && oldBar.length != newBar.length) {
-    final k = newBar.length / oldBar.length;
-    rigs = [
-      for (final r in v.rigs)
-        _rigWith(r, {
-          for (final MapEntry(key: id, value: p) in r.placements.entries)
-            id: p.attachment?.structureId == t.id
-                ? VizPlacement(p.member, p.pose, VizAttachment(t.id, newBar.id, math.min(newBar.length, p.attachment!.distance * k)), p.calibration)
-                : p,
-        }),
-    ];
-  }
+  final rigs = old == null || identical(t.mounts, old.mounts)
+      ? v.rigs
+      : [for (final r in v.rigs) _rigWith(r, r.placements.map((id, p) => MapEntry(id, _resizeMount(v, old, t, p))))];
   return vizCopy(v, structures: structures, rigs: rigs);
+}
+
+VizPlacement _resizeMount(VizVenue v, VizStructure old, VizStructure t, VizPlacement p) {
+  final attachment = p.attachment;
+  if (attachment == null || attachment.structureId != t.id) return p;
+  final before = old.mounts.where((m) => m.id == attachment.mountId).firstOrNull;
+  final after = t.mounts.where((m) => m.id == attachment.mountId).firstOrNull;
+  if (after == null) return VizPlacement(p.member, vizPlacementWorld(v, p) ?? p.pose, null, null);
+  if (before?.length == after.length) return p;
+  final fraction = before == null || before.length == 0 ? 0.0 : attachment.distance / before.length;
+  return VizPlacement(p.member, p.pose, VizAttachment(t.id, after.id, (after.length * fraction).clamp(0, after.length)), p.calibration);
 }
 
 /// [v] without the structure [id]. Fixtures hung on it stay where they are
@@ -467,7 +571,7 @@ VizRig vizSetHung(VizRig rig, VizMemberId id, {required double distance, require
     ...rig.placements,
     id: VizPlacement(
       id.member,
-      VizPose((x: 0, y: -drop, z: 0), vizYaw(turnDeg)),
+      VizPose((x: p.pose.position.x, y: -drop, z: p.pose.position.z), vizFixtureRotation(turnDeg, standing: vizIsStanding(p.pose.rotation))),
       VizAttachment(a.structureId, a.mountId, math.max(0, distance)),
       p.calibration,
     ),
@@ -484,7 +588,11 @@ VizRig vizUnplace(VizRig rig, VizMemberId id) => _rigWith(rig, {...rig.placement
 VizRig vizFromGizmo(VizVenue v, VizRig rig, VizMemberId id, VizPose world, {String? parentId, double? distanceAlong}) {
   if (parentId != null && distanceAlong != null) {
     final s = vizStructure(v, parentId);
-    final bar = s == null ? null : vizBar(s);
+    final bar = s == null
+        ? null
+        : s.upright && vizIsStanding(world.rotation)
+        ? s.mounts.where((m) => m.id == _totemTop).firstOrNull ?? vizBar(s)
+        : vizBar(s);
     if (bar != null) {
       final d = math.min(bar.length, math.max(0.0, distanceAlong));
       final at = vizMountPoint(v, parentId, bar.id, d);

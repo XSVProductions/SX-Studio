@@ -40,6 +40,7 @@ const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
+const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2070,6 +2071,77 @@ runTest('switching to Lite drops a normal map that finishes loading after the sw
     if (priorImage === undefined) delete globalThis.Image;
     else globalThis.Image = priorImage;
   }
+});
+
+runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, and presentation DoF/motion blur', () => {
+  // 1. Multi-bounce diffuse wall/drape radiosity separates left, right, and front wall colors
+  const darkWall = stageLightMod.computeWallRadiosity([], 18, 24);
+  assert.equal(darkWall.leftEnergy, 0);
+  assert.equal(darkWall.rightEnergy, 0);
+  assert.equal(darkWall.frontEnergy, 0);
+
+  const wallRad = stageLightMod.computeWallRadiosity(
+    [
+      {
+        intensity: 16,
+        colorA: [0.1, 0.45, 1.0],
+        colorB: [0.1, 0.45, 1.0],
+        splitMix: 0,
+        fixture: { worldPos: { x: -8.6, y: 0.2, z: 0 }, worldDir: { x: -0.1, y: 0.95, z: 0 } },
+      },
+      {
+        intensity: 16,
+        colorA: [1.0, 0.18, 0.55],
+        colorB: [1.0, 0.18, 0.55],
+        splitMix: 0,
+        fixture: { worldPos: { x: 8.6, y: 0.2, z: 0 }, worldDir: { x: 0.1, y: 0.95, z: 0 } },
+      },
+      {
+        intensity: 14,
+        colorA: [1.0, 0.72, 0.2],
+        colorB: [1.0, 0.72, 0.2],
+        splitMix: 0,
+        fixture: { worldPos: { x: 0, y: 0.3, z: 11.4 }, worldDir: { x: 0, y: 0.92, z: 0.25 } },
+      },
+    ],
+    18,
+    24
+  );
+  assert.ok(wallRad.leftEnergy > 0.2 && wallRad.leftColor[2] > 0.9, 'left wall should bounce blue');
+  assert.ok(wallRad.rightEnergy > 0.2 && wallRad.rightColor[0] > 0.9, 'right wall should bounce magenta-red');
+  assert.ok(wallRad.frontEnergy > 0.15 && wallRad.frontColor[0] > 0.9 && wallRad.frontColor[1] > 0.65, 'front drape should bounce warm gold');
+
+  // 2. Prism chromatic dispersion separates outer (warm) vs inner (cool) spectral edges cleanly
+  const outerDisp = beamsMod.computePrismDispersionRgb(1.0, 3, 0.1);
+  const innerDisp = beamsMod.computePrismDispersionRgb(-1.0, 3, 0.1);
+  const softWashDisp = beamsMod.computePrismDispersionRgb(1.0, 1, 0.95);
+  assert.ok(outerDisp[0] > outerDisp[2] + 0.25, 'outer prism rim shifts warm red');
+  assert.ok(innerDisp[2] > innerDisp[0] + 0.25, 'inner prism rim shifts cool blue-violet');
+  assert.ok(Math.abs(softWashDisp[0] - softWashDisp[2]) < 0.08, 'soft wash suppresses chromatic fringe');
+
+  // 3. Presentation/Flythrough DoF + motion blur tier guardrails (Lite = zero cost, Ultra = full)
+  const liteCin = postMod.computeCinematicPostParams(true, 8.0, [0.05, 0.02], 'lite');
+  assert.equal(liteCin.dofStrength, 0);
+  assert.deepEqual(liteCin.motionVec, [0, 0]);
+
+  const balCin = postMod.computeCinematicPostParams(true, 8.0, [0.08, 0.0], 'balanced');
+  assert.equal(balCin.dofStrength, 0);
+  assert.ok(Math.hypot(balCin.motionVec[0], balCin.motionVec[1]) <= 0.01101, 'motion blur velocity clamped');
+
+  const ultraCin = postMod.computeCinematicPostParams(true, 9.5, [0.04, -0.02], 'ultra');
+  assert.equal(ultraCin.dofStrength, 1.0);
+  assert.equal(ultraCin.focusDistance, 9.5);
+  assert.ok(Math.hypot(ultraCin.motionVec[0], ultraCin.motionVec[1]) > 0.005);
+
+  const idleCin = postMod.computeCinematicPostParams(false, 9.5, [0.04, -0.02], 'ultra');
+  assert.equal(idleCin.dofStrength, 0);
+  assert.deepEqual(idleCin.motionVec, [0, 0]);
+
+  // 4. CC0 architectural people GLBs and PBR sets exist offline
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_man.glb')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_woman.glb')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/metal_fixture_black/albedo.webp')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

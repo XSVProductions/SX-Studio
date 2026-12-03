@@ -13,6 +13,7 @@ import {
   type PbrApplyOptions,
   type VenuePbrMaterialId,
 } from './VenueMaterials';
+import type { WallRadiosityEstimate } from '../lighting/StageLightSystem';
 
 export interface RoomBounds {
   minX: number;
@@ -114,6 +115,12 @@ export class VenueScene {
   private readonly baseGroundColor = new THREE.Color(0x1f2532);
   private readonly smoothBounceColor = new THREE.Color(0x3a4860);
   private smoothBounceEnergy = 0;
+  private readonly smoothLeftWallColor = new THREE.Color(0x283448);
+  private readonly smoothRightWallColor = new THREE.Color(0x283448);
+  private readonly smoothFrontWallColor = new THREE.Color(0x283448);
+  private smoothLeftWallEnergy = 0;
+  private smoothRightWallEnergy = 0;
+  private smoothFrontWallEnergy = 0;
   private readonly contentGroup = new THREE.Group();
   private readonly peopleGroup = new THREE.Group();
   private readonly ceilingRiggingGroup = new THREE.Group();
@@ -123,6 +130,9 @@ export class VenueScene {
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly ceilingBounceLight: THREE.DirectionalLight;
+  private readonly leftWallBounceLight: THREE.DirectionalLight;
+  private readonly rightWallBounceLight: THREE.DirectionalLight;
+  private readonly frontWallBounceLight: THREE.DirectionalLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
   constructor(spec: VenueSceneSpec, tier: QualityTier = 'balanced') {
@@ -147,6 +157,13 @@ export class VenueScene {
     // Upward dynamic floor-bounce light illuminates ceiling trusses & fixture undersides
     this.ceilingBounceLight = new THREE.DirectionalLight(0x3a4860, 0.20);
     this.ceilingBounceLight.position.set(2, -10, -2);
+    // Multi-bounce diffuse wall & front stage drape radiosity lights (zero shadows, zero texture units)
+    this.leftWallBounceLight = new THREE.DirectionalLight(0x283448, 0.0);
+    this.leftWallBounceLight.position.set(-14, 3.2, 0);
+    this.rightWallBounceLight = new THREE.DirectionalLight(0x283448, 0.0);
+    this.rightWallBounceLight.position.set(14, 3.2, 0);
+    this.frontWallBounceLight = new THREE.DirectionalLight(0x283448, 0.0);
+    this.frontWallBounceLight.position.set(0, 3.0, 14);
 
     this.group.add(
       this.ambientLight,
@@ -154,6 +171,9 @@ export class VenueScene {
       this.keyLight,
       this.rimLight,
       this.ceilingBounceLight,
+      this.leftWallBounceLight,
+      this.rightWallBounceLight,
+      this.frontWallBounceLight,
       this.contentGroup,
       this.peopleGroup,
       this.ceilingRiggingGroup,
@@ -287,6 +307,42 @@ export class VenueScene {
       .lerp(this.smoothBounceColor, this.smoothBounceEnergy * 0.65);
   }
 
+  /**
+   * Smoothly applies multi-bounce diffuse radiosity from left wall (-X),
+   * right wall (+X), and front stage cyclorama/drape (+Z) onto people, tables,
+   * and interior architecture.
+   */
+  public applyWallRadiosity(radiosity: WallRadiosityEstimate, dt: number): void {
+    const safeDt = Math.max(0.001, Math.min(0.1, dt));
+    const alpha = 1 - Math.exp(-safeDt * 4.2);
+    const tierGain = this.tier === 'lite' ? 0.55 : 1.0;
+
+    this.smoothLeftWallEnergy += (radiosity.leftEnergy - this.smoothLeftWallEnergy) * alpha;
+    this.smoothRightWallEnergy += (radiosity.rightEnergy - this.smoothRightWallEnergy) * alpha;
+    this.smoothFrontWallEnergy += (radiosity.frontEnergy - this.smoothFrontWallEnergy) * alpha;
+
+    this.smoothLeftWallColor.r += (radiosity.leftColor[0] - this.smoothLeftWallColor.r) * alpha;
+    this.smoothLeftWallColor.g += (radiosity.leftColor[1] - this.smoothLeftWallColor.g) * alpha;
+    this.smoothLeftWallColor.b += (radiosity.leftColor[2] - this.smoothLeftWallColor.b) * alpha;
+
+    this.smoothRightWallColor.r += (radiosity.rightColor[0] - this.smoothRightWallColor.r) * alpha;
+    this.smoothRightWallColor.g += (radiosity.rightColor[1] - this.smoothRightWallColor.g) * alpha;
+    this.smoothRightWallColor.b += (radiosity.rightColor[2] - this.smoothRightWallColor.b) * alpha;
+
+    this.smoothFrontWallColor.r += (radiosity.frontColor[0] - this.smoothFrontWallColor.r) * alpha;
+    this.smoothFrontWallColor.g += (radiosity.frontColor[1] - this.smoothFrontWallColor.g) * alpha;
+    this.smoothFrontWallColor.b += (radiosity.frontColor[2] - this.smoothFrontWallColor.b) * alpha;
+
+    this.leftWallBounceLight.color.copy(this.smoothLeftWallColor);
+    this.leftWallBounceLight.intensity = this.smoothLeftWallEnergy * 0.42 * tierGain;
+
+    this.rightWallBounceLight.color.copy(this.smoothRightWallColor);
+    this.rightWallBounceLight.intensity = this.smoothRightWallEnergy * 0.42 * tierGain;
+
+    this.frontWallBounceLight.color.copy(this.smoothFrontWallColor);
+    this.frontWallBounceLight.intensity = this.smoothFrontWallEnergy * 0.34 * tierGain;
+  }
+
   public setAmbient(level: number): void {
     const c = Math.max(0, Math.min(1, level));
     this.ambientLevel = c;
@@ -308,6 +364,9 @@ export class VenueScene {
     this.keyLight.dispose();
     this.rimLight.dispose();
     this.ceilingBounceLight.dispose();
+    this.leftWallBounceLight.dispose();
+    this.rightWallBounceLight.dispose();
+    this.frontWallBounceLight.dispose();
   }
 
   private clearContent(): void {
@@ -1283,6 +1342,47 @@ export class VenueScene {
       localGroup.add(couplerInst);
     }
 
+    // Rigged power/DMX cable trunk loom with gentle catenary sag & velcro cable ties along rear top chord
+    if (spec.orientation !== 'vertical' && len >= 1.2) {
+      const cableMat = this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0x12151b,
+          roughness: 0.78,
+          metalness: 0.08,
+        })
+      );
+      const tieCount = Math.max(3, Math.min(20, Math.round(len / 0.85)));
+      const loomPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= tieCount * 2; i++) {
+        const u = i / (tieCount * 2);
+        const x = -len * 0.48 + u * (len * 0.96);
+        const sag = i % 2 === 1 ? -0.022 : 0;
+        loomPts.push(new THREE.Vector3(x, half + chordR * 0.85 + sag, -half - chordR * 0.55));
+      }
+      const loomCurve = new THREE.CatmullRomCurve3(loomPts);
+      const loomGeo = this.track(
+        new THREE.TubeGeometry(loomCurve, Math.min(48, tieCount * 4), 0.011, 5, false)
+      );
+      localGroup.add(new THREE.Mesh(loomGeo, cableMat));
+
+      const tieGeo = this.track(
+        new THREE.TorusGeometry(chordR * 1.15, 0.0045, 5, 10)
+      );
+      tieGeo.rotateY(Math.PI * 0.5);
+      const tieInst = new THREE.InstancedMesh(tieGeo, cableMat, tieCount + 1);
+      for (let i = 0; i <= tieCount; i++) {
+        const u = i / tieCount;
+        const x = -len * 0.48 + u * (len * 0.96);
+        dummy.position.set(x, half + chordR * 0.3, -half - chordR * 0.15);
+        dummy.quaternion.identity();
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        tieInst.setMatrixAt(i, dummy.matrix);
+      }
+      tieInst.instanceMatrix.needsUpdate = true;
+      localGroup.add(tieInst);
+    }
+
     if (spec.orientation === 'z') {
       localGroup.rotation.y = Math.PI * 0.5;
     } else if (spec.orientation === 'vertical') {
@@ -1691,6 +1791,9 @@ export class VenueScene {
       ? customBooth.position[2] + Math.max(0.55, customBooth.depth * 0.55)
       : stageZ + 0.52;
 
+    const manMeshes: THREE.Mesh[] = [];
+    const womanMeshes: THREE.Mesh[] = [];
+
     if (djZ < room.length * 0.5 - 0.35) {
       const dj = new THREE.Mesh(djGeo, figureMat);
       dj.name = 'PersonDJ';
@@ -1698,6 +1801,7 @@ export class VenueScene {
       dj.rotation.y = Math.PI; // Faces -Z toward dance floor
       this.peopleGroup.add(dj);
       this.shadowCasters.push(dj);
+      manMeshes.push(dj);
     }
 
     // Tasteful dance floor & stage-edge scale figures for realistic human shadows & beam occlusion
@@ -1706,6 +1810,7 @@ export class VenueScene {
     const placements: Array<{
       name: string;
       geo: THREE.BufferGeometry;
+      model: 'man' | 'woman';
       x: number;
       y: number;
       z: number;
@@ -1714,6 +1819,7 @@ export class VenueScene {
       {
         name: 'PersonPerformer',
         geo: perfGeo,
+        model: 'woman',
         x: dfOffX - 1.35,
         y: 0,
         z: dfOffZ + 1.45,
@@ -1722,6 +1828,7 @@ export class VenueScene {
       {
         name: 'PersonGuestL',
         geo: standGeo,
+        model: 'man',
         x: dfOffX + 1.55,
         y: 0,
         z: dfOffZ + 0.75,
@@ -1730,6 +1837,7 @@ export class VenueScene {
       {
         name: 'PersonGuestC',
         geo: standGeo,
+        model: 'woman',
         x: dfOffX - 0.25,
         y: 0,
         z: dfOffZ - 1.15,
@@ -1750,6 +1858,35 @@ export class VenueScene {
       mesh.rotation.y = p.rotY;
       this.peopleGroup.add(mesh);
       this.shadowCasters.push(mesh);
+      if (p.model === 'man') manMeshes.push(mesh);
+      else womanMeshes.push(mesh);
+    }
+
+    // Lazily upgrade procedural placeholders to CC0 real-proportion architectural human GLBs
+    // (person_standing_man.glb & person_standing_woman.glb, 1 draw primitive each, 43-44 KB)
+    if (manMeshes.length > 0) {
+      this.pbrAssets.loadPersonGeometry('person_standing_man', (geo) => {
+        let updated = false;
+        for (const m of manMeshes) {
+          if (m.parent === this.peopleGroup) {
+            m.geometry = geo;
+            updated = true;
+          }
+        }
+        if (updated) this.sceneVersion++;
+      });
+    }
+    if (womanMeshes.length > 0) {
+      this.pbrAssets.loadPersonGeometry('person_standing_woman', (geo) => {
+        let updated = false;
+        for (const m of womanMeshes) {
+          if (m.parent === this.peopleGroup) {
+            m.geometry = geo;
+            updated = true;
+          }
+        }
+        if (updated) this.sceneVersion++;
+      });
     }
   }
 
@@ -1779,16 +1916,26 @@ export class VenueScene {
     this.contentGroup.add(boothGroup);
     this.shadowCasters.push(boothGroup);
 
-    // Refined architectural side tables (deep slate linen blending cleanly with the hall)
+    // Refined architectural side tables (deep slate woven CC0 linen blending cleanly with the hall)
     const linenMat = this.createStageMaterial({
-      color: 0x262c38,
-      roughness: 0.84,
+      color: 0x353d4d,
+      roughness: 0.86,
       metalness: 0.02,
     });
+    this.bindPbrMaterial(linenMat, 'fabric_linen_drape', {
+      repeatX: 2.5,
+      repeatY: 1.5,
+      normalScale: 0.42,
+    });
     const linenTopMat = this.createStageMaterial({
-      color: 0x333b4a,
-      roughness: 0.72,
-      metalness: 0.04,
+      color: 0x454f62,
+      roughness: 0.78,
+      metalness: 0.03,
+    });
+    this.bindPbrMaterial(linenTopMat, 'fabric_linen_drape', {
+      repeatX: 2.0,
+      repeatY: 2.0,
+      normalScale: 0.36,
     });
     const sideX = Math.max(
       room.danceFloorWidth * 0.5 + 1.8,

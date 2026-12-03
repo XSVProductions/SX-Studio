@@ -62,18 +62,58 @@ float sxSampleShadowTile( int tileIndex, vec3 worldPos, vec3 worldNormal, vec3 l
 
   float col = float( tileIndex - ( tileIndex / 4 ) * 4 );
   float row = float( tileIndex / 4 );
-  vec2 atlasUv = ( vec2( col, row ) + tileUv ) * 0.25;
+  vec2 tileOrigin = vec2( col, row ) * 0.25;
+  vec2 tileMin = tileOrigin + vec2( uShadowTexelSize * 1.5 );
+  vec2 tileMax = tileOrigin + vec2( 0.25 - uShadowTexelSize * 1.5 );
+  vec2 atlasUv = tileOrigin + tileUv * 0.25;
   float ndotl = max( dot( worldNormal, -lightDir ), 0.0 );
   float bias = max( 0.0005, 0.0022 * ( 1.0 - ndotl ) );
+  float refDepth = currentDepth - bias;
 
-  // 4-tap PCF for crisp yet smooth shadow edges
-  float o = uShadowTexelSize * 1.1;
+  // Interleaved gradient noise rotation eliminates banding across PCSS penumbra taps
+  float ang = 6.2831853 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+  float cs = cos( ang );
+  float sn = sin( ang );
+  mat2 rot = mat2( cs, -sn, sn, cs );
+
+  // Stage 1: 4-tap PCSS blocker search (early-outs on unshadowed pixels for performance)
+  float searchR = uShadowTexelSize * 4.5;
+  float blockerSum = 0.0;
+  float blockerCount = 0.0;
+  vec2 bOff0 = rot * vec2( 0.75, 0.25 ) * searchR;
+  vec2 bOff1 = rot * vec2( -0.25, 0.75 ) * searchR;
+  vec2 bOff2 = rot * vec2( -0.75, -0.25 ) * searchR;
+  vec2 bOff3 = rot * vec2( 0.25, -0.75 ) * searchR;
+  float d0 = texture2D( uShadowAtlas, clamp( atlasUv + bOff0, tileMin, tileMax ) ).r;
+  float d1 = texture2D( uShadowAtlas, clamp( atlasUv + bOff1, tileMin, tileMax ) ).r;
+  float d2 = texture2D( uShadowAtlas, clamp( atlasUv + bOff2, tileMin, tileMax ) ).r;
+  float d3 = texture2D( uShadowAtlas, clamp( atlasUv + bOff3, tileMin, tileMax ) ).r;
+  if ( d0 < refDepth ) { blockerSum += d0; blockerCount += 1.0; }
+  if ( d1 < refDepth ) { blockerSum += d1; blockerCount += 1.0; }
+  if ( d2 < refDepth ) { blockerSum += d2; blockerCount += 1.0; }
+  if ( d3 < refDepth ) { blockerSum += d3; blockerCount += 1.0; }
+  if ( blockerCount < 0.5 ) {
+    return 1.0;
+  }
+
+  // Stage 2: distance-proportional penumbra radius (sharp contact at shoes, soft theatrical edge afar)
+  float avgBlocker = blockerSum / blockerCount;
+  float receiverGap = max( 0.0, refDepth - avgBlocker );
+  float penumbraTexels = clamp( 0.9 + ( receiverGap / max( avgBlocker, 0.025 ) ) * 22.0, 0.9, 6.2 );
+  float filterR = penumbraTexels * uShadowTexelSize;
+
+  // Stage 3: 9-tap rotated Vogel/Poisson disk PCF inside clamped atlas tile bounds
   float vis = 0.0;
-  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2( -o, -o ) ).r ) ? 1.0 : 0.0;
-  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2(  o, -o ) ).r ) ? 1.0 : 0.0;
-  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2( -o,  o ) ).r ) ? 1.0 : 0.0;
-  vis += ( currentDepth - bias <= texture2D( uShadowAtlas, atlasUv + vec2(  o,  o ) ).r ) ? 1.0 : 0.0;
-  return vis * 0.25;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2(  0.34,  0.14 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2( -0.18,  0.42 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2( -0.44, -0.22 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2(  0.22, -0.46 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2(  0.88,  0.28 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2( -0.32,  0.86 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2( -0.86, -0.34 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  vis += ( refDepth <= texture2D( uShadowAtlas, clamp( atlasUv + rot * vec2(  0.34, -0.88 ) * filterR, tileMin, tileMax ) ).r ) ? 1.0 : 0.0;
+  return vis * 0.11111111;
 }
 
 float sxSampleGobo( vec2 localProj, float tanOuter, vec4 goboRect, float goboRot, float focusLod ) {
@@ -183,6 +223,7 @@ void sxEvalStageLights(
     float poolOuter = max( tanOuter * mix( 1.24, 1.82, edgeSoftness ), 0.065 );
 
     float beamMask = 0.0;
+    vec3 beamMaskRgb = vec3( 0.0 );
     float spillPool = 0.0;
     bool isLinearPrism = ( flags & 8 ) != 0;
     if ( prismFacets > 1.5 ) {
@@ -192,6 +233,8 @@ void sxEvalStageLights(
       float facetOuter = max( tanOuter * 0.92, 0.045 );
       float facetInner = min( effInner * 0.92, facetOuter * 0.98 );
       float facetPoolR = max( facetOuter * mix( 1.25, 1.75, edgeSoftness ), 0.075 );
+      // Lateral chromatic dispersion for glass multi-facet prisms (red refracts less, blue-violet more)
+      float dispAmt = mix( 0.055, 0.015, edgeSoftness ) * clamp( prismSpread / 0.16, 0.5, 1.6 );
       for ( int k = 0; k < 8; k++ ) {
         if ( k >= facets ) break;
         vec2 fOffset;
@@ -204,12 +247,20 @@ void sxEvalStageLights(
         }
         vec2 fProj = localProj - fOffset;
         float rTan = length( fProj );
-        float spot = 1.0 - smoothstep( facetInner, facetOuter, rTan );
-        if ( spot > 0.001 ) {
-          float g = sxSampleGobo( fProj, facetOuter, t5, t6.x, focusLod );
+        vec2 dispVec = fOffset * dispAmt;
+        float rTanR = length( fProj - dispVec );
+        float rTanB = length( fProj + dispVec );
+        float spotG = 1.0 - smoothstep( facetInner, facetOuter, rTan );
+        float spotR = 1.0 - smoothstep( facetInner, facetOuter, rTanR );
+        float spotB = 1.0 - smoothstep( facetInner, facetOuter, rTanB );
+        if ( spotR + spotG + spotB > 0.002 ) {
           float goboFloor = mix( 0.05, 0.24, edgeSoftness );
-          float goboField = mix( goboFloor, 1.0, g );
-          beamMask += spot * goboField * facetGain;
+          float gR = mix( goboFloor, 1.0, sxSampleGobo( fProj - dispVec, facetOuter, t5, t6.x, focusLod ) );
+          float gG = mix( goboFloor, 1.0, sxSampleGobo( fProj, facetOuter, t5, t6.x, focusLod ) );
+          float gB = mix( goboFloor, 1.0, sxSampleGobo( fProj + dispVec, facetOuter, t5, t6.x, focusLod ) );
+          vec3 rgbFacet = vec3( spotR * gR, spotG * gG, spotB * gB ) * facetGain;
+          beamMaskRgb += rgbFacet;
+          beamMask += ( rgbFacet.r + rgbFacet.g + rgbFacet.b ) * 0.3333333;
         }
         if ( rTan < facetPoolR * 1.3 ) {
           float pr = rTan / facetPoolR;
@@ -225,11 +276,24 @@ void sxEvalStageLights(
       float rFrac = clamp( rTan / max( tanOuter, 0.001 ), 0.0, 1.0 );
       // Flat uniform field on hard profiles vs cosine-peaked IES falloff on soft washes
       float iesField = mix( 1.0, pow( max( 0.0, 1.0 - rFrac * rFrac ), 0.68 ), edgeSoftness * 0.78 );
-      float g = sxSampleGobo( localProj, tanOuter, t5, t6.x, focusLod );
       float hasGobo = step( 0.0001, t5.z );
       float goboFloor = mix( 0.04, 0.24, edgeSoftness );
-      float goboField = mix( 1.0, mix( goboFloor, 1.0, g ), hasGobo );
-      beamMask = spot * iesField * goboField;
+      if ( hasGobo > 0.5 && edgeSoftness < 0.45 && spot > 0.002 ) {
+        // Subtle optical chromatic dispersion at crisp glass gobo & condenser lens edges
+        float gDisp = ( 1.0 - edgeSoftness / 0.45 ) * 0.024 * smoothstep( 0.25, 0.98, rFrac );
+        float gR = mix( goboFloor, 1.0, sxSampleGobo( localProj * ( 1.0 - gDisp ), tanOuter, t5, t6.x, focusLod ) );
+        float gG = mix( goboFloor, 1.0, sxSampleGobo( localProj, tanOuter, t5, t6.x, focusLod ) );
+        float gB = mix( goboFloor, 1.0, sxSampleGobo( localProj * ( 1.0 + gDisp ), tanOuter, t5, t6.x, focusLod ) );
+        float spotR = 1.0 - smoothstep( effInner, tanOuter * ( 1.0 + gDisp * 0.75 ), rTan );
+        float spotB = 1.0 - smoothstep( effInner, tanOuter * ( 1.0 - gDisp * 0.75 ), rTan );
+        beamMaskRgb = vec3( spotR * gR, spot * gG, spotB * gB ) * iesField;
+        beamMask = ( beamMaskRgb.r + beamMaskRgb.g + beamMaskRgb.b ) * 0.3333333;
+      } else {
+        float g = sxSampleGobo( localProj, tanOuter, t5, t6.x, focusLod );
+        float goboField = mix( 1.0, mix( goboFloor, 1.0, g ), hasGobo );
+        beamMask = spot * iesField * goboField;
+        beamMaskRgb = vec3( beamMask );
+      }
       // Soft atmospheric penumbra pool with smooth Gaussian falloff
       float pr = rTan / poolOuter;
       spillPool = exp( -2.85 * pr * pr ) * spillWeight;
@@ -259,7 +323,8 @@ void sxEvalStageLights(
     float window = clamp( 1.0 - rSq * rSq, 0.0, 1.0 );
     float atten = ( window * window ) / ( 1.32 + 0.145 * distSq );
 
-    vec3 radiance = lightCol * ( intensity * atten * totalMask * shadow * 4.55 );
+    vec3 totalMaskRgb = beamMaskRgb + vec3( spillPool );
+    vec3 radiance = lightCol * totalMaskRgb * ( intensity * atten * shadow * 4.55 );
     // Slight hot center boost inside the direct beam core for realistic high-lux pools
     vec3 coreLift = vec3( beamMask * beamMask * 0.11 * intensity * atten * shadow );
     directDiff += ( radiance + coreLift ) * ( ndotl * 0.31830989 ) * stageAlbedo;

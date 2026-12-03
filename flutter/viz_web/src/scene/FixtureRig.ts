@@ -7,6 +7,7 @@ import {
   type FixturePosePatch,
   type FixtureSpec,
   type LabelMode,
+  type QualityTier,
 } from '../protocol';
 import {
   computeAxisRotationQuaternion,
@@ -14,6 +15,7 @@ import {
   hasUsableGdtfGeometry,
   type GdtfAxisBinding,
 } from './GdtfFixtureBuilder';
+import type { VenuePbrAssetCache } from './VenueMaterials';
 
 export interface FixtureInstance {
   readonly key: string;
@@ -225,6 +227,8 @@ export class FixtureRig {
   private readonly chassisMat: THREE.MeshStandardMaterial;
   private readonly accentMat: THREE.MeshStandardMaterial;
   private readonly clampMat: THREE.MeshStandardMaterial;
+  private readonly cableMat: THREE.MeshStandardMaterial;
+  private readonly powerConMat: THREE.MeshStandardMaterial;
   private readonly lcdMat: THREE.MeshBasicMaterial;
   private readonly selectLineMat: THREE.LineBasicMaterial;
   private readonly frontArrowMat: THREE.MeshBasicMaterial;
@@ -258,11 +262,23 @@ export class FixtureRig {
       roughness: 0.32,
       metalness: 0.68,
     });
-    // Bright machined aluminum clamps, omega brackets, and mounting thumbscrews
+    // Bright machined aluminum clamps, omega brackets, safety cables, and thumbscrews
     this.clampMat = new THREE.MeshStandardMaterial({
       color: 0xbac4d4,
       roughness: 0.26,
       metalness: 0.84,
+    });
+    // Matte vulcanized rubber jacket for rigged powerCON & 5-pin DMX jumper whips
+    this.cableMat = new THREE.MeshStandardMaterial({
+      color: 0x13161c,
+      roughness: 0.78,
+      metalness: 0.08,
+    });
+    // Subtle anodized blue powerCON connector boot accent on rear fixture jumper
+    this.powerConMat = new THREE.MeshStandardMaterial({
+      color: 0x1e64b8,
+      roughness: 0.42,
+      metalness: 0.22,
     });
     // Subtle backlit OLED status display on fixture front (+Z)
     this.lcdMat = new THREE.MeshBasicMaterial({
@@ -692,14 +708,26 @@ export class FixtureRig {
     }
   }
 
+  public applyPbrMaterials(assets: VenuePbrAssetCache, tier: QualityTier): void {
+    assets.applyToMaterial(this.chassisMat, 'metal_fixture_black', tier, {
+      repeatX: 1.5,
+      repeatY: 1.5,
+      normalScale: 0.35,
+      isMetal: true,
+    });
+  }
+
   public dispose(): void {
     this.clearFixtures();
     this.chassisMat.dispose();
     this.accentMat.dispose();
     this.clampMat.dispose();
+    this.cableMat.dispose();
+    this.powerConMat.dispose();
     this.lcdMat.dispose();
     this.selectLineMat.dispose();
     this.frontArrowMat.dispose();
+    this.opticalLensTex?.dispose();
   }
 
   private clearFixtures(): void {
@@ -855,17 +883,48 @@ export class FixtureRig {
 
       // 1. Mount + Base (merged per material for clean silhouette & minimal draw calls)
       const clampParts: THREE.BufferGeometry[] = [];
-      // Omega quick-lock bracket bar
+      // Omega quick-lock bracket bar + quarter-turn camlock pins
       clampParts.push(
-        transformed(new THREE.BoxGeometry(baseW * 0.62, 0.018, 0.055), 0, -0.009, 0)
+        transformed(new THREE.BoxGeometry(baseW * 0.72, 0.018, 0.056), 0, -0.009, 0)
       );
-      // C-clamp / half-coupler block gripping truss chord above y=0
-      clampParts.push(
-        transformed(new THREE.CylinderGeometry(0.032, 0.032, 0.036, 10), 0, 0.022, 0, Math.PI * 0.5, 0, 0)
-      );
-      clampParts.push(
-        transformed(new THREE.BoxGeometry(0.032, 0.028, 0.04), 0, 0.005, 0)
-      );
+      for (const cx of [-baseW * 0.26, baseW * 0.26]) {
+        // Forged dual trigger C-clamps gripping overhead truss chord
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.026, 0.028, 0.036), cx, 0.008, 0)
+        );
+        clampParts.push(
+          transformed(
+            new THREE.TorusGeometry(0.029, 0.0095, 6, 12, Math.PI * 1.55),
+            cx,
+            0.036,
+            0,
+            0,
+            Math.PI * 0.5,
+            -Math.PI * 0.28
+          )
+        );
+        // Clamp wingnut T-handle tightening bolt
+        clampParts.push(
+          transformed(new THREE.CylinderGeometry(0.0045, 0.0045, 0.036, 6), cx, 0.054, -0.024, Math.PI * 0.35, 0, 0)
+        );
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.034, 0.007, 0.008), cx, 0.064, -0.036)
+        );
+        // Quick-lock omega camlock thumb pin
+        clampParts.push(
+          transformed(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 6), cx * 1.15, -0.018, 0)
+        );
+      }
+      // Braided steel safety bond cable looping from rear anchor eye up over truss chord
+      const safetyCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.46),
+        new THREE.Vector3(-baseW * 0.20, 0.022, -baseD * 0.56),
+        new THREE.Vector3(-baseW * 0.06, 0.072, -0.04),
+        new THREE.Vector3(baseW * 0.08, 0.058, 0.03),
+        new THREE.Vector3(baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.44),
+      ]);
+      clampParts.push(new THREE.TubeGeometry(safetyCurve, 12, 0.0032, 5, false));
+
       // Side carrying handles on base
       for (const side of [-1, 1]) {
         const hx = side * (baseW * 0.5 + 0.014);
@@ -882,6 +941,34 @@ export class FixtureRig {
       }
       const clampMesh = new THREE.Mesh(this.trackGeo(mergeParts(clampParts)), this.clampMat);
       mountGroup.add(clampMesh);
+
+      // Rigged powerCON + 5-pin DMX jumper whips curving cleanly from rear I/O panel up into truss
+      if (spec.mount === 'hung') {
+        const cableParts: THREE.BufferGeometry[] = [];
+        const pwrCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5),
+          new THREE.Vector3(-baseW * 0.26, -(0.018 + baseH * 0.52), -baseD * 0.68),
+          new THREE.Vector3(-baseW * 0.22, 0.02, -baseD * 0.58),
+          new THREE.Vector3(-baseW * 0.12, 0.075, -0.14),
+        ]);
+        const dmxCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(baseW * 0.20, -(0.018 + baseH * 0.44), -baseD * 0.5),
+          new THREE.Vector3(baseW * 0.25, -(0.018 + baseH * 0.55), -baseD * 0.66),
+          new THREE.Vector3(baseW * 0.20, 0.015, -baseD * 0.54),
+          new THREE.Vector3(baseW * 0.12, 0.072, -0.14),
+        ]);
+        cableParts.push(new THREE.TubeGeometry(pwrCurve, 10, 0.0062, 5, false));
+        cableParts.push(new THREE.TubeGeometry(dmxCurve, 10, 0.0046, 5, false));
+        const cableMesh = new THREE.Mesh(this.trackGeo(mergeParts(cableParts)), this.cableMat);
+        mountGroup.add(cableMesh);
+
+        // powerCON blue connector boot at rear panel socket
+        const bootGeo = this.trackGeo(new THREE.CylinderGeometry(0.010, 0.011, 0.032, 8));
+        bootGeo.rotateX(Math.PI * 0.5);
+        const bootMesh = new THREE.Mesh(bootGeo, this.powerConMat);
+        bootMesh.position.set(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5 - 0.015);
+        mountGroup.add(bootMesh);
+      }
 
       // Sculpted two-tier base chassis (upper box + tapered lower shroud)
       const baseChassisParts: THREE.BufferGeometry[] = [];

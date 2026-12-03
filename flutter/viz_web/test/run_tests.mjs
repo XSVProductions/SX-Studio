@@ -35,6 +35,7 @@ const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
 const gdtfMod = await loadTsModule('src/scene/GdtfFixtureBuilder.ts');
 const venueMatMod = await loadTsModule('src/scene/VenueMaterials.ts');
+const venueSceneMod = await loadTsModule('src/scene/VenueScene.ts');
 const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
@@ -2150,6 +2151,74 @@ runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, an
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_woman.glb')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/metal_fixture_black/albedo.webp')));
   assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
+});
+
+runTest('G14 setup drag, truss/object snapping, arrow-key nudge, tooltips, and Crowd Off peopleGroup fix', () => {
+  // 1. Bridge validates select.structure and select.object
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.structure', structureId: 'front_truss' }),
+    { type: 'select.structure', structureId: 'front_truss' }
+  );
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.structure', structureId: null }),
+    { type: 'select.structure', structureId: null }
+  );
+  assert.deepEqual(
+    bridge.validateInboundMessage({ type: 'select.object', objectId: 'obj_dj' }),
+    { type: 'select.object', objectId: 'obj_dj' }
+  );
+
+  // 2. Nudge step sizes: 1 inch, Shift 1 ft, Alt 0.1 inch; Q/E rotate 1 deg, Shift 15 deg
+  assert.ok(Math.abs(setup.computeNudgeStepMeters() - 0.0254) < 1e-6);
+  assert.ok(Math.abs(setup.computeNudgeStepMeters({ shift: true }) - 0.3048) < 1e-6);
+  assert.ok(Math.abs(setup.computeNudgeStepMeters({ alt: true }) - 0.00254) < 1e-6);
+  assert.equal(setup.computeRotateNudgeDeg(), 1);
+  assert.equal(setup.computeRotateNudgeDeg({ shift: true }), 15);
+
+  // 3. Truss snapping: upright totem sits on floor, horizontal truss snaps end-to-end and to walls
+  const room = { width: 18, length: 24, height: 4.5, danceFloorWidth: 8, danceFloorLength: 8 };
+  const totem = { id: 't_totem', name: 'Totem L', kind: 'box_truss', orientation: 'vertical', position: [-4, 1.35, 3], length: 2.4, size: 0.29 };
+  const snapTotem = setup.snapStructurePosition([-4, 1.35, 3], totem, [], room);
+  assert.equal(snapTotem.snapped, true);
+  assert.ok(Math.abs(snapTotem.position[1] - 1.2) < 1e-4, 'upright totem base snaps onto floor');
+
+  const trussA = { id: 't_a', name: 'Truss A', kind: 'box_truss', orientation: 'x', position: [-2, 3.6, 2], length: 4.0, size: 0.29 };
+  const trussB = { id: 't_b', name: 'Truss B', kind: 'box_truss', orientation: 'x', position: [2.15, 3.6, 2.08], length: 4.0, size: 0.29 };
+  const snapEnd = setup.snapStructurePosition([2.15, 3.6, 2.08], trussB, [trussA], room);
+  assert.equal(snapEnd.snapped, true);
+  assert.ok(Math.abs(snapEnd.position[0] - 2.0) < 1e-4, 'truss B snaps end-to-end onto truss A');
+  assert.ok(Math.abs(snapEnd.position[2] - 2.0) < 1e-4);
+
+  const snapWall = setup.snapStructurePosition([0, 3.6, -11.75], trussA, [], room);
+  assert.equal(snapWall.snapLabel, 'Back wall');
+
+  // 4. Object snapping to floor & walls
+  const objSnap = setup.snapObjectPosition([-8.65, 0.14, 0], room);
+  assert.equal(objSnap.snapped, true);
+  assert.equal(objSnap.position[1], 0);
+  assert.equal(objSnap.snapLabel, 'Left wall');
+
+  // 5. Gizmo tooltips & transform readout contain plain words, no em dashes
+  const tipMove = setup.describeGizmoAxisTooltip('X', 'move');
+  const tipRot = setup.describeGizmoAxisTooltip('Y', 'rotate');
+  assert.ok(tipMove && tipMove.includes('Left and Right') && !tipMove.includes('\u2014'));
+  assert.ok(tipRot && tipRot.includes('turn left and right') && !tipRot.includes('\u2014'));
+  const readout = setup.formatTransformReadoutText({
+    label: 'Front Truss',
+    kind: 'structure',
+    position: [0, 3.6, 2.4],
+    yawDeg: 15,
+    snapLabel: 'Floor',
+  });
+  assert.ok(readout.includes('Front Truss') && readout.includes('Snap: Floor') && !readout.includes('\u2014'));
+
+  // 6. Crowd Off hides VenueScene.peopleGroup too (v2.0.17 bug fix)
+  assert.equal(venueSceneMod.shouldShowVenuePeople('off', true), false);
+  assert.equal(venueSceneMod.shouldShowVenuePeople(0, true), false);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('light', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('medium', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('packed', true), true);
+  assert.equal(venueSceneMod.shouldShowVenuePeople('light', false), false);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

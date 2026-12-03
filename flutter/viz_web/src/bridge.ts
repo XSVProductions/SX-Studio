@@ -73,6 +73,15 @@ declare global {
       setAtmosphere?: (
         patch: import('./lighting/AtmosphereEffects').AtmospherePatch
       ) => void;
+      selectStructure?: (structureId: string | null) => void;
+      selectObject?: (objectId: string | null) => void;
+      nudgeSelected?: (
+        key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'PageUp' | 'PageDown' | 'q' | 'e',
+        mods?: { shift?: boolean; alt?: boolean }
+      ) => unknown;
+      frameSelected?: () => boolean;
+      getTransformReadout?: () => string;
+      setKeysPanelCollapsed?: (collapsed: boolean) => void;
     };
   }
 }
@@ -412,6 +421,20 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
         }
       }
       return { type: 'select.set', ids };
+    }
+    case 'select.structure': {
+      const structureId =
+        typeof obj.structureId === 'string' && obj.structureId.trim().length > 0
+          ? obj.structureId.trim()
+          : null;
+      return { type: 'select.structure', structureId };
+    }
+    case 'select.object': {
+      const objectId =
+        typeof obj.objectId === 'string' && obj.objectId.trim().length > 0
+          ? obj.objectId.trim()
+          : null;
+      return { type: 'select.object', objectId };
     }
     case 'mode.set': {
       if (

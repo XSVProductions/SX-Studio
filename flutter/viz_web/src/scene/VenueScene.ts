@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type {
+  CrowdDensityPreset,
   FocusPointSpec,
   QualityTier,
   RoomSpec,
   StructurePropSpec,
   TrussSpec,
+  Vec3,
   VenueSceneSpec,
 } from '../protocol';
 import { buildStylizedPersonGeometry } from './PeopleProps';
@@ -22,6 +24,22 @@ export interface RoomBounds {
   maxY: number;
   minZ: number;
   maxZ: number;
+}
+
+/**
+ * Pure visibility rule for VenueScene's architectural scale figures (peopleGroup):
+ * setting Crowd to Off hides the fixed dance-floor figures too; Light/Medium/Packed
+ * (or positive numeric crowd density) keep them visible when showPeopleOption is on.
+ */
+export function shouldShowVenuePeople(
+  crowdDensity: CrowdDensityPreset | number,
+  showPeopleOption: boolean
+): boolean {
+  if (!showPeopleOption) return false;
+  if (typeof crowdDensity === 'number') {
+    return Number.isFinite(crowdDensity) && crowdDensity > 0;
+  }
+  return crowdDensity !== 'off';
 }
 
 const FEET_TO_M = 0.3048;
@@ -101,6 +119,8 @@ export class VenueScene {
 
   private room: RoomSpec;
   private trusses: TrussSpec[] = [];
+  private readonly structureGroups = new Map<string, THREE.Group>();
+  private readonly structureSpecs = new Map<string, TrussSpec>();
   private tier: QualityTier;
   private ambientLevel = 0.5;
   private setupMode = false;
@@ -239,6 +259,41 @@ export class VenueScene {
 
   public getTrusses(): TrussSpec[] {
     return this.trusses;
+  }
+
+  public getPickableStructures(): THREE.Object3D[] {
+    return Array.from(this.structureGroups.values());
+  }
+
+  public getStructureTarget(
+    structureId: string
+  ): { group: THREE.Group; spec: TrussSpec } | null {
+    const group = this.structureGroups.get(structureId);
+    const spec = this.structureSpecs.get(structureId);
+    if (!group || !spec) return null;
+    return { group, spec };
+  }
+
+  public updateTrussPose(
+    structureId: string,
+    position: Vec3,
+    rotation: [number, number, number, number]
+  ): void {
+    const spec = this.structureSpecs.get(structureId);
+    if (spec) {
+      spec.position = [...position] as Vec3;
+      spec.rotation = [...rotation] as [number, number, number, number];
+    }
+    const group = this.structureGroups.get(structureId);
+    if (group) {
+      group.position.set(position[0], position[1], position[2]);
+      group.quaternion.set(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
+      const hoistGroup = group.userData?.hoistGroup as THREE.Object3D | undefined;
+      if (hoistGroup) {
+        hoistGroup.quaternion.copy(group.quaternion).invert();
+      }
+    }
+    this.sceneVersion++;
   }
 
   public getSetupGuidesGroup(): THREE.Group {
@@ -1104,6 +1159,8 @@ export class VenueScene {
       metalness: 0.65,
     });
 
+    this.structureGroups.clear();
+    this.structureSpecs.clear();
     for (const spec of trusses) {
       const trussGroup =
         spec.kind === 'pipe'
@@ -1116,6 +1173,9 @@ export class VenueScene {
               roomHeight
             );
       trussGroup.name = spec.name;
+      trussGroup.userData.structureId = spec.id;
+      this.structureGroups.set(spec.id, trussGroup);
+      this.structureSpecs.set(spec.id, spec);
       this.contentGroup.add(trussGroup);
       this.shadowCasters.push(trussGroup);
     }
@@ -1129,16 +1189,13 @@ export class VenueScene {
   ): THREE.Group {
     const g = new THREE.Group();
     g.position.set(spec.position[0], spec.position[1], spec.position[2]);
+    if (spec.rotation) {
+      g.quaternion
+        .set(spec.rotation[0], spec.rotation[1], spec.rotation[2], spec.rotation[3])
+        .normalize();
+    }
 
     const rotGroup = new THREE.Group();
-    if (spec.rotation) {
-      rotGroup.quaternion.set(
-        spec.rotation[0],
-        spec.rotation[1],
-        spec.rotation[2],
-        spec.rotation[3]
-      );
-    }
 
     const len = Math.max(0.5, spec.length);
     const pipeR = 0.025; // 50 mm OD schedule-40 lighting pipe
@@ -1168,9 +1225,13 @@ export class VenueScene {
 
     g.add(rotGroup);
 
-    // World-vertical suspension cables for horizontal pipes
+    // World-vertical suspension cables for horizontal pipes (counter-rotated against truss rotation)
     if (spec.orientation !== 'vertical') {
-      this.addWorldHoistDrops(g, spec, 0.03, steelMat, roomHeight, false);
+      const hoistGroup = new THREE.Group();
+      hoistGroup.quaternion.copy(g.quaternion).invert();
+      this.addWorldHoistDrops(hoistGroup, spec, 0.03, steelMat, roomHeight, false);
+      g.add(hoistGroup);
+      g.userData.hoistGroup = hoistGroup;
     }
 
     return g;
@@ -1185,16 +1246,13 @@ export class VenueScene {
   ): THREE.Group {
     const g = new THREE.Group();
     g.position.set(spec.position[0], spec.position[1], spec.position[2]);
+    if (spec.rotation) {
+      g.quaternion
+        .set(spec.rotation[0], spec.rotation[1], spec.rotation[2], spec.rotation[3])
+        .normalize();
+    }
 
     const orientedGroup = new THREE.Group();
-    if (spec.rotation) {
-      orientedGroup.quaternion.set(
-        spec.rotation[0],
-        spec.rotation[1],
-        spec.rotation[2],
-        spec.rotation[3]
-      );
-    }
 
     const boxSize = Math.max(0.18, spec.size);
     const half = boxSize * 0.5;
@@ -1406,7 +1464,11 @@ export class VenueScene {
 
     // World-vertical chain hoist drops + motor bodies for horizontal trusses
     if (spec.orientation !== 'vertical') {
-      this.addWorldHoistDrops(g, spec, half, steelMat, roomHeight, true);
+      const hoistGroup = new THREE.Group();
+      hoistGroup.quaternion.copy(g.quaternion).invert();
+      this.addWorldHoistDrops(hoistGroup, spec, half, steelMat, roomHeight, true);
+      g.add(hoistGroup);
+      g.userData.hoistGroup = hoistGroup;
     }
 
     return g;

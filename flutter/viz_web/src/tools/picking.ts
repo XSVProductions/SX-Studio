@@ -8,13 +8,14 @@ export type FixturePickHandler = (
 ) => void;
 
 export type VenueObjectPickHandler = (objectId: string) => void;
+export type StructurePickHandler = (structureId: string) => void;
 
 const CLICK_MOVE_THRESHOLD_PX = 5;
 
 /**
- * DPI-safe 3D fixture and venue object raycast picker.
+ * DPI-safe 3D fixture, truss/structure, and venue object raycast picker.
  * Always maps pointer events through canvas.getBoundingClientRect() in CSS pixels,
- * so clicks land on the exact fixture at 100%, 125%, and 150% display scaling.
+ * so clicks land on the exact target at 100%, 125%, and 150% display scaling.
  */
 export class FixturePicker {
   private readonly canvas: HTMLCanvasElement;
@@ -23,6 +24,8 @@ export class FixturePicker {
   private readonly onPick: FixturePickHandler;
   private readonly getVenueObjects?: () => THREE.Object3D[];
   private readonly onPickObject?: VenueObjectPickHandler;
+  private readonly getStructures?: () => THREE.Object3D[];
+  private readonly onPickStructure?: StructurePickHandler;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
 
@@ -40,7 +43,9 @@ export class FixturePicker {
     getPickables: () => THREE.Object3D[],
     onPick: FixturePickHandler,
     getVenueObjects?: () => THREE.Object3D[],
-    onPickObject?: VenueObjectPickHandler
+    onPickObject?: VenueObjectPickHandler,
+    getStructures?: () => THREE.Object3D[],
+    onPickStructure?: StructurePickHandler
   ) {
     this.canvas = canvas;
     this.camera = camera;
@@ -48,6 +53,8 @@ export class FixturePicker {
     this.onPick = onPick;
     this.getVenueObjects = getVenueObjects;
     this.onPickObject = onPickObject;
+    this.getStructures = getStructures;
+    this.onPickStructure = onPickStructure;
 
     this.onPointerDownBound = (ev: PointerEvent) => {
       if (!this.enabled || ev.button !== 0) return;
@@ -113,12 +120,36 @@ export class FixturePicker {
         }
       }
     }
+
+    if (this.getStructures && this.onPickStructure) {
+      const structHits = this.raycaster.intersectObjects(this.getStructures(), true);
+      for (const hit of structHits) {
+        if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+        const structureId = this.findStructureId(hit.object);
+        if (structureId) {
+          this.onPickStructure(structureId);
+          return null;
+        }
+      }
+    }
     return null;
   }
 
   public dispose(): void {
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
+  }
+
+  private findStructureId(obj: THREE.Object3D | null): string | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const id = cur.userData?.structureId;
+      if (typeof id === 'string' && id.length > 0) {
+        return id;
+      }
+      cur = cur.parent;
+    }
+    return null;
   }
 
   private findFixtureKey(obj: THREE.Object3D | null): FixtureKey | null {

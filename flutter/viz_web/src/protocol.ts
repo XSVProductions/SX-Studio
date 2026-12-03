@@ -287,6 +287,16 @@ export interface SelectSetMessage {
   ids: FixtureKey[];
 }
 
+export interface SelectStructureMessage {
+  type: 'select.structure';
+  structureId: string | null;
+}
+
+export interface SelectObjectMessage {
+  type: 'select.object';
+  objectId: string | null;
+}
+
 export interface ModeSetMessage {
   type: 'mode.set';
   mode: VizMode;
@@ -402,6 +412,8 @@ export type InboundMessage =
   | ViewOptionsMessage
   | CameraPresetMessage
   | SelectSetMessage
+  | SelectStructureMessage
+  | SelectObjectMessage
   | ModeSetMessage
   | ToolSetMessage
   | SceneLoadMessage
@@ -543,6 +555,20 @@ export interface ObjectTransformMessage {
   position: Vec3;
   rotation: Quaternion;
   scale: Vec3;
+  commit?: boolean;
+}
+
+export interface StructurePickMessage {
+  type: 'structure.pick';
+  structureId: string;
+}
+
+export interface StructureTransformMessage {
+  type: 'structure.transform';
+  structureId: string;
+  position: Vec3;
+  rotation: Quaternion;
+  commit?: boolean;
 }
 
 export type OutboundMessage =
@@ -562,7 +588,9 @@ export type OutboundMessage =
   | CameraPathStateMessage
   | ViewPresentationChangedMessage
   | ObjectPickMessage
-  | ObjectTransformMessage;
+  | ObjectTransformMessage
+  | StructurePickMessage
+  | StructureTransformMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)

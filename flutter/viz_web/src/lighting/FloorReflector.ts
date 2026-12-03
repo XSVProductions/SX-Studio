@@ -59,8 +59,9 @@ void main() {
     discard;
   }
 
-  // Dark glossy marley/ballroom reflection tint (never turns floor into a bright chrome mirror)
-  gl_FragColor = vec4( col * 0.82, clamp( alpha, 0.0, 0.44 ) );
+  // Soft-compress extreme white hotspots so glossy black marble gleams without milky blowout
+  vec3 richCol = col / ( vec3( 1.0 ) + col * 0.34 );
+  gl_FragColor = vec4( richCol * 0.76, clamp( alpha, 0.0, 0.36 ) );
 }
 `;
 
@@ -112,8 +113,8 @@ export class FloorReflector {
         uTextureMatrix: { value: this.textureMatrix },
         uTexelSize: { value: new THREE.Vector2(1 / 512, 1 / 512) },
         uDanceRect: { value: new THREE.Vector4(0, 0, 4.25, 4.25) },
-        uDanceStrength: { value: 0.44 },
-        uOuterStrength: { value: 0.14 },
+        uDanceStrength: { value: 0.34 },
+        uOuterStrength: { value: 0.10 },
       },
       transparent: true,
       depthWrite: false,

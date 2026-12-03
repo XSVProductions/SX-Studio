@@ -152,6 +152,43 @@ function createCornerBracketGeometry(
 }
 
 /**
+ * Generates a realistic radial multi-element optical condenser lens texture
+ * (incandescent hot core -> Fresnel glass gradient -> subtle coated bezel rim).
+ */
+function createOpticalLensTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  grad.addColorStop(0.32, 'rgba(248,250,255,0.98)');
+  grad.addColorStop(0.68, 'rgba(196,208,228,0.92)');
+  grad.addColorStop(0.88, 'rgba(110,126,154,0.85)');
+  grad.addColorStop(1.0, 'rgba(32,40,56,0.92)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle concentric Fresnel optical condenser rings
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1.5;
+  for (const rFrac of [0.36, 0.56, 0.74]) {
+    ctx.beginPath();
+    ctx.arc(half, half, half * rFrac, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * Manages all 3D fixtures keyed by (fixtureId, member).
  *
  * Canonical HUNG orientation (GDTF/MVR, per PROTOCOL.md addendum):
@@ -180,6 +217,7 @@ export class FixtureRig {
   private readonly lcdMat: THREE.MeshBasicMaterial;
   private readonly selectLineMat: THREE.LineBasicMaterial;
   private readonly frontArrowMat: THREE.MeshBasicMaterial;
+  private readonly opticalLensTex: THREE.CanvasTexture | null;
   private readonly fixtureGeometries: THREE.BufferGeometry[] = [];
 
   private readonly tmpPos = new THREE.Vector3();
@@ -225,6 +263,7 @@ export class FixtureRig {
       color: 0xa3e635,
       side: THREE.DoubleSide,
     });
+    this.opticalLensTex = createOpticalLensTexture();
   }
 
   public loadFixtures(specs: FixtureSpec[]): void {
@@ -692,6 +731,7 @@ export class FixtureRig {
     const phys = spec.physical;
     const lensMaterial = new THREE.MeshBasicMaterial({
       color: 0x0e1420,
+      map: this.opticalLensTex,
       toneMapped: false,
     });
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];

@@ -33,6 +33,7 @@ const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const venueMatMod = await loadTsModule('src/scene/VenueMaterials.ts');
 const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
@@ -1810,6 +1811,39 @@ runTest('Merged venue scene keeps MVR model origins and promotes placed LED wall
   assert.deepEqual(ledMod.resolveVenueScreens(scene.objects, [explicit]).screens, [explicit]);
   const hidden = scene.objects.map((obj) => obj.id === 'wall' ? { ...obj, visible: false } : obj);
   assert.equal(ledMod.resolveVenueScreens(hidden, [explicit]).screens[0].visible, false);
+});
+
+runTest('G10 polish: tier PBR/HDRI policy (Lite skips normal maps & HDRI) and dynamic floor bounce GI', () => {
+  // 1. Phone Lite policy protects WebGL2 texture units & FPS by skipping normal maps and HDRI
+  const litePol = venueMatMod.getPbrAssetPolicy('lite');
+  assert.equal(litePol.loadNormalMaps, false);
+  assert.equal(litePol.loadHdri, false);
+  const ultraPol = venueMatMod.getPbrAssetPolicy('ultra');
+  assert.equal(ultraPol.loadNormalMaps, true);
+  assert.equal(ultraPol.loadHdri, true);
+
+  // 2. Dynamic floor bounce GI weights downward beams strongly and stays neutral when dark
+  const darkBounce = stageLightMod.computeFloorBounceLight([]);
+  assert.equal(darkBounce.energy, 0);
+
+  const liveBounce = stageLightMod.computeFloorBounceLight([
+    {
+      intensity: 18,
+      colorA: [0.1, 0.75, 1.0],
+      colorB: [0.1, 0.75, 1.0],
+      splitMix: 0,
+      fixture: { worldDir: { x: 0, y: -0.95, z: 0.2 } },
+    },
+    {
+      intensity: 14,
+      colorA: [0.95, 0.2, 0.65],
+      colorB: [0.95, 0.2, 0.65],
+      splitMix: 0,
+      fixture: { worldDir: { x: 0.2, y: -0.9, z: -0.1 } },
+    },
+  ]);
+  assert.ok(liveBounce.energy > 0.2);
+  assert.ok(liveBounce.color[2] > 0.75, `expected vivid cyan/magenta blue bounce, got ${liveBounce.color}`);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

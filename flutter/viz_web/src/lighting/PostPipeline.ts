@@ -150,7 +150,10 @@ void main() {
   }
   vec3 bloom = texture2D( uBloom, vUv ).rgb;
   hdr += bloom * uBloomStrength;
-  hdr *= uExposure;
+  // Subtle studio camera lens vignette adds architectural depth without darkening center action
+  float vigR = length( ( vUv - 0.5 ) * vec2( 1.32, 1.18 ) );
+  float vignette = mix( 1.0, 0.85, smoothstep( 0.46, 1.18, vigR ) );
+  hdr *= uExposure * vignette;
 
   vec3 mapped = agxToneMap( hdr );
   gl_FragColor = vec4( linearToSrgb( mapped ), 1.0 );
@@ -205,8 +208,8 @@ export class PostPipeline {
         uInput: { value: this.dummyTex },
         uVolumetric: { value: this.dummyTex },
         uUseVolumetric: { value: 0 },
-        uThreshold: { value: 0.82 },
-        uKnee: { value: 0.45 },
+        uThreshold: { value: 0.92 },
+        uKnee: { value: 0.40 },
       },
       depthTest: false,
       depthWrite: false,

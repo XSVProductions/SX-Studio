@@ -4,7 +4,10 @@ import { parseVizQueryConfig, stripTicketFromUrl } from './config';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import { PostPipeline } from './lighting/PostPipeline';
-import { StageLightSystem } from './lighting/StageLightSystem';
+import {
+  computeFloorBounceLight,
+  StageLightSystem,
+} from './lighting/StageLightSystem';
 import { VolumetricBeams } from './lighting/VolumetricBeams';
 import {
   createMockVenueSpec,
@@ -571,13 +574,13 @@ class VizApp {
     );
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d111a);
-    this.sceneFog = new THREE.FogExp2(0x101624, 0.0055);
+    this.scene.background = new THREE.Color(0x080b11);
+    this.sceneFog = new THREE.FogExp2(0x080c14, 0.0055);
     this.scene.fog = this.sceneFog;
     this.updateAtmosphericFog();
     this.envMap = createVenueEnvironmentMap(this.renderer);
     this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+    this.scene.environmentIntensity = 0.16 + this.ambient * 0.18;
 
     this.venue = new VenueScene(venueSpec);
     this.venue.setAmbient(this.ambient);
@@ -807,7 +810,21 @@ class VizApp {
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
     if (this.venue) {
+      this.venue.setTier(nextTier);
       this.venueObjects?.setTier(nextTier, this.venue.getRoomBounds());
+      if (this.renderer && this.scene) {
+        if (nextTier !== 'lite') {
+          this.venue
+            .getPbrAssets()
+            .loadStudioHdri(this.renderer, nextTier, (hdrEnv) => {
+              if (this.scene && this.tier !== 'lite') {
+                this.scene.environment = hdrEnv;
+              }
+            });
+        } else if (this.envMap) {
+          this.scene.environment = this.envMap;
+        }
+      }
     }
     this.ledScreens?.setTier(nextTier);
     this.atmosphere?.setTier(nextTier);
@@ -1564,6 +1581,14 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+      const bounce = computeFloorBounceLight(this.lightSystem.activeSlots);
+      this.venue.applyFloorBounce(
+        bounce.color[0],
+        bounce.color[1],
+        bounce.color[2],
+        bounce.energy,
+        dt
+      );
       this.venueObjects?.update(
         dt,
         this.lightSystem.activeSlots,

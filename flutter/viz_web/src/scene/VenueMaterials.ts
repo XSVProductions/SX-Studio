@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { QualityTier } from '../protocol';
 
 export type VenuePbrMaterialId =
@@ -7,8 +8,12 @@ export type VenuePbrMaterialId =
   | 'hall_carpet_dark'
   | 'wall_acoustic_fabric'
   | 'fabric_stage_velvet'
+  | 'fabric_linen_drape'
   | 'metal_truss_aluminum'
+  | 'metal_fixture_black'
   | 'ceiling_corrugated';
+
+export type VenuePersonModelId = 'person_standing_man' | 'person_standing_woman';
 
 export interface PbrApplyOptions {
   repeatX: number;
@@ -53,7 +58,13 @@ interface CachedMaterialSet {
 export class VenuePbrAssetCache {
   private readonly texLoader = new THREE.TextureLoader();
   private readonly rgbeLoader = new RGBELoader();
+  private readonly gltfLoader = new GLTFLoader();
   private readonly cache = new Map<string, CachedMaterialSet>();
+  private readonly personGeoCache = new Map<VenuePersonModelId, THREE.BufferGeometry>();
+  private readonly personCallbacks = new Map<
+    VenuePersonModelId,
+    Array<(geo: THREE.BufferGeometry) => void>
+  >();
   private hdriEnvMap: THREE.Texture | null = null;
   private hdriRequested = false;
 
@@ -193,6 +204,79 @@ export class VenuePbrAssetCache {
     );
   }
 
+  /**
+   * Lazily loads a single-primitive CC0 architectural standing human silhouette GLB
+   * (person_standing_man.glb / person_standing_woman.glb from assets/MANIFEST.json),
+   * normalizes its feet cleanly to local Y = 0, caches the BufferGeometry, and
+   * disposes intermediate GLTF materials/textures.
+   */
+  public loadPersonGeometry(
+    id: VenuePersonModelId,
+    onLoaded: (geo: THREE.BufferGeometry) => void
+  ): void {
+    if (typeof window === 'undefined') return;
+    const cached = this.personGeoCache.get(id);
+    if (cached) {
+      onLoaded(cached);
+      return;
+    }
+    const pending = this.personCallbacks.get(id);
+    if (pending) {
+      pending.push(onLoaded);
+      return;
+    }
+    this.personCallbacks.set(id, [onLoaded]);
+
+    this.gltfLoader.load(
+      `./assets/models/${id}.glb`,
+      (gltf) => {
+        gltf.scene.updateMatrixWorld(true);
+        let found: THREE.BufferGeometry | null = null;
+        gltf.scene.traverse((obj) => {
+          if (found) return;
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh && mesh.geometry) {
+            const g = mesh.geometry.clone();
+            g.applyMatrix4(mesh.matrixWorld);
+            g.computeBoundingBox();
+            if (g.boundingBox) {
+              const cx = (g.boundingBox.min.x + g.boundingBox.max.x) * 0.5;
+              const cz = (g.boundingBox.min.z + g.boundingBox.max.z) * 0.5;
+              g.translate(-cx, -g.boundingBox.min.y, -cz);
+            }
+            if (!g.getAttribute('normal')) {
+              g.computeVertexNormals();
+            }
+            g.computeBoundingSphere();
+            found = g;
+          }
+        });
+
+        // Dispose raw GLTF scene resources cleanly
+        gltf.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.geometry?.dispose();
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            m?.dispose();
+          }
+        });
+
+        const cbs = this.personCallbacks.get(id) ?? [];
+        this.personCallbacks.delete(id);
+        if (found) {
+          this.personGeoCache.set(id, found);
+          for (const cb of cbs) cb(found);
+        }
+      },
+      undefined,
+      () => {
+        this.personCallbacks.delete(id);
+      }
+    );
+  }
+
   public dispose(): void {
     for (const set of this.cache.values()) {
       set.albedo?.dispose();
@@ -200,6 +284,11 @@ export class VenuePbrAssetCache {
       set.normal?.dispose();
     }
     this.cache.clear();
+    for (const geo of this.personGeoCache.values()) {
+      geo.dispose();
+    }
+    this.personGeoCache.clear();
+    this.personCallbacks.clear();
     this.hdriEnvMap?.dispose();
     this.hdriEnvMap = null;
     this.hdriRequested = false;

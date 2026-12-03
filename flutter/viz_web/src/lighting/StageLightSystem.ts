@@ -148,6 +148,15 @@ export interface FloorBounceEstimate {
   energy: number;
 }
 
+export interface WallRadiosityEstimate {
+  leftColor: [number, number, number];
+  leftEnergy: number;
+  rightColor: [number, number, number];
+  rightEnergy: number;
+  frontColor: [number, number, number];
+  frontEnergy: number;
+}
+
 /**
  * Computes real-time indirect colored floor-bounce light from active stage beams
  * so ceiling trusses, fixture undersides, walls, and people pick up the show's
@@ -191,6 +200,95 @@ export function computeFloorBounceLight(
   const nb = Math.min(1, b / peak);
   const energy = Math.min(1, 1 - Math.exp(-totalW / 95));
   return { color: [nr, ng, nb], energy };
+}
+
+/**
+ * Estimates multi-bounce diffuse radiosity off the left wall (-X), right wall (+X),
+ * and front stage cyclorama/drape (+Z) so standing people, banquet tables, and
+ * venue props receive realistic lateral colored fill from wall uplights and washes.
+ */
+export function computeWallRadiosity(
+  slots: readonly ActiveBeamSlot[],
+  roomWidthM = 18,
+  roomLengthM = 24
+): WallRadiosityEstimate {
+  const halfW = Math.max(2, roomWidthM * 0.5);
+  const halfL = Math.max(2, roomLengthM * 0.5);
+
+  let lR = 0, lG = 0, lB = 0, lW = 0;
+  let rR = 0, rG = 0, rB = 0, rW = 0;
+  let fR = 0, fG = 0, fB = 0, fW = 0;
+
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s.intensity <= 0.05) continue;
+    const pos = s.fixture.worldPos;
+    const dir = s.fixture.worldDir;
+    const cR = s.colorA[0] * (1 - s.splitMix) + s.colorB[0] * s.splitMix;
+    const cG = s.colorA[1] * (1 - s.splitMix) + s.colorB[1] * s.splitMix;
+    const cB = s.colorA[2] * (1 - s.splitMix) + s.colorB[2] * s.splitMix;
+    const power = Math.min(22, s.intensity);
+
+    // Proximity to left/right/front walls (e.g. perimeter uplights) + beam aim toward each wall
+    const nearLeft = Math.max(0, 1 - Math.abs(pos.x + halfW) / (halfW * 0.65));
+    const nearRight = Math.max(0, 1 - Math.abs(pos.x - halfW) / (halfW * 0.65));
+    const nearFront = Math.max(0, 1 - Math.abs(pos.z - halfL) / (halfL * 0.55));
+    const upBias = 0.35 + 0.65 * Math.max(0, dir.y);
+
+    const wLeft = power * (Math.max(0, -dir.x) * 0.85 + nearLeft * upBias * 1.15);
+    const wRight = power * (Math.max(0, dir.x) * 0.85 + nearRight * upBias * 1.15);
+    const wFront = power * (Math.max(0, dir.z) * 0.85 + nearFront * upBias * 1.10);
+
+    if (wLeft > 0.01) {
+      lR += cR * wLeft;
+      lG += cG * wLeft;
+      lB += cB * wLeft;
+      lW += wLeft;
+    }
+    if (wRight > 0.01) {
+      rR += cR * wRight;
+      rG += cG * wRight;
+      rB += cB * wRight;
+      rW += wRight;
+    }
+    if (wFront > 0.01) {
+      fR += cR * wFront;
+      fG += cG * wFront;
+      fB += cB * wFront;
+      fW += wFront;
+    }
+  }
+
+  const normalizeWall = (
+    sr: number,
+    sg: number,
+    sb: number,
+    sw: number
+  ): { color: [number, number, number]; energy: number } => {
+    if (sw <= 1e-4) {
+      return { color: [0.3, 0.36, 0.48], energy: 0 };
+    }
+    const r = sr / sw;
+    const g = sg / sw;
+    const b = sb / sw;
+    const peak = Math.max(r, g, b, 0.001);
+    return {
+      color: [Math.min(1, r / peak), Math.min(1, g / peak), Math.min(1, b / peak)],
+      energy: Math.min(1, 1 - Math.exp(-sw / 45)),
+    };
+  };
+
+  const left = normalizeWall(lR, lG, lB, lW);
+  const right = normalizeWall(rR, rG, rB, rW);
+  const front = normalizeWall(fR, fG, fB, fW);
+  return {
+    leftColor: left.color,
+    leftEnergy: left.energy,
+    rightColor: right.color,
+    rightEnergy: right.energy,
+    frontColor: front.color,
+    frontEnergy: front.energy,
+  };
 }
 
 export class StageLightSystem {

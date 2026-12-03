@@ -91,6 +91,27 @@ export function computePrismFacetDirections(
   return out;
 }
 
+/**
+ * Pure optical lateral chromatic dispersion tint for multi-facet glass prisms
+ * and crisp dichroic beam edges. Outer rim shifts slightly warm (red),
+ * inner edge shifts cool (blue-violet), preserving overall luminance.
+ */
+export function computePrismDispersionRgb(
+  radialEdgeBias: number,
+  prismFacets: number,
+  edgeSoftness: number
+): [number, number, number] {
+  const soft = Math.max(0, Math.min(1, edgeSoftness));
+  const bias = Math.max(-1, Math.min(1, radialEdgeBias));
+  const prismBoost = prismFacets > 1.5 ? 0.22 : 0.08;
+  const strength = prismBoost * (1 - soft * 0.72) * bias;
+  return [
+    Math.max(0.65, Math.min(1.35, 1 + strength)),
+    1,
+    Math.max(0.65, Math.min(1.35, 1 - strength)),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Instanced volumetric shaft shader (Lite + Balanced):
 // ONE single draw call for all active fixture beams AND all prism sub-shafts.
@@ -333,6 +354,10 @@ void main() {
   float splitMix = vColorA.w;
   float split = splitMix > 0.01 ? smoothstep( -0.22, 0.22, cos( angle ) ) * clamp( splitMix * 2.0, 0.0, 1.0 ) : 0.0;
   vec3 baseCol = mix( vColorA.rgb, vColorB.rgb, split );
+  // Subtle dichroic edge dispersion on crisp profiles & prism shafts
+  float edgeRim = smoothstep( 0.68, 0.98, normR ) * ( 1.0 - edgeSoftness * 0.72 );
+  float dispSign = sin( angle + goboRot );
+  baseCol *= vec3( 1.0 + edgeRim * dispSign * 0.14, 1.0, 1.0 - edgeRim * dispSign * 0.14 );
 
   // Incandescent white-hot core confined near lens aperture so mid/far shafts stay richly saturated
   float nearLens = smoothstep( 3.2, 0.22, zEval );
@@ -683,6 +708,7 @@ void main() {
 
     float mask = 0.0;
     float coreEnergy = 0.0;
+    float dispAccum = 0.0;
     if ( prismFacets > 1.5 ) {
       int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
       float gain = 1.0 / pow( float( facets ), 0.48 );
@@ -704,8 +730,13 @@ void main() {
           float gVal = mix( 0.56, 1.0, sampleGobo( fpAngle, effectiveOuterTan, t5, t6.x, focusLod ) );
           float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
           float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
-          mask += spot * ( mix( 0.82, 0.56, edgeSoftness ) + mix( 0.58, 0.82, edgeSoftness ) * axialCore ) * gVal * gain;
+          float fW = spot * ( mix( 0.82, 0.56, edgeSoftness ) + mix( 0.58, 0.82, edgeSoftness ) * axialCore ) * gVal * gain;
+          mask += fW;
           coreEnergy += axialCore * spot * gain;
+          // Radial prism chromatic dispersion: outer side shifts warm (red), inner shifts cool (blue-violet)
+          float fLen = length( fCenter );
+          float radialAlign = fLen > 0.0005 && rXY > 0.0005 ? dot( fpXY / rXY, fCenter / fLen ) : 0.0;
+          dispAccum += radialAlign * smoothstep( 0.42, 0.98, rNorm ) * fW;
         }
       }
     } else {
@@ -717,6 +748,8 @@ void main() {
         float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
         mask = spot * ( mix( 0.82, 0.52, edgeSoftness ) + mix( 0.62, 0.92, edgeSoftness ) * axialCore ) * gVal;
         coreEnergy = axialCore * spot;
+        // Subtle dichroic fringe on crisp gobo/spot outer perimeter
+        dispAccum = smoothstep( 0.72, 0.98, rNorm ) * ( 1.0 - edgeSoftness ) * 0.35 * mask;
       }
     }
     if ( mask <= 0.002 ) continue;
@@ -742,6 +775,10 @@ void main() {
 
     float splitF = t3.w > 0.01 ? smoothstep( -tanOuter * 0.15, tanOuter * 0.15, localProj.x ) * clamp( t3.w * 2.0, 0.0, 1.0 ) : 0.0;
     vec3 baseCol = mix( t3.rgb, t4.rgb, splitF );
+    // Apply optical chromatic dispersion across prism facets and crisp dichroic edges
+    float dispBias = clamp( dispAccum / max( mask, 0.005 ), -1.0, 1.0 );
+    float dispScale = ( prismFacets > 1.5 ? 0.24 : 0.10 ) * ( 1.0 - edgeSoftness * 0.72 ) * dispBias;
+    baseCol *= vec3( 1.0 + dispScale, 1.0, 1.0 - dispScale );
     // Keep rich chromatic color along the shaft; confine incandescent white core tightly near the lens
     float nearLens = smoothstep( 3.2, 0.24, zAxis );
     float hotWhite = clamp( pow( coreEnergy, 1.3 ) * nearLens * 0.48, 0.0, 0.50 );

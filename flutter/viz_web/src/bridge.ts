@@ -14,6 +14,9 @@ import {
   type MountKind,
   type OutboundMessage,
   type PreviewGhostItem,
+  type RenderFormat,
+  type RenderKind,
+  type RenderStartOptions,
   type RequestedTier,
   type SceneEnvelope,
   type SetupToolKind,
@@ -73,6 +76,9 @@ declare global {
       setAtmosphere?: (
         patch: import('./lighting/AtmosphereEffects').AtmospherePatch
       ) => void;
+      startRender?: (options?: RenderStartOptions & { jobId?: string }) => Promise<unknown>;
+      cancelRender?: () => void;
+      getRenderState?: () => unknown;
     };
   }
 }
@@ -131,6 +137,8 @@ const VALID_SCREEN_PATTERNS = new Set<LedScreenPattern>([
   'logo',
 ]);
 const VALID_LASER_PATTERNS = new Set<LaserPattern>(['fan', 'sheet', 'tunnel']);
+const VALID_RENDER_KINDS = new Set<RenderKind>(['still', 'turntable', 'flythrough']);
+const VALID_RENDER_FORMATS = new Set<RenderFormat>(['png', 'mp4', 'webm']);
 const VALID_TOOLS = new Set<SetupToolKind>(['select', 'move', 'rotate', 'aim']);
 const VALID_MOUNTS = new Set<MountKind>([
   'hung',
@@ -749,6 +757,47 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
           Math.max(0, Math.min(1, obj.laserColor[1])),
           Math.max(0, Math.min(1, obj.laserColor[2])),
         ];
+      }
+      return out;
+    }
+    case 'render.start': {
+      const out: InboundMessage = { type: 'render.start' };
+      if (typeof obj.jobId === 'string' && obj.jobId.trim().length > 0) {
+        out.jobId = obj.jobId.trim().slice(0, 128);
+      }
+      if (
+        typeof obj.kind === 'string' &&
+        VALID_RENDER_KINDS.has(obj.kind as RenderKind)
+      ) {
+        out.kind = obj.kind as RenderKind;
+      }
+      if (typeof obj.width === 'number' && Number.isFinite(obj.width)) {
+        out.width = Math.max(320, Math.min(3840, Math.round(obj.width)));
+      }
+      if (typeof obj.height === 'number' && Number.isFinite(obj.height)) {
+        out.height = Math.max(240, Math.min(2160, Math.round(obj.height)));
+      }
+      if (typeof obj.samples === 'number' && Number.isFinite(obj.samples)) {
+        out.samples = Math.max(4, Math.min(256, Math.round(obj.samples)));
+      }
+      if (typeof obj.durationSec === 'number' && Number.isFinite(obj.durationSec)) {
+        out.durationSec = Math.max(1, Math.min(30, obj.durationSec));
+      }
+      if (typeof obj.fps === 'number' && Number.isFinite(obj.fps)) {
+        out.fps = Math.max(12, Math.min(60, Math.round(obj.fps)));
+      }
+      if (
+        typeof obj.format === 'string' &&
+        VALID_RENDER_FORMATS.has(obj.format as RenderFormat)
+      ) {
+        out.format = obj.format as RenderFormat;
+      }
+      return out;
+    }
+    case 'render.cancel': {
+      const out: InboundMessage = { type: 'render.cancel' };
+      if (typeof obj.jobId === 'string' && obj.jobId.trim().length > 0) {
+        out.jobId = obj.jobId.trim().slice(0, 128);
       }
       return out;
     }

@@ -4,6 +4,10 @@ import { parseVizQueryConfig, stripTicketFromUrl } from './config';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import {
+  OfflinePathTracer,
+  type OfflineRenderResult,
+} from './lighting/OfflinePathTracer';
+import {
   computeCinematicPostParams,
   PostPipeline,
 } from './lighting/PostPipeline';
@@ -37,6 +41,9 @@ import {
   type LedScreenSpec,
   type PerfMessage,
   type QualityTier,
+  type RenderFormat,
+  type RenderKind,
+  type RenderStartOptions,
   type RequestedTier,
   type SetupToolKind,
   type VenueObjectSpec,
@@ -148,11 +155,23 @@ class VizApp {
   private readonly statusPillEl: HTMLElement | null;
   private readonly mediaBarEl: HTMLElement | null;
   private readonly pathPopoverEl: HTMLElement | null;
+  private readonly renderPopoverEl: HTMLElement | null;
+  private readonly renderModalEl: HTMLElement | null;
+  private readonly renderPreviewCanvas: HTMLCanvasElement | null;
+  private readonly renderBarEl: HTMLElement | null;
+  private readonly renderMetaEl: HTMLElement | null;
+  private readonly renderBadgeEl: HTMLElement | null;
+  private readonly renderCancelBtn: HTMLButtonElement | null;
   private readonly recPillEl: HTMLElement | null;
   private readonly hudEl: HTMLElement | null;
   private readonly stream: VizStreamClient;
   private readonly flythrough = new FlythroughRig();
   private readonly recorder: RecorderTools;
+  private offlineTracer: OfflinePathTracer | null = null;
+  private renderPopoverOpen = false;
+  private renderOptKind: RenderKind = 'still';
+  private renderOptRes: '720p' | '1080p' | '4k' = '1080p';
+  private renderOptSamples = 48;
 
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
@@ -293,8 +312,29 @@ class VizApp {
     this.statusPillEl = document.getElementById('viz-status-pill');
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
+    this.renderPopoverEl = document.getElementById('viz-render-popover');
+    this.renderModalEl = document.getElementById('viz-render-modal');
+    this.renderPreviewCanvas = document.getElementById(
+      'viz-render-preview'
+    ) as HTMLCanvasElement | null;
+    this.renderBarEl = document.getElementById('viz-render-bar');
+    this.renderMetaEl = document.getElementById('viz-render-meta');
+    this.renderBadgeEl = document.getElementById('viz-render-badge');
+    this.renderCancelBtn = document.getElementById(
+      'viz-render-cancel'
+    ) as HTMLButtonElement | null;
     this.recPillEl = document.getElementById('viz-rec-pill');
     this.hudEl = document.getElementById('viz-standalone-hud');
+
+    if (this.renderCancelBtn) {
+      this.renderCancelBtn.onclick = () => {
+        if (this.offlineTracer?.isRunning()) {
+          this.cancelOfflineRender();
+        } else {
+          this.hideRenderModal();
+        }
+      };
+    }
 
     this.recorder = new RecorderTools({
       onExportChunk: (chunk) => {
@@ -491,6 +531,15 @@ class VizApp {
         this.atmosphere?.applyPatch(patch);
         this.updateHazeBarButtons();
       },
+      startRender: (options?: RenderStartOptions & { jobId?: string }) =>
+        this.startOfflineRender(options),
+      cancelRender: () => this.cancelOfflineRender(),
+      getRenderState: () =>
+        this.offlineTracer?.getState() ?? {
+          running: false,
+          jobId: null,
+          lastProgress: null,
+        },
     };
 
     this.buildHazeBar();
@@ -500,8 +549,14 @@ class VizApp {
     }
 
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && this.presentationMode) {
-        this.setPresentationMode(false);
+      if (ev.key === 'Escape') {
+        if (this.offlineTracer?.isRunning()) {
+          this.cancelOfflineRender();
+        } else if (this.renderModalEl && this.renderModalEl.style.display === 'flex') {
+          this.hideRenderModal();
+        } else if (this.presentationMode) {
+          this.setPresentationMode(false);
+        }
       }
     });
     this.canvas3d.addEventListener('dblclick', () => {
@@ -1136,6 +1191,23 @@ class VizApp {
         this.updateHazeBarButtons();
         break;
       }
+      case 'render.start': {
+        void this.startOfflineRender({
+          jobId: msg.jobId,
+          kind: msg.kind,
+          width: msg.width,
+          height: msg.height,
+          samples: msg.samples,
+          durationSec: msg.durationSec,
+          fps: msg.fps,
+          format: msg.format,
+        });
+        break;
+      }
+      case 'render.cancel': {
+        this.cancelOfflineRender(msg.jobId);
+        break;
+      }
     }
   }
 
@@ -1441,6 +1513,11 @@ class VizApp {
         if (ts - this.lastRenderMs < minInterval - 1.5) {
           return;
         }
+      }
+
+      // Strictly pause live loop while an on-demand offline path-traced render is active
+      if (this.offlineTracer?.isRunning()) {
+        return;
       }
 
       const dt = Math.min(0.1, Math.max(0.001, (ts - this.lastTickMs) * 0.001));
@@ -2183,6 +2260,7 @@ class VizApp {
     if (enabled) {
       this.presentationElapsedSec = 0;
       this.pathPopoverOpen = false;
+      this.renderPopoverOpen = false;
       const rootEl = document.documentElement;
       if (typeof rootEl.requestFullscreen === 'function' && !document.fullscreenElement) {
         void rootEl.requestFullscreen().catch(() => {
@@ -2213,6 +2291,10 @@ class VizApp {
     if (this.pathPopoverEl) {
       this.pathPopoverEl.style.display =
         !hide && this.showMediaBar && this.pathPopoverOpen ? 'flex' : 'none';
+    }
+    if (this.renderPopoverEl) {
+      this.renderPopoverEl.style.display =
+        !hide && this.showMediaBar && this.renderPopoverOpen ? 'flex' : 'none';
     }
     if (this.hudEl) {
       this.hudEl.style.display =
@@ -2370,6 +2452,7 @@ class VizApp {
     pathBtn.textContent = 'Path';
     pathBtn.onclick = () => {
       this.pathPopoverOpen = !this.pathPopoverOpen;
+      if (this.pathPopoverOpen) this.renderPopoverOpen = false;
       this.updateChromeVisibility();
       this.updateMediaBarUi();
       this.updatePathPopoverUi();
@@ -2386,8 +2469,309 @@ class VizApp {
     };
     bar.appendChild(presBtn);
 
+    const renderBtn = document.createElement('button');
+    renderBtn.type = 'button';
+    renderBtn.className = 'haze-bar-btn';
+    renderBtn.dataset.mediaAction = 'render';
+    renderBtn.textContent = 'Render';
+    renderBtn.onclick = () => {
+      this.renderPopoverOpen = !this.renderPopoverOpen;
+      if (this.renderPopoverOpen) this.pathPopoverOpen = false;
+      this.updateChromeVisibility();
+      this.updateMediaBarUi();
+      this.updateRenderPopoverUi();
+    };
+    bar.appendChild(renderBtn);
+
     this.buildPathPopover();
+    this.buildRenderPopover();
     this.updateMediaBarUi();
+  }
+
+  private buildRenderPopover(): void {
+    const pop = this.renderPopoverEl;
+    if (!pop) return;
+    pop.innerHTML = '';
+    pop.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    pop.addEventListener('pointerup', (ev) => ev.stopPropagation());
+    pop.addEventListener('wheel', (ev) => ev.stopPropagation());
+
+    const title = document.createElement('div');
+    title.className = 'render-pop-title';
+    title.textContent = 'Offline Path-Traced Render';
+    pop.appendChild(title);
+
+    // Mode selector: Still / Turntable / Flythrough
+    const modeRow = document.createElement('div');
+    modeRow.className = 'render-pop-row';
+    const modeLbl = document.createElement('span');
+    modeLbl.className = 'render-pop-label';
+    modeLbl.textContent = 'Mode';
+    const modeGrp = document.createElement('div');
+    modeGrp.className = 'render-pop-group';
+    for (const [k, label] of [
+      ['still', 'Still'],
+      ['turntable', 'Turntable'],
+      ['flythrough', 'Fly'],
+    ] as Array<[RenderKind, string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderKind = k;
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptKind = k;
+        if (k !== 'still' && this.renderOptRes === '4k') {
+          this.renderOptRes = '720p';
+        }
+        this.renderOptSamples = k === 'still' ? 48 : 16;
+        this.updateRenderPopoverUi();
+      };
+      modeGrp.appendChild(btn);
+    }
+    modeRow.append(modeLbl, modeGrp);
+    pop.appendChild(modeRow);
+
+    // Resolution selector
+    const resRow = document.createElement('div');
+    resRow.className = 'render-pop-row';
+    const resLbl = document.createElement('span');
+    resLbl.className = 'render-pop-label';
+    resLbl.textContent = 'Size';
+    const resGrp = document.createElement('div');
+    resGrp.className = 'render-pop-group';
+    for (const [r, label] of [
+      ['720p', '720p'],
+      ['1080p', '1080p'],
+      ['4k', '4K'],
+    ] as Array<['720p' | '1080p' | '4k', string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderRes = r;
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptRes = r;
+        this.updateRenderPopoverUi();
+      };
+      resGrp.appendChild(btn);
+    }
+    resRow.append(resLbl, resGrp);
+    pop.appendChild(resRow);
+
+    // Quality / Samples selector
+    const sppRow = document.createElement('div');
+    sppRow.className = 'render-pop-row';
+    const sppLbl = document.createElement('span');
+    sppLbl.className = 'render-pop-label';
+    sppLbl.textContent = 'Quality';
+    const sppGrp = document.createElement('div');
+    sppGrp.className = 'render-pop-group';
+    for (const [spp, label] of [
+      [16, 'Fast'],
+      [48, 'High'],
+      [96, 'Ultra'],
+    ] as Array<[number, string]>) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'haze-bar-btn';
+      btn.dataset.renderSpp = String(spp);
+      btn.textContent = label;
+      btn.onclick = () => {
+        this.renderOptSamples = spp;
+        this.updateRenderPopoverUi();
+      };
+      sppGrp.appendChild(btn);
+    }
+    sppRow.append(sppLbl, sppGrp);
+    pop.appendChild(sppRow);
+
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'render-start-btn';
+    startBtn.textContent = 'Start Render';
+    startBtn.onclick = () => {
+      this.requestOrStartOfflineRender();
+    };
+    pop.appendChild(startBtn);
+
+    this.updateRenderPopoverUi();
+  }
+
+  private updateRenderPopoverUi(): void {
+    const pop = this.renderPopoverEl;
+    if (!pop) return;
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-kind]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.renderKind === this.renderOptKind);
+    });
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-res]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.renderRes === this.renderOptRes);
+    });
+    pop.querySelectorAll<HTMLButtonElement>('[data-render-spp]').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.renderSpp) === this.renderOptSamples);
+    });
+  }
+
+  private buildSelectedRenderOptions(): RenderStartOptions {
+    const dims =
+      this.renderOptRes === '4k'
+        ? [3840, 2160]
+        : this.renderOptRes === '720p'
+          ? [1280, 720]
+          : [1920, 1080];
+    const isClip = this.renderOptKind !== 'still';
+    const format: RenderFormat = isClip ? 'mp4' : 'png';
+    return {
+      kind: this.renderOptKind,
+      width: dims[0],
+      height: dims[1],
+      samples: this.renderOptSamples,
+      durationSec: isClip ? 4 : undefined,
+      fps: isClip ? 24 : undefined,
+      format,
+    };
+  }
+
+  private requestOrStartOfflineRender(): void {
+    const opts = this.buildSelectedRenderOptions();
+    this.renderPopoverOpen = false;
+    this.updateChromeVisibility();
+    this.updateMediaBarUi();
+    // Inside embedded Flutter hosts (iframe/webview), emit render.request so C16
+    // allocates the engine job ID and sends render.start back. Standalone runs directly.
+    if (this.hostMode === 'iframe' || this.hostMode === 'webview') {
+      this.bridge.send({ type: 'render.request', ...opts });
+      return;
+    }
+    void this.startOfflineRender(opts);
+  }
+
+  private hideRenderModal(): void {
+    if (this.renderModalEl) {
+      this.renderModalEl.style.display = 'none';
+    }
+  }
+
+  private cancelOfflineRender(jobId?: string): void {
+    this.offlineTracer?.cancel(jobId);
+  }
+
+  private async startOfflineRender(
+    options?: RenderStartOptions & { jobId?: string }
+  ): Promise<OfflineRenderResult | null> {
+    if (
+      !this.renderer ||
+      !this.scene ||
+      !this.cameraRig ||
+      !this.venue ||
+      !this.beams ||
+      !this.lightSystem ||
+      !this.renderPreviewCanvas
+    ) {
+      return null;
+    }
+    if (this.offlineTracer?.isRunning()) {
+      return null;
+    }
+
+    this.renderPopoverOpen = false;
+    this.pathPopoverOpen = false;
+    this.updateChromeVisibility();
+    this.updateMediaBarUi();
+
+    if (this.renderModalEl) {
+      this.renderModalEl.style.display = 'flex';
+    }
+    if (this.renderBarEl) {
+      this.renderBarEl.style.width = '0%';
+    }
+    if (this.renderMetaEl) {
+      this.renderMetaEl.textContent = 'Building path-tracing scene...';
+    }
+    if (this.renderBadgeEl) {
+      this.renderBadgeEl.textContent = 'Path Tracer';
+    }
+    if (this.renderCancelBtn) {
+      this.renderCancelBtn.textContent = 'Cancel';
+    }
+
+    // Lazily allocate OfflinePathTracer strictly on demand (never in live loop)
+    if (!this.offlineTracer) {
+      this.offlineTracer = new OfflinePathTracer();
+    }
+
+    const excludeSet = new Set<THREE.Object3D>([
+      this.beams.group,
+      this.venue.getSetupGuidesGroup(),
+    ]);
+    if (this.floorReflector) excludeSet.add(this.floorReflector.mesh);
+    if (this.setupTools) excludeSet.add(this.setupTools.group);
+    if (this.aimTool) excludeSet.add(this.aimTool.group);
+    if (this.venueObjects) excludeSet.add(this.venueObjects.effectsGroup);
+    if (this.atmosphere) excludeSet.add(this.atmosphere.effectsGroup);
+
+    const res = await this.offlineTracer.runJob(options, {
+      renderer: this.renderer,
+      liveScene: this.scene,
+      liveCamera: this.cameraRig.camera,
+      orbitTarget: this.cameraRig.controls.target,
+      roomBounds: this.venue.getRoomBounds(),
+      beams: this.beams,
+      activeSlots: this.lightSystem.activeSlots,
+      flythroughKeys: this.flythrough.getKeys(),
+      exposure: this.exposure,
+      halfFloatSupported: this.caps.halfFloatRenderTarget,
+      excludeFromPathTrace: excludeSet,
+      previewCanvas: this.renderPreviewCanvas,
+      onProgress: (msg) => {
+        this.bridge.send(msg);
+        if (this.renderBarEl) {
+          this.renderBarEl.style.width = `${Math.round(msg.progress * 100)}%`;
+        }
+        if (this.renderMetaEl) {
+          const pct = Math.round(msg.progress * 100);
+          this.renderMetaEl.textContent = `${msg.message ?? msg.status} (${pct}%)`;
+        }
+      },
+      onExportChunk: (chunk) => {
+        this.bridge.send(chunk);
+      },
+      renderFallbackRaster: (cam) => {
+        if (!this.post || !this.renderer || !this.scene || !this.beams) return;
+        this.post.render(this.renderer, this.scene, cam, this.beams);
+      },
+    });
+
+    if (this.renderBadgeEl) {
+      this.renderBadgeEl.textContent =
+        res.engine === 'pathtracer' ? 'Path Tracer + Volumetrics' : 'HDR Raster Fallback';
+    }
+
+    if (res.status === 'cancelled') {
+      this.hideRenderModal();
+      this.showTransientToast('Render cancelled');
+    } else if (res.status === 'completed') {
+      if (this.renderCancelBtn) {
+        this.renderCancelBtn.textContent = 'Close';
+      }
+      if (this.renderMetaEl) {
+        const secs = (res.elapsedMs / 1000).toFixed(1);
+        this.renderMetaEl.textContent = `Complete: ${res.samplesRendered} samples in ${secs}s`;
+      }
+      this.showTransientToast(
+        res.media ? `Render saved: ${res.media.filename}` : 'Render complete'
+      );
+    } else {
+      if (this.renderCancelBtn) {
+        this.renderCancelBtn.textContent = 'Close';
+      }
+      this.showTransientToast(res.message || 'Render failed');
+    }
+
+    // Re-sync live render targets after restoring renderer dimensions
+    this.lastCssW = 0;
+    this.handleResize();
+    return res;
   }
 
   private buildPathPopover(): void {
@@ -2459,6 +2843,15 @@ class VizApp {
     );
     if (presBtn) {
       presBtn.classList.toggle('active', this.presentationMode);
+    }
+    const renderBtn = this.mediaBarEl.querySelector<HTMLButtonElement>(
+      '[data-media-action="render"]'
+    );
+    if (renderBtn) {
+      renderBtn.classList.toggle(
+        'active',
+        this.renderPopoverOpen || Boolean(this.offlineTracer?.isRunning())
+      );
     }
   }
 

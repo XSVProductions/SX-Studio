@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/src/tools/aim/aim_show.dart';
 import 'package:sx_engine/src/viz/aim.dart';
 import 'package:sx_engine/src/viz/profile.dart';
 import 'package:sx_engine/src/viz/scene.dart';
@@ -15,6 +16,101 @@ const _venue = 'cbcf2e18-71e5-4e11-bb4a-db56e63a17cf';
 const _target = (x: 0.0, y: 0.0, z: 3.0);
 
 void main() {
+  test('3D center and corner use the aim scene writer and recheck a queued venue revision', () async {
+    final root = Directory.systemTemp.createTempSync('sx_viz_point_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    void write(String relative, String body) {
+      final file = File(p.join(root.path, relative));
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(body);
+    }
+
+    write('Live/live.ini', '[Live]\n');
+    write('fixtures.ini', '[Fixture1]\naddress = 1\nid = 100\nmodel = $model140\nname = Truss head\nquantity = 1\n');
+    write('scenes/CENTER SPOT.scex', '<Scene><Fixtures><Fixture id="100" model="$model140" name="Truss head"/></Fixtures></Scene>');
+    write('fixtures/$model140.txt', '''
+ViewAnglePan = 540
+ViewAngleTilt = 180
+ViewReversePan = TRUE
+Channel = pan
+Channel = upan
+Channel = tilt
+Channel = utilt
+''');
+    write('flip_state.json', '{"heads":{"100":{"tilt":true}}}');
+    write('Editor/Generator/projects/AROUND ROOM.gpj', '[Pan/Tilt/uPan/uTilt]\nPoint_0 = 28000,24000\nPoint_1 = 35000,40000\n[Fixture1]\nID = 100\n');
+    final sx = _TestSx();
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'point', showPath: root.path, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    await engine.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'point');
+    addTearDown(() async {
+      client.close();
+      await engine.stop();
+    });
+    final env = ShowEnv(root.path);
+    final venue = VizVenue(
+      _venue,
+      'Hall',
+      0,
+      const VizRoom(18, 24, 4.5, 10, 12),
+      const [],
+      [
+        VizRig('main', 'Main', VizPatch.read(env).binding, {_a: VizPlacement(0, VizPose((x: 0, y: 3, z: 0), vizIdentity.rotation), null, null)}),
+      ],
+      const [],
+      const [],
+    );
+    var saved = VizVenue.fromJson((await client.saveVizVenue(venue, 0)).obj('venue'));
+    AimPoint point(AimMode mode, {bool corner = false, bool confirmed = true}) => AimPoint(
+      mode: mode,
+      show: (engine.show()).root,
+      venueId: _venue,
+      rigId: 'main',
+      revision: saved.revision,
+      fixtures: const [_a],
+      target: mode == AimMode.floor ? _target : (x: 1, y: 2, z: 4),
+      corner: corner,
+      offsetM: confirmed ? (x: .15, y: 0, z: 0) : null,
+    );
+    final available = await client.aimPointFixtures(AimMode.room, _venue);
+    expect(available.list('fixtures', vizMemberId), [_a]);
+    expect((await client.saveAimPoint(point(AimMode.floor, confirmed: false))).error, contains('Confirm the calibration mark'));
+    final preview = await client.previewAimPoint(point(AimMode.floor));
+    final sent = preview.list('aimed', (j) => j).single.list('channels', (j) => j.integer('value'));
+    final floor = AimShow(env, AimMode.floor);
+    expect(floor.sceneExists, isFalse);
+    final savedCenter = await client.saveAimPoint(point(AimMode.floor));
+    expect(savedCenter.ok, isTrue, reason: savedCenter.error);
+    final center = floor.readAimScene().center['100']!;
+    expect(center, (sent[0] * 256 + sent[1], 65535 - (sent[2] * 256 + sent[3])));
+
+    final room = AimShow(env, AimMode.room);
+    sx.running = true;
+    await client.status();
+    expect((await client.saveAimPoint(point(AimMode.room, corner: true))).extra['queued'], isTrue);
+    expect(room.sceneExists, isFalse);
+    saved = VizVenue.fromJson((await client.saveVizVenue(saved, saved.revision)).obj('venue'));
+    sx.running = false;
+    await engine.queue.run(reopen: false);
+    expect(room.sceneExists, isFalse);
+    expect(engine.queue.info(), containsPair('done', containsPair('results', [containsPair('error', contains('venue rig changed'))])));
+
+    sx.running = true;
+    await client.status();
+    final corner = point(AimMode.room, corner: true);
+    final roomPreview = await client.previewAimPoint(corner);
+    final roomBytes = roomPreview.list('aimed', (j) => j).single.list('channels', (j) => j.integer('value'));
+    expect((await client.saveAimPoint(corner)).extra['queued'], isTrue);
+    sx.running = false;
+    await engine.queue.run(reopen: false);
+    expect(room.readAimScene().corner['100'], (roomBytes[0] * 256 + roomBytes[1], 65535 - (roomBytes[2] * 256 + roomBytes[3])));
+    expect(room.readAimScene().center['100'], room.home(room.movers.single));
+    expect(floor.readAimScene().center['100'], center);
+  });
+
   test('world targets resolve against a hung, yawed or upright mount', () {
     const center = (x: 0.0, y: 3.0, z: 0.0);
     const hung = VizPose(center, (x: 0, y: 0, z: 0, w: 1));

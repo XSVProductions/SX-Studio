@@ -1,5 +1,6 @@
 import 'client.dart';
 import 'json.dart';
+import 'viz.dart';
 
 /// Which looks Aim Movers fits: the dance floor movements, or AROUND ROOM.
 enum AimMode {
@@ -177,4 +178,47 @@ extension AimApi on SxClient {
 
   /// Puts ROOM AIM (ADJUST) and ROOM CHECK on the SETUP page.
   Future<ToolResult> aimInstall() => run('/api/aim/install');
+
+  Future<Json> aimPointFixtures(AimMode mode, String venueId, {String? rigId}) =>
+      get('/api/aim/point/fixtures', (j) => j, query: {'mode': mode.name, 'venueId': venueId, 'rigId': ?rigId});
+
+  Future<Json> previewAimPoint(AimPoint point) => post('/api/aim/point', point.toJson(), (j) => j);
+
+  Future<ToolResult> saveAimPoint(AimPoint point) => run('/api/aim/point/save', point.toJson());
+}
+
+/// A world point in metres to save in the existing center or corner aim step.
+/// The optional calibration is a confirmed translation for the selected heads.
+class AimPoint {
+  const AimPoint({
+    required this.mode,
+    required this.show,
+    required this.venueId,
+    required this.rigId,
+    required this.revision,
+    required this.fixtures,
+    required this.target,
+    this.corner = false,
+    this.offsetM,
+  });
+
+  final AimMode mode;
+  final String show, venueId, rigId;
+  final int revision;
+  final List<VizMemberId> fixtures;
+  final VizVec target;
+  final bool corner;
+  final VizVec? offsetM;
+
+  Json toJson() => {
+    'mode': mode.name,
+    'show': show,
+    'step': corner ? 'corner' : 'center',
+    'venueId': venueId,
+    'rigId': rigId,
+    'revision': revision,
+    'fixtures': fixtures.map(vizMemberJson).toList(),
+    'target': vizVectorJson(target),
+    if (offsetM case final offset?) 'offsetM': vizVectorJson(offset),
+  };
 }

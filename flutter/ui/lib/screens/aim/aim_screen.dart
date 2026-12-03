@@ -8,6 +8,7 @@ import '../../theme.dart';
 import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
+import 'aim_point_editor.dart';
 import 'aim_widgets.dart';
 import 'live_aim_screen.dart';
 
@@ -271,6 +272,19 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     return _installed(r);
   }, failed: 'Not saved');
 
+  Future<void> _aimFrom3D() async {
+    final app = AppScope.read(context);
+    final result = await showDialog<ToolResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AimPointEditor(client: app.client, mode: _mode, venueId: app.vizScene.venueId, rigId: app.vizScene.rigId),
+    );
+    if (!mounted || result == null) return;
+    _show(result.extra['queued'] == true ? _queued(result) : SaveResult(ResultTone.ok, 'Aim point saved', log: result.out));
+    await app.refresh();
+    await _load();
+  }
+
   // ---- live aim, the old `lvGo`, `sxCloseLive` and `lvResult`
 
   /// Closes ShowXpress for live output. Returns null to stop, or whether it was open.
@@ -501,6 +515,13 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
           // the old `#aimrem`: SX Studio presses the ADJUST scene or the CHECK buttons
           RemoteRow(tab: 'aim', sets: _remoteSets[_mode]!),
           _liveCall(phone),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: p == null || _error.isNotEmpty || AppScope.of(context).vizPoppedOut ? null : _aimFrom3D,
+              child: const Text('Aim from 3D'),
+            ),
+          ),
           const SizedBox(height: 14),
           Row(
             children: [

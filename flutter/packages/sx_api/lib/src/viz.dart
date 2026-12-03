@@ -349,22 +349,36 @@ class VizModelFile {
 
 /// An MVR fixture retained alongside a venue, including unpatched devices.
 class VizMvrFixture {
-  const VizMvrFixture(this.uuid, this.name, this.pose, {this.address, this.patchMember, this.fixtureNumber, this.gdtfSpec, this.gdtfMode});
+  const VizMvrFixture(
+    this.uuid,
+    this.name,
+    this.pose, {
+    this.address,
+    this.otherAddresses = const {},
+    this.patchMember,
+    this.fixtureNumber,
+    this.fixtureNumberNumeric,
+    this.gdtfSpec,
+    this.gdtfMode,
+  });
 
   factory VizMvrFixture.fromJson(Json j) => VizMvrFixture(
     _name(j, 'uuid'),
     _name(j, 'name'),
     VizPose.fromJson(j),
     address: j.containsKey('address') ? _whole(j, 'address', min: 1, max: 0xffffffff) : null,
+    otherAddresses: _readOtherAddresses(j.obj('otherAddresses')),
     patchMember: j.objOrNull('patchMember') == null ? null : vizMemberId(j.obj('patchMember')),
     fixtureNumber: j.strOrNull('fixtureNumber'),
+    fixtureNumberNumeric: j.integerOrNull('fixtureNumberNumeric'),
     gdtfSpec: j.strOrNull('gdtfSpec'),
     gdtfMode: j.strOrNull('gdtfMode'),
   );
 
   final String uuid, name;
   final VizPose pose;
-  final int? address;
+  final int? address, fixtureNumberNumeric;
+  final Map<int, int> otherAddresses;
   final VizMemberId? patchMember;
   final String? fixtureNumber, gdtfSpec, gdtfMode;
 
@@ -373,10 +387,17 @@ class VizMvrFixture {
     'name': name,
     ...pose.toJson(),
     'address': ?address,
+    if (otherAddresses.isNotEmpty) 'otherAddresses': {for (final entry in otherAddresses.entries) '${entry.key}': entry.value},
     if (patchMember case final member?) 'patchMember': vizMemberJson(member),
     'fixtureNumber': ?fixtureNumber,
+    'fixtureNumberNumeric': ?fixtureNumberNumeric,
     'gdtfSpec': ?gdtfSpec,
     'gdtfMode': ?gdtfMode,
+  };
+
+  static Map<int, int> _readOtherAddresses(Json json) => {
+    for (final key in json.keys)
+      if (int.tryParse(key) case final id? when id > 0 && id <= 0xffffffff) id: _whole(json, key, min: 1, max: 0xffffffff),
   };
 }
 

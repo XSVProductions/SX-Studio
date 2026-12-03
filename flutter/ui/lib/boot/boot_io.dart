@@ -4,10 +4,12 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 
+import '../page_store.dart';
 import 'desktop_window.dart';
 import 'old_windows.dart';
 
@@ -16,6 +18,10 @@ const appPort = 47321;
 
 SendPort? _engine;
 File? _info;
+PageStore? _debugPageStore;
+
+/// Preferences scoped to the isolated debug engine when running with fake DMX.
+PageStore? get debugPageStore => _debugPageStore;
 
 /// Starts the engine on its own isolate, so a slow file tool never holds up
 /// the window, and connects to it over the loopback address.
@@ -31,17 +37,24 @@ File? _info;
 /// `SX_SHOW` points the engine at a show folder (development). `SX_PORT`
 /// picks another port, with its own info file, as the old `-Port`. `SX_WEB`
 /// is the web build phones load, otherwise the `web` folder next to the app.
+/// Debug runs on a separate port with an explicit show can set
+/// `SX_FAKE_DMX_LOG` to record output without ShowXpress or a DMX interface.
 Future<SxClient> boot() async {
   final rnd = Random.secure();
   final token = [for (var i = 0; i < 24; i++) rnd.nextInt(16).toRadixString(16)].join();
   final port = int.tryParse(Platform.environment['SX_PORT'] ?? '') ?? appPort;
+  final showPath = Platform.environment['SX_SHOW'];
+  final fakeDmxLog = kDebugMode && port != appPort && showPath != null && showPath.isNotEmpty ? Platform.environment['SX_FAKE_DMX_LOG'] : null;
+  final fakeDmx = fakeDmxLog != null && fakeDmxLog.isNotEmpty;
+  if (fakeDmx) _debugPageStore = _DebugPageStore(File('$settingsDir/viz_test_preferences.json'));
   final config = EngineConfig(
     port: port,
     token: token,
-    showPath: Platform.environment['SX_SHOW'],
+    showPath: showPath,
     webDir: Platform.environment['SX_WEB'] ?? bundledWeb(Platform.resolvedExecutable),
     settingsDir: settingsDir,
-    appExe: Platform.resolvedExecutable,
+    dmx: fakeDmx ? FakeDmxSpec(fakeDmxLog) : null,
+    appExe: fakeDmx ? null : Platform.resolvedExecutable,
   );
   final info = infoFile(port);
   var started = await _startEngine(config);
@@ -76,6 +89,40 @@ Future<SxClient> boot() async {
   if (port == appPort) await closeOldWindows();
   unawaited(started.quit.then(_quit));
   return SxClient(Uri.parse('http://127.0.0.1:${started.port}'), token: token, client: LiveWatch(http.Client()));
+}
+
+// The Windows preferences plugin derives its location from the Windows
+// profile. Keep an isolated debug session's choices with its engine settings.
+class _DebugPageStore implements PageStore {
+  _DebugPageStore(this.file) {
+    try {
+      final data = jsonDecode(file.readAsStringSync());
+      if (data is Json) {
+        for (final entry in data.entries) {
+          if (entry.value case final String value) _choices[entry.key] = value;
+        }
+      }
+    } on Exception {
+      // Missing or unreadable settings start with the defaults.
+    }
+  }
+
+  final File file;
+  final _choices = <String, String>{};
+
+  @override
+  String? get(String key) => _choices[key];
+
+  @override
+  void set(String key, String value) {
+    _choices[key] = value;
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(jsonEncode(_choices), flush: true);
+    } on FileSystemException {
+      // The debug session can still use the in-memory value.
+    }
+  }
 }
 
 /// The engine asked to quit: five minutes idle with the window closed, or an
@@ -198,7 +245,7 @@ Future<_Started?> _startEngine(EngineConfig config) async {
 
 Future<void> _engineMain((SendPort, EngineConfig) args) async {
   final (events, config) = args;
-  final engine = Engine(config);
+  final engine = Engine(config, sx: config.dmx is FakeDmxSpec ? const NoSxApp() : null);
   try {
     await engine.start();
   } on SocketException {

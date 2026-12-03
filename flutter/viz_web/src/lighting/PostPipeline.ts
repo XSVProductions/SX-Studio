@@ -70,16 +70,36 @@ void main() {
 }
 `;
 
-// Final composite: HDR scene + optional Ultra volumetrics + Bloom + AgX tone mapping + sRGB encode
+// Final composite: HDR scene + optional Ultra volumetrics + presentation DoF/motion blur + Bloom + AgX tone mapping
 const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform sampler2D uVolumetric;
+uniform sampler2D uDepthTex;
+uniform vec2 uSceneTexelSize;
 uniform vec2 uVolTexelSize;
 uniform float uUseVolumetric;
 uniform float uBloomStrength;
 uniform float uExposure;
+uniform float uDofStrength;
+uniform float uFocusDistance;
+uniform float uDofAperture;
+uniform float uCameraNear;
+uniform float uCameraFar;
+uniform vec2 uMotionVec;
 varying vec2 vUv;
+
+float linearizeDepth( float d ) {
+  float z = d * 2.0 - 1.0;
+  return ( 2.0 * uCameraNear * uCameraFar ) / max( uCameraFar + uCameraNear - z * ( uCameraFar - uCameraNear ), 0.0001 );
+}
+
+float calcCoc( float linDepth ) {
+  float diff = abs( linDepth - uFocusDistance );
+  // Keep a generous crisp focus zone around center action, then smoothly ramp bokeh blur
+  float norm = max( 0.0, diff - uFocusDistance * 0.16 ) / max( uFocusDistance, 1.5 );
+  return clamp( norm * uDofAperture, 0.0, 1.0 );
+}
 
 vec3 agxDefaultContrastApprox( vec3 x ) {
   vec3 x2 = x * x;
@@ -136,8 +156,60 @@ vec3 linearToSrgb( vec3 c ) {
   return mix( lo, hi, step( vec3( 0.0031308 ), c ) );
 }
 
+vec2 bokehOffset( int i ) {
+  if ( i == 0 ) return vec2(  0.28,  0.00 );
+  if ( i == 1 ) return vec2( -0.22,  0.34 );
+  if ( i == 2 ) return vec2(  0.04, -0.49 );
+  if ( i == 3 ) return vec2(  0.46,  0.36 );
+  if ( i == 4 ) return vec2( -0.63, -0.11 );
+  if ( i == 5 ) return vec2(  0.38, -0.60 );
+  if ( i == 6 ) return vec2(  0.14,  0.76 );
+  if ( i == 7 ) return vec2( -0.71,  0.43 );
+  if ( i == 8 ) return vec2(  0.84, -0.18 );
+  if ( i == 9 ) return vec2( -0.45, -0.79 );
+  if ( i == 10 ) return vec2( -0.25,  0.91 );
+  return vec2(  0.78,  0.60 );
+}
+
 void main() {
   vec3 hdr = texture2D( uScene, vUv ).rgb;
+
+  // True depth-aware Poisson bokeh DoF during Presentation / Flythrough (Ultra)
+  if ( uDofStrength > 0.001 ) {
+    float centerDepth = linearizeDepth( texture2D( uDepthTex, vUv ).r );
+    float centerCoc = calcCoc( centerDepth ) * uDofStrength;
+    if ( centerCoc > 0.015 ) {
+      vec2 radius = uSceneTexelSize * ( centerCoc * 6.5 );
+      vec3 acc = hdr;
+      float wSum = 1.0;
+      for ( int i = 0; i < 12; i++ ) {
+        vec2 suv = clamp( vUv + bokehOffset( i ) * radius, vec2( 0.002 ), vec2( 0.998 ) );
+        float sd = linearizeDepth( texture2D( uDepthTex, suv ).r );
+        float sCoc = calcCoc( sd ) * uDofStrength;
+        // Prevent crisp foreground silhouettes from smearing onto blurred background
+        float bgGuard = sd >= centerDepth - 0.35 ? 1.0 : smoothstep( 0.0, 0.25, sCoc );
+        vec3 sCol = texture2D( uScene, suv ).rgb;
+        // Slight highlight bokeh energy weight gives creamy specular discs
+        float lumW = 1.0 + clamp( max( sCol.r, max( sCol.g, sCol.b ) ) * 0.22, 0.0, 0.85 );
+        float w = bgGuard * lumW;
+        acc += sCol * w;
+        wSum += w;
+      }
+      hdr = acc / wSum;
+    }
+  }
+
+  // Subtle 5-tap directional shutter motion blur during Presentation / Flythrough camera movement
+  float motionMag = length( uMotionVec );
+  if ( motionMag > 0.00025 ) {
+    vec3 mb = hdr * 0.34;
+    mb += texture2D( uScene, clamp( vUv - uMotionVec * 0.5, vec2( 0.002 ), vec2( 0.998 ) ) ).rgb * 0.21;
+    mb += texture2D( uScene, clamp( vUv + uMotionVec * 0.5, vec2( 0.002 ), vec2( 0.998 ) ) ).rgb * 0.21;
+    mb += texture2D( uScene, clamp( vUv - uMotionVec, vec2( 0.002 ), vec2( 0.998 ) ) ).rgb * 0.12;
+    mb += texture2D( uScene, clamp( vUv + uMotionVec, vec2( 0.002 ), vec2( 0.998 ) ) ).rgb * 0.12;
+    hdr = mb;
+  }
+
   if ( uUseVolumetric > 0.5 ) {
     // 5-tap smooth tent upsample hides half-res raymarch dithering cleanly
     vec2 o = uVolTexelSize * 0.85;
@@ -150,12 +222,56 @@ void main() {
   }
   vec3 bloom = texture2D( uBloom, vUv ).rgb;
   hdr += bloom * uBloomStrength;
-  hdr *= uExposure;
+  // Subtle studio camera lens vignette adds architectural depth without darkening center action
+  float vigR = length( ( vUv - 0.5 ) * vec2( 1.32, 1.18 ) );
+  float vignette = mix( 1.0, 0.85, smoothstep( 0.46, 1.18, vigR ) );
+  hdr *= uExposure * vignette;
 
   vec3 mapped = agxToneMap( hdr );
   gl_FragColor = vec4( linearToSrgb( mapped ), 1.0 );
 }
 `;
+
+export interface CinematicPostParams {
+  dofStrength: number;
+  focusDistance: number;
+  aperture: number;
+  motionVec: [number, number];
+}
+
+/**
+ * Pure tier-aware cinematic post parameters for Presentation and Flythrough modes:
+ * - Lite (phone): disabled (zero cost, preserves 30 fps)
+ * - Balanced: directional shutter motion blur only (no depth texture overhead)
+ * - Ultra: depth-aware Poisson bokeh DoF + directional shutter motion blur
+ */
+export function computeCinematicPostParams(
+  active: boolean,
+  focusDistanceM: number,
+  cameraVelUv: readonly [number, number],
+  tier: QualityTier,
+  aperture = 0.85
+): CinematicPostParams {
+  if (!active || tier === 'lite') {
+    return {
+      dofStrength: 0,
+      focusDistance: Math.max(1.5, focusDistanceM),
+      aperture: 0,
+      motionVec: [0, 0],
+    };
+  }
+  const maxBlurUv = 0.011;
+  const vx = cameraVelUv[0];
+  const vy = cameraVelUv[1];
+  const mag = Math.hypot(vx, vy);
+  const scale = mag > maxBlurUv ? maxBlurUv / mag : 1;
+  return {
+    dofStrength: tier === 'ultra' ? 1.0 : 0.0,
+    focusDistance: Math.max(1.5, Math.min(40, focusDistanceM)),
+    aperture: Math.max(0.1, Math.min(2.2, aperture)),
+    motionVec: [vx * scale, vy * scale],
+  };
+}
 
 /**
  * Tiered post-processing pipeline:
@@ -205,8 +321,8 @@ export class PostPipeline {
         uInput: { value: this.dummyTex },
         uVolumetric: { value: this.dummyTex },
         uUseVolumetric: { value: 0 },
-        uThreshold: { value: 0.82 },
-        uKnee: { value: 0.45 },
+        uThreshold: { value: 0.92 },
+        uKnee: { value: 0.40 },
       },
       depthTest: false,
       depthWrite: false,
@@ -243,10 +359,18 @@ export class PostPipeline {
         uScene: { value: this.dummyTex },
         uBloom: { value: this.dummyTex },
         uVolumetric: { value: this.dummyTex },
+        uDepthTex: { value: this.dummyTex },
+        uSceneTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 800) },
         uVolTexelSize: { value: new THREE.Vector2(1 / 640, 1 / 400) },
         uUseVolumetric: { value: 0 },
         uBloomStrength: { value: 0.34 },
         uExposure: { value: this.exposure },
+        uDofStrength: { value: 0 },
+        uFocusDistance: { value: 8.5 },
+        uDofAperture: { value: 0.85 },
+        uCameraNear: { value: 0.1 },
+        uCameraFar: { value: 120.0 },
+        uMotionVec: { value: new THREE.Vector2(0, 0) },
       },
       depthTest: false,
       depthWrite: false,
@@ -260,6 +384,16 @@ export class PostPipeline {
   public setExposure(exposure: number): void {
     this.exposure = Math.max(0.2, Math.min(3.0, exposure));
     this.compositeMat.uniforms.uExposure.value = this.exposure;
+  }
+
+  public setCinematicParams(params: CinematicPostParams): void {
+    this.compositeMat.uniforms.uDofStrength.value = params.dofStrength;
+    this.compositeMat.uniforms.uFocusDistance.value = params.focusDistance;
+    this.compositeMat.uniforms.uDofAperture.value = params.aperture;
+    (this.compositeMat.uniforms.uMotionVec.value as THREE.Vector2).set(
+      params.motionVec[0],
+      params.motionVec[1]
+    );
   }
 
   public setTier(tier: QualityTier, width: number, height: number): void {
@@ -369,6 +503,16 @@ export class PostPipeline {
     this.compositeMat.uniforms.uVolumetric.value = useVol
       ? this.volTarget!.texture
       : this.dummyTex;
+    this.compositeMat.uniforms.uDepthTex.value = this.hdrDepthTex ?? this.dummyTex;
+    (this.compositeMat.uniforms.uSceneTexelSize.value as THREE.Vector2).set(
+      1 / Math.max(1, this.hdrTarget.width),
+      1 / Math.max(1, this.hdrTarget.height)
+    );
+    this.compositeMat.uniforms.uCameraNear.value = camera.near;
+    this.compositeMat.uniforms.uCameraFar.value = camera.far;
+    if (!this.hdrDepthTex) {
+      this.compositeMat.uniforms.uDofStrength.value = 0;
+    }
     if (useVol && this.volTarget) {
       (this.compositeMat.uniforms.uVolTexelSize.value as THREE.Vector2).set(
         1 / this.volTarget.width,
@@ -377,7 +521,7 @@ export class PostPipeline {
     }
     this.compositeMat.uniforms.uUseVolumetric.value = useVol ? 1 : 0;
     this.compositeMat.uniforms.uBloomStrength.value =
-      this.tier === 'ultra' ? 0.42 : 0.32;
+      this.tier === 'ultra' ? 0.36 : 0.30;
     this.compositeMat.uniforms.uExposure.value = this.exposure * 1.45;
 
     this.renderPass(renderer, this.compositeMat, null);

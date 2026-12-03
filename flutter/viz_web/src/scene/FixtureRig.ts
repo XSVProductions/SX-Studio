@@ -7,7 +7,15 @@ import {
   type FixturePosePatch,
   type FixtureSpec,
   type LabelMode,
+  type QualityTier,
 } from '../protocol';
+import {
+  computeAxisRotationQuaternion,
+  GdtfFixtureAssetCache,
+  hasUsableGdtfGeometry,
+  type GdtfAxisBinding,
+} from './GdtfFixtureBuilder';
+import type { VenuePbrAssetCache } from './VenueMaterials';
 
 export interface FixtureInstance {
   readonly key: string;
@@ -28,6 +36,8 @@ export interface FixtureInstance {
   readonly worldDir: THREE.Vector3;
   readonly worldRight: THREE.Vector3;
   readonly lensRadiusM: number;
+  gdtfAxes: GdtfAxisBinding[];
+  usingGdtf: boolean;
   strobePhase: number;
   poseDirty: boolean;
   labelEl: HTMLDivElement | null;
@@ -152,6 +162,43 @@ function createCornerBracketGeometry(
 }
 
 /**
+ * Generates a realistic radial multi-element optical condenser lens texture
+ * (incandescent hot core -> Fresnel glass gradient -> subtle coated bezel rim).
+ */
+function createOpticalLensTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  grad.addColorStop(0.32, 'rgba(248,250,255,0.98)');
+  grad.addColorStop(0.68, 'rgba(196,208,228,0.92)');
+  grad.addColorStop(0.88, 'rgba(110,126,154,0.85)');
+  grad.addColorStop(1.0, 'rgba(32,40,56,0.92)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle concentric Fresnel optical condenser rings
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1.5;
+  for (const rFrac of [0.36, 0.56, 0.74]) {
+    ctx.beginPath();
+    ctx.arc(half, half, half * rFrac, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * Manages all 3D fixtures keyed by (fixtureId, member).
  *
  * Canonical HUNG orientation (GDTF/MVR, per PROTOCOL.md addendum):
@@ -170,16 +217,22 @@ export class FixtureRig {
   public readonly byKey = new Map<string, FixtureInstance>();
 
   private readonly labelsContainer: HTMLElement | null;
+  private readonly onContentChanged?: () => void;
+  private readonly gdtfCache = new GdtfFixtureAssetCache();
   private readonly selectedKeys = new Set<string>();
   private labelMode: LabelMode = 'off';
   private setupMode = false;
+  private rigGeneration = 0;
 
   private readonly chassisMat: THREE.MeshStandardMaterial;
   private readonly accentMat: THREE.MeshStandardMaterial;
   private readonly clampMat: THREE.MeshStandardMaterial;
+  private readonly cableMat: THREE.MeshStandardMaterial;
+  private readonly powerConMat: THREE.MeshStandardMaterial;
   private readonly lcdMat: THREE.MeshBasicMaterial;
   private readonly selectLineMat: THREE.LineBasicMaterial;
   private readonly frontArrowMat: THREE.MeshBasicMaterial;
+  private readonly opticalLensTex: THREE.CanvasTexture | null;
   private readonly fixtureGeometries: THREE.BufferGeometry[] = [];
 
   private readonly tmpPos = new THREE.Vector3();
@@ -187,10 +240,15 @@ export class FixtureRig {
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpProj = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpQuat = new THREE.Quaternion();
 
-  constructor(labelsContainer: HTMLElement | null) {
+  constructor(
+    labelsContainer: HTMLElement | null,
+    onContentChanged?: () => void
+  ) {
     this.group.name = 'FixtureRig';
     this.labelsContainer = labelsContainer;
+    this.onContentChanged = onContentChanged;
 
     // Satin powder-coated die-cast chassis (reads cleanly under architectural IBL + key/rim)
     this.chassisMat = new THREE.MeshStandardMaterial({
@@ -204,11 +262,23 @@ export class FixtureRig {
       roughness: 0.32,
       metalness: 0.68,
     });
-    // Bright machined aluminum clamps, omega brackets, and mounting thumbscrews
+    // Bright machined aluminum clamps, omega brackets, safety cables, and thumbscrews
     this.clampMat = new THREE.MeshStandardMaterial({
       color: 0xbac4d4,
       roughness: 0.26,
       metalness: 0.84,
+    });
+    // Matte vulcanized rubber jacket for rigged powerCON & 5-pin DMX jumper whips
+    this.cableMat = new THREE.MeshStandardMaterial({
+      color: 0x13161c,
+      roughness: 0.78,
+      metalness: 0.08,
+    });
+    // Subtle anodized blue powerCON connector boot accent on rear fixture jumper
+    this.powerConMat = new THREE.MeshStandardMaterial({
+      color: 0x1e64b8,
+      roughness: 0.42,
+      metalness: 0.22,
     });
     // Subtle backlit OLED status display on fixture front (+Z)
     this.lcdMat = new THREE.MeshBasicMaterial({
@@ -225,9 +295,11 @@ export class FixtureRig {
       color: 0xa3e635,
       side: THREE.DoubleSide,
     });
+    this.opticalLensTex = createOpticalLensTexture();
   }
 
   public loadFixtures(specs: FixtureSpec[]): void {
+    this.rigGeneration++;
     this.clearFixtures();
     for (const spec of specs) {
       const instance = this.buildFixture(spec);
@@ -242,6 +314,18 @@ export class FixtureRig {
       this.syncWorldBasis(fx, true);
     }
     this.refreshLabelText();
+  }
+
+  public getGdtfStats() {
+    let gdtfFixtureCount = 0;
+    for (const fx of this.fixtures) {
+      if (fx.usingGdtf) gdtfFixtureCount++;
+    }
+    return {
+      gdtfFixtureCount,
+      gdtfPendingLoads: this.gdtfCache.pendingLoads,
+      gdtfLoadedMeshes: this.gdtfCache.loadedMeshCount,
+    };
   }
 
   public applyPosePatches(patches: FixturePosePatch[]): void {
@@ -454,7 +538,14 @@ export class FixtureRig {
         cur.strobeOn = target.strobeOn;
       }
 
-      if (
+      if (fx.usingGdtf && fx.gdtfAxes.length > 0) {
+        for (const binding of fx.gdtfAxes) {
+          const angle =
+            binding.channel === 'pan' ? cur.panRad : cur.tiltRad;
+          computeAxisRotationQuaternion(binding.axis, angle, this.tmpQuat);
+          binding.pivot.quaternion.copy(this.tmpQuat);
+        }
+      } else if (
         fx.spec.category === 'moving_head' ||
         fx.spec.category === 'wash'
       ) {
@@ -617,14 +708,26 @@ export class FixtureRig {
     }
   }
 
+  public applyPbrMaterials(assets: VenuePbrAssetCache, tier: QualityTier): void {
+    assets.applyToMaterial(this.chassisMat, 'metal_fixture_black', tier, {
+      repeatX: 1.5,
+      repeatY: 1.5,
+      normalScale: 0.35,
+      isMetal: true,
+    });
+  }
+
   public dispose(): void {
     this.clearFixtures();
     this.chassisMat.dispose();
     this.accentMat.dispose();
     this.clampMat.dispose();
+    this.cableMat.dispose();
+    this.powerConMat.dispose();
     this.lcdMat.dispose();
     this.selectLineMat.dispose();
     this.frontArrowMat.dispose();
+    this.opticalLensTex?.dispose();
   }
 
   private clearFixtures(): void {
@@ -681,22 +784,26 @@ export class FixtureRig {
     const baseGroup = new THREE.Group();
     const yokeGroup = new THREE.Group();
     const headGroup = new THREE.Group();
-    const beamAnchor = new THREE.Object3D();
+    let beamAnchor = new THREE.Object3D();
 
     root.add(mountGroup);
-    mountGroup.add(baseGroup);
-    baseGroup.add(yokeGroup);
-    yokeGroup.add(headGroup);
-    headGroup.add(beamAnchor);
+
+    const pickKey: FixtureKey = {
+      fixtureId: spec.fixtureId,
+      member: spec.member,
+    };
 
     const phys = spec.physical;
     const lensMaterial = new THREE.MeshBasicMaterial({
       color: 0x0e1420,
+      map: this.opticalLensTex,
       toneMapped: false,
     });
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];
     let lensMesh: THREE.Mesh;
     let lensRadiusM = 0.072;
+    let gdtfAxes: GdtfAxisBinding[] = [];
+    let usingGdtf = false;
 
     // Bounding box in canonical HUNG local coordinates for tight CAD selection brackets
     let bbMinX = -0.18;
@@ -706,7 +813,67 @@ export class FixtureRig {
     let bbMinZ = -0.16;
     let bbMaxZ = 0.16;
 
-    if (spec.category === 'moving_head' || spec.category === 'wash') {
+    const gen = this.rigGeneration;
+    if (hasUsableGdtfGeometry(spec.gdtfGeometry)) {
+      usingGdtf = true;
+      const gdtfBuilt = this.gdtfCache.buildArticulatedTree(
+        spec.gdtfGeometry!,
+        pickKey,
+        {
+          chassisMat: this.chassisMat,
+          accentMat: this.accentMat,
+          lensMat: lensMaterial,
+        },
+        (g) => this.trackGeo(g),
+        {
+          onMeshLoaded: () => {
+            if (gen !== this.rigGeneration) return;
+            this.onContentChanged?.();
+          },
+          onAllMeshesFailed: () => {
+            if (gen !== this.rigGeneration) return;
+            // All GDTF meshes failed to load with no primitive fallback: rebuild using built-in model
+            const fallbackSpec: FixtureSpec = { ...spec, gdtfGeometry: null };
+            const existing = this.byKey.get(key);
+            if (!existing) return;
+            const replacement = this.buildFixture(fallbackSpec);
+            replacement.frontArrow.visible = this.setupMode;
+            replacement.root.visible = existing.root.visible;
+            const idx = this.fixtures.indexOf(existing);
+            if (idx >= 0) this.fixtures[idx] = replacement;
+            this.byKey.set(key, replacement);
+            this.group.remove(existing.root);
+            this.group.add(replacement.root);
+            existing.labelEl?.remove();
+            this.group.updateMatrixWorld(true);
+            this.syncWorldBasis(replacement, true);
+            this.onContentChanged?.();
+          },
+        }
+      );
+
+      mountGroup.add(gdtfBuilt.treeRoot);
+      gdtfAxes = gdtfBuilt.axes;
+      beamAnchor = gdtfBuilt.beamAnchor;
+      lensMesh = gdtfBuilt.lensMesh;
+      lensRadiusM = gdtfBuilt.lensRadiusM;
+
+      bbMinX = Math.min(-0.14, gdtfBuilt.bounds.min.x - 0.03);
+      bbMaxX = Math.max(0.14, gdtfBuilt.bounds.max.x + 0.03);
+      bbMinY = Math.min(-0.32, gdtfBuilt.bounds.min.y - 0.03);
+      bbMaxY = Math.max(0.04, gdtfBuilt.bounds.max.y + 0.03);
+      bbMinZ = Math.min(-0.14, gdtfBuilt.bounds.min.z - 0.03);
+      bbMaxZ = Math.max(0.14, gdtfBuilt.bounds.max.z + 0.03);
+    } else {
+      mountGroup.add(baseGroup);
+      baseGroup.add(yokeGroup);
+      yokeGroup.add(headGroup);
+      headGroup.add(beamAnchor);
+    }
+
+    if (usingGdtf) {
+      // Built above via articulated GDTF geometry tree
+    } else if (spec.category === 'moving_head' || spec.category === 'wash') {
       const isWash = spec.category === 'wash';
       // Canonical HUNG local frame: clamp/omega at y = 0, yoke & head hang along local -Y
       const baseW = phys?.widthM ?? (isWash ? 0.25 : 0.30);
@@ -716,17 +883,48 @@ export class FixtureRig {
 
       // 1. Mount + Base (merged per material for clean silhouette & minimal draw calls)
       const clampParts: THREE.BufferGeometry[] = [];
-      // Omega quick-lock bracket bar
+      // Omega quick-lock bracket bar + quarter-turn camlock pins
       clampParts.push(
-        transformed(new THREE.BoxGeometry(baseW * 0.62, 0.018, 0.055), 0, -0.009, 0)
+        transformed(new THREE.BoxGeometry(baseW * 0.72, 0.018, 0.056), 0, -0.009, 0)
       );
-      // C-clamp / half-coupler block gripping truss chord above y=0
-      clampParts.push(
-        transformed(new THREE.CylinderGeometry(0.032, 0.032, 0.036, 10), 0, 0.022, 0, Math.PI * 0.5, 0, 0)
-      );
-      clampParts.push(
-        transformed(new THREE.BoxGeometry(0.032, 0.028, 0.04), 0, 0.005, 0)
-      );
+      for (const cx of [-baseW * 0.26, baseW * 0.26]) {
+        // Forged dual trigger C-clamps gripping overhead truss chord
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.026, 0.028, 0.036), cx, 0.008, 0)
+        );
+        clampParts.push(
+          transformed(
+            new THREE.TorusGeometry(0.029, 0.0095, 6, 12, Math.PI * 1.55),
+            cx,
+            0.036,
+            0,
+            0,
+            Math.PI * 0.5,
+            -Math.PI * 0.28
+          )
+        );
+        // Clamp wingnut T-handle tightening bolt
+        clampParts.push(
+          transformed(new THREE.CylinderGeometry(0.0045, 0.0045, 0.036, 6), cx, 0.054, -0.024, Math.PI * 0.35, 0, 0)
+        );
+        clampParts.push(
+          transformed(new THREE.BoxGeometry(0.034, 0.007, 0.008), cx, 0.064, -0.036)
+        );
+        // Quick-lock omega camlock thumb pin
+        clampParts.push(
+          transformed(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 6), cx * 1.15, -0.018, 0)
+        );
+      }
+      // Braided steel safety bond cable looping from rear anchor eye up over truss chord
+      const safetyCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.46),
+        new THREE.Vector3(-baseW * 0.20, 0.022, -baseD * 0.56),
+        new THREE.Vector3(-baseW * 0.06, 0.072, -0.04),
+        new THREE.Vector3(baseW * 0.08, 0.058, 0.03),
+        new THREE.Vector3(baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.44),
+      ]);
+      clampParts.push(new THREE.TubeGeometry(safetyCurve, 12, 0.0032, 5, false));
+
       // Side carrying handles on base
       for (const side of [-1, 1]) {
         const hx = side * (baseW * 0.5 + 0.014);
@@ -743,6 +941,34 @@ export class FixtureRig {
       }
       const clampMesh = new THREE.Mesh(this.trackGeo(mergeParts(clampParts)), this.clampMat);
       mountGroup.add(clampMesh);
+
+      // Rigged powerCON + 5-pin DMX jumper whips curving cleanly from rear I/O panel up into truss
+      if (spec.mount === 'hung') {
+        const cableParts: THREE.BufferGeometry[] = [];
+        const pwrCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5),
+          new THREE.Vector3(-baseW * 0.26, -(0.018 + baseH * 0.52), -baseD * 0.68),
+          new THREE.Vector3(-baseW * 0.22, 0.02, -baseD * 0.58),
+          new THREE.Vector3(-baseW * 0.12, 0.075, -0.14),
+        ]);
+        const dmxCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(baseW * 0.20, -(0.018 + baseH * 0.44), -baseD * 0.5),
+          new THREE.Vector3(baseW * 0.25, -(0.018 + baseH * 0.55), -baseD * 0.66),
+          new THREE.Vector3(baseW * 0.20, 0.015, -baseD * 0.54),
+          new THREE.Vector3(baseW * 0.12, 0.072, -0.14),
+        ]);
+        cableParts.push(new THREE.TubeGeometry(pwrCurve, 10, 0.0062, 5, false));
+        cableParts.push(new THREE.TubeGeometry(dmxCurve, 10, 0.0046, 5, false));
+        const cableMesh = new THREE.Mesh(this.trackGeo(mergeParts(cableParts)), this.cableMat);
+        mountGroup.add(cableMesh);
+
+        // powerCON blue connector boot at rear panel socket
+        const bootGeo = this.trackGeo(new THREE.CylinderGeometry(0.010, 0.011, 0.032, 8));
+        bootGeo.rotateX(Math.PI * 0.5);
+        const bootMesh = new THREE.Mesh(bootGeo, this.powerConMat);
+        bootMesh.position.set(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5 - 0.015);
+        mountGroup.add(bootMesh);
+      }
 
       // Sculpted two-tier base chassis (upper box + tapered lower shroud)
       const baseChassisParts: THREE.BufferGeometry[] = [];
@@ -1328,10 +1554,6 @@ export class FixtureRig {
     selectionOutline.renderOrder = 999;
     root.add(selectionOutline);
 
-    const pickKey: FixtureKey = {
-      fixtureId: spec.fixtureId,
-      member: spec.member,
-    };
     root.traverse((obj) => {
       obj.userData.fixtureKey = pickKey;
     });
@@ -1354,7 +1576,7 @@ export class FixtureRig {
       yokeGroup,
       headGroup,
       frontArrow,
-      lensMesh,
+      lensMesh: lensMesh!,
       lensMaterial,
       pixelMaterials,
       beamAnchor,
@@ -1364,6 +1586,8 @@ export class FixtureRig {
       worldDir: new THREE.Vector3(0, -1, 0),
       worldRight: new THREE.Vector3(1, 0, 0),
       lensRadiusM,
+      gdtfAxes,
+      usingGdtf,
       strobePhase: 0,
       poseDirty: true,
       labelEl,

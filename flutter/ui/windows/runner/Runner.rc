@@ -95,7 +95,11 @@ BEGIN
             VALUE "InternalName", "sx_studio" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 XSV Productions. All rights reserved." "\0"
             VALUE "OriginalFilename", "sx_studio.exe" "\0"
+#ifdef _DEBUG
+            VALUE "ProductName", "SX Studio Debug" "\0"
+#else
             VALUE "ProductName", "SX Studio" "\0"
+#endif
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

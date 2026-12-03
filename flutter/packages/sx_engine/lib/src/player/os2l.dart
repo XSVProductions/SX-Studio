@@ -17,11 +17,12 @@ class Os2lListener {
 
   /// Listens on [port]. With [announce], tells the network about it through
   /// Bonjour as `_os2l._tcp`, like ShowXpress does, so VirtualDJ finds it.
+  /// A local test can set [loopbackOnly] to accept just local senders.
   /// Never throws: a problem ends up in [err].
-  static Future<Os2lListener> start(int port, {required bool announce, required void Function(String json) onMessage}) async {
+  static Future<Os2lListener> start(int port, {required bool announce, required void Function(String json) onMessage, bool loopbackOnly = false}) async {
     final l = Os2lListener._(onMessage);
     try {
-      l._server = await _bind(port);
+      l._server = loopbackOnly ? await ServerSocket.bind(InternetAddress.loopbackIPv4, port) : await _bind(port);
     } on SocketException {
       l.err = 'port $port is in use';
       return l;

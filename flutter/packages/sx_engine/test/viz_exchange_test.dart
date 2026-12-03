@@ -68,6 +68,85 @@ void main() {
     expect(() => VizExchangeArchive([1, 2, 3]), throwsFormatException);
   });
 
+  test('carries selected GDTF mesh pivots, channel links, authored rest and beam to scene metadata', () {
+    const articulated = '''
+<GDTF DataVersion="1.2"><FixtureType Name="Articulated">
+  <Models>
+    <Model Name="Stand" File="base" Length="0.5" Width="0.4" Height="0.2"/>
+    <Model Name="Fork" File="yoke" Length="0.4" Width="0.1" Height="0.3"/>
+    <Model Name="Can" File="head" Length="0.2" Width="0.4" Height="0.3"/>
+    <Model Name="Marker" PrimitiveType="Sphere" Length="0.02" Width="0.02" Height="0.02"/>
+  </Models>
+  <Geometries>
+    <Geometry Name="OtherMode"/>
+    <Geometry Name="Base" Model="Stand">
+      <Axis Name="Outer" Model="Fork" Position="{1,0,0,0.1}{0,1,0,0.2}{0,0,1,-0.3}{0,0,0,1}">
+        <Axis Name="Inner" Model="Can" Position="{0,-1,0,0}{1,0,0,0}{0,0,1,-0.15}{0,0,0,1}">
+          <GeometryReference Name="LensAssembly" Geometry="Optics" Model="Marker" Position="{1,0,0,0}{0,1,0,-0.05}{0,0,1,0}{0,0,0,1}"/>
+        </Axis>
+      </Axis>
+    </Geometry>
+    <Geometry Name="Optics">
+      <Beam Name="InternalGlow" BeamType="Glow"/>
+      <Beam Name="Lens" Position="{1,0,0,0}{0,1,0,0}{0,0,1,-0.2}{0,0,0,1}"/>
+      <GeometryReference Name="Cycle" Geometry="Optics"/>
+    </Geometry>
+  </Geometries>
+  <DMXModes>
+    <DMXMode Name="Other" Geometry="OtherMode"/>
+    <DMXMode Name="Moving" Geometry="Base"><DMXChannels>
+      <DMXChannel Geometry="Outer" Offset="1" InitialFunction="Outer.Pan.Move">
+        <LogicalChannel Attribute="Pan"><ChannelFunction Name="Unused" Attribute="Pan" Default="128/1"/>
+          <ChannelFunction Name="Move" Attribute="Pan" Default="64/1" PhysicalFrom="-270" PhysicalTo="270"/></LogicalChannel>
+      </DMXChannel>
+      <DMXChannel Geometry="Inner" Offset="2" Default="128/1">
+        <LogicalChannel Attribute="Tilt"><ChannelFunction Name="Move" PhysicalFrom="135" PhysicalTo="-135"/></LogicalChannel>
+      </DMXChannel>
+    </DMXChannels></DMXMode>
+  </DMXModes>
+</FixtureType></GDTF>
+''';
+    String ref(String digit) => 'upload/${digit * 32}.glb';
+    final archive = VizExchangeArchive(_zip({'description.xml': utf8.encode(articulated)}));
+    final fixture = VizGdtf.read(archive, mode: 'Moving', meshes: {'base': ref('a'), 'yoke': ref('b'), 'head': ref('c')});
+    final profile = VizProfile.parse('moving', ['Channel = pan', 'Channel = tilt'], gdtf: fixture);
+    final root = profile.modelJson('moving').obj('gdtf').obj('geometry');
+    final pan = root.list('children', (j) => j).single;
+    final tilt = pan.list('children', (j) => j).single;
+    final assembly = tilt.list('children', (j) => j).single;
+    final [glow, lens] = assembly.list('children', (j) => j);
+    expect(root.str('name'), 'Base');
+    expect(root['size'], [.5, .2, .4]);
+    expect([root.str('modelRef'), pan.str('modelRef'), tilt.str('modelRef')], [ref('a'), ref('b'), ref('c')]);
+    expect(pan['position'], [.1, -.3, -.2]);
+    expect(pan.obj('axis'), {
+      'channel': 'pan',
+      'direction': [0, 1, 0],
+      'restDeg': -profile.panRange / 4,
+    });
+    expect(tilt.obj('axis'), {
+      'channel': 'tilt',
+      'direction': [-1, 0, 0],
+      'restDeg': 0,
+    });
+    final rotation = tilt['rotation'] as List;
+    expect(rotation[1], closeTo(math.sqrt(.5), 1e-9));
+    expect(assembly.str('primitive'), 'Sphere');
+    expect(assembly['position'], [0, 0, .05]);
+    expect(glow.containsKey('beamDirection'), isFalse);
+    expect(lens['position'], [0, -.2, 0]);
+    expect(lens['beamDirection'], [0, -1, 0]);
+    expect(VizGdtf.read(archive).geometry!.toJson(panRange: 0, tiltRange: 0)['name'], 'OtherMode');
+  });
+
+  test('retains profile optics when authored GDTF geometry is unusable', () {
+    final invalid = _device.replaceFirst('Name="Root" Model="Base"', 'Name="Root" Model="Base" Position="{oops}"');
+    final fixture = VizGdtf.read(VizExchangeArchive(_zip({'description.xml': utf8.encode(invalid)})));
+    final model = VizProfile.parse('test', _profile, gdtf: fixture).modelJson('test');
+    expect(model.obj('gdtf').containsKey('geometry'), isFalse);
+    expect(model.obj('gdtf').number('beamAngleDeg'), 19);
+  });
+
   test('MVR matrices preserve proper orientation, scale and metres through nested coordinates', () {
     final group = VizMvrMatrix.read('{1,0,0}{0,1,0}{0,0,1}{1500,-2500,3000}');
     final u = math.sqrt(.5);
@@ -103,6 +182,16 @@ void main() {
     expect(profile.str('source'), 'gdtf');
     expect(profile.obj('gdtf').number('weightKg'), 12.5);
     expect(profile.number('maxBeamDeg'), 45);
+    final geometry = profile.obj('gdtf').obj('geometry');
+    expect(geometry.str('name'), 'Root');
+    expect(geometry.str('modelRef'), profile.obj('gdtf').obj('meshes').str('base'));
+    expect(geometry.list('children', (j) => j).single['beamDirection'], [0, -1, 0]);
+    final http = HttpClient();
+    addTearDown(() => http.close(force: true));
+    final asset = await (await http.getUrl(Uri.parse('http://127.0.0.1:${engine.port}/viz/models/${geometry.str('modelRef').split('/').last}'))).close();
+    expect(asset.statusCode, 200);
+    expect(asset.headers.contentType?.mimeType, 'model/gltf+json');
+    expect(await utf8.decoder.bind(asset).join(), _asset);
 
     const thirdParty = '''
 <GeneralSceneDescription verMajor="1" verMinor="6" provider="Test" providerVersion="1">

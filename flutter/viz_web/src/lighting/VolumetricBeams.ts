@@ -91,6 +91,27 @@ export function computePrismFacetDirections(
   return out;
 }
 
+/**
+ * Pure optical lateral chromatic dispersion tint for multi-facet glass prisms
+ * and crisp dichroic beam edges. Outer rim shifts slightly warm (red),
+ * inner edge shifts cool (blue-violet), preserving overall luminance.
+ */
+export function computePrismDispersionRgb(
+  radialEdgeBias: number,
+  prismFacets: number,
+  edgeSoftness: number
+): [number, number, number] {
+  const soft = Math.max(0, Math.min(1, edgeSoftness));
+  const bias = Math.max(-1, Math.min(1, radialEdgeBias));
+  const prismBoost = prismFacets > 1.5 ? 0.22 : 0.08;
+  const strength = prismBoost * (1 - soft * 0.72) * bias;
+  return [
+    Math.max(0.65, Math.min(1.35, 1 + strength)),
+    1,
+    Math.max(0.65, Math.min(1.35, 1 - strength)),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Instanced volumetric shaft shader (Lite + Balanced):
 // ONE single draw call for all active fixture beams AND all prism sub-shafts.
@@ -232,13 +253,13 @@ void main() {
   int shadowTile = int( floor( vOptics.x + 0.5 ) );
   float edgeSoftness = clamp( vOptics.y, 0.0, 1.0 );
 
-  // Clip cleanly at room interior walls, floor and ceiling with a tight 8 cm feather
-  // so beams meet their dance-floor light spots without floating gaps.
+  // Clip cleanly at room interior walls, floor and ceiling with a silky 36 cm melt
+  // so beams blend seamlessly into bright floor/wall pools without a plastic ring lip.
   vec3 dMin = worldPos - uRoomMin;
   vec3 dMax = uRoomMax - worldPos;
   float minEdge = min( min( min( dMin.x, dMin.y ), dMin.z ), min( min( dMax.x, dMax.y ), dMax.z ) );
   if ( minEdge <= -0.015 ) discard;
-  float roomFade = smoothstep( -0.015, 0.08, minEdge );
+  float roomFade = pow( smoothstep( -0.015, 0.36, minEdge ), 0.85 );
 
   vec3 toFrag = worldPos - cameraPosition;
   float fragDist = length( toFrag );
@@ -289,52 +310,59 @@ void main() {
     if ( shadowVis <= 0.01 ) discard;
   }
 
-  // Hard optical beam boundary vs soft/frosted wash plume driven by edgeSoftness
-  float edgeInner = mix( 0.92, 0.22, edgeSoftness );
+  // Velvety two-zone optical beam profile (crisp collimated core + Gaussian haze shoulder)
+  float edgeInner = mix( 0.74, 0.16, edgeSoftness );
   float crispEdge = smoothstep( 1.0, edgeInner, normR );
-  float solidWall = mix( pow( chord, mix( 0.42, 1.28, edgeSoftness ) ), crispEdge, mix( 0.72, 0.24, edgeSoftness ) );
-  float axialCore = pow( chord, max( 1.9, corePower * mix( 1.02, 1.52, edgeSoftness ) ) );
+  float gaussShoulder = exp( -normR * normR * mix( 2.1, 3.8, edgeSoftness ) );
+  float solidWall = mix( pow( chord, mix( 0.58, 1.38, edgeSoftness ) ) * gaussShoulder, crispEdge * ( 0.45 + 0.55 * gaussShoulder ), mix( 0.58, 0.22, edgeSoftness ) );
+  float axialCore = pow( chord, max( 2.2, corePower * mix( 1.08, 1.56, edgeSoftness ) ) );
 
   // Calibrated inverse-square photometric falloff along throw length (hot near lens, true 1/d^2 taper)
-  float lengthCoreFalloff = 1.0 / ( 0.48 + 0.22 * zEval + 0.045 * zEval * zEval );
-  float profile = solidWall * mix( 0.68, 0.56, edgeSoftness ) + axialCore * ( 0.48 + 0.85 * lengthCoreFalloff );
+  float lengthCoreFalloff = 1.0 / ( 0.44 + 0.24 * zEval + 0.052 * zEval * zEval );
+  float profile = solidWall * mix( 0.64, 0.54, edgeSoftness ) + axialCore * ( 0.46 + 0.92 * lengthCoreFalloff );
 
   // Conservation of flux along the shaft: brightness falls smoothly as beam cross-section expands
   float widthRatio = clamp( lensR / max( localR, lensR ), 0.0, 1.0 );
-  float widthFalloff = pow( widthRatio, 0.52 );
+  float widthFalloff = pow( widthRatio, 0.54 );
   float tipFade = smoothstep( 0.0, 0.03, zEval );
   float rangeFade = pow( clamp( 1.0 - zFrac * zFrac, 0.0, 1.0 ), 0.85 );
   float camNearFade = smoothstep( 0.22, 1.05, fragDist );
 
   // Henyey-Greenstein forward scattering in haze (looking toward rig brightens shafts)
   float cosView = dot( rd, dir );
-  float g = 0.48;
-  float hg = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.09 ), 1.5 ) );
-  float scatter = mix( 0.76, 1.52, clamp( hg * 1.65, 0.0, 1.0 ) );
+  float g = 0.60;
+  float hg = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.07 ), 1.5 ) );
+  float scatter = mix( 0.72, 1.68, clamp( hg * 1.55, 0.0, 1.0 ) );
 
-  // Multi-octave slow drifting volumetric haze turbulence
-  float modFactor = 1.0;
+  // Height-stratified + multi-octave slow drifting volumetric haze turbulence
+  float heightStrat = mix( 1.16, 0.78, smoothstep( 0.25, max( uRoomMax.y - 0.25, 1.0 ), worldPos.y ) );
+  float modFactor = heightStrat;
   if ( uUseNoise > 0.5 ) {
-    vec3 np1 = worldPos * 0.30 + vec3( uTime * 0.048, uTime * 0.022, -uTime * 0.032 );
-    vec3 np2 = worldPos * 0.64 + vec3( -uTime * 0.028, uTime * 0.038, uTime * 0.024 );
-    float drift = noise3( np1 ) * 0.66 + noise3( np2 ) * 0.34;
-    float driftDepth = mix( 0.16, 0.34, clamp( uHaze, 0.0, 1.0 ) );
+    vec3 np1 = worldPos * 0.24 + vec3( uTime * 0.044, uTime * 0.018, -uTime * 0.030 );
+    vec3 np2 = worldPos * 0.68 + vec3( -uTime * 0.028, uTime * 0.036, uTime * 0.024 );
+    float drift = noise3( np1 ) * 0.62 + noise3( np2 ) * 0.38;
+    float driftDepth = mix( 0.20, 0.42, clamp( uHaze, 0.0, 1.0 ) );
     modFactor *= mix( 1.0 - driftDepth, 1.0 + driftDepth, drift );
   }
 
   // Subtle angular gobo ray structure when a gobo is active without prism
   if ( goboStreak > 0.5 ) {
     float s = 0.5 + 0.5 * cos( ( angle + goboRot ) * 6.0 );
-    modFactor *= mix( 0.68, 1.18, s );
+    modFactor *= mix( 0.66, 1.20, s );
   }
 
   float splitMix = vColorA.w;
   float split = splitMix > 0.01 ? smoothstep( -0.22, 0.22, cos( angle ) ) * clamp( splitMix * 2.0, 0.0, 1.0 ) : 0.0;
   vec3 baseCol = mix( vColorA.rgb, vColorB.rgb, split );
+  // Subtle dichroic edge dispersion on crisp profiles & prism shafts
+  float edgeRim = smoothstep( 0.68, 0.98, normR ) * ( 1.0 - edgeSoftness * 0.72 );
+  float dispSign = sin( angle + goboRot );
+  baseCol *= vec3( 1.0 + edgeRim * dispSign * 0.14, 1.0, 1.0 - edgeRim * dispSign * 0.14 );
 
-  // White-hot discharge-lamp core near the lens transitioning to saturated beam color down the shaft
-  float hotCore = pow( chord, 4.0 ) * clamp( lengthCoreFalloff * 0.62, 0.0, 0.82 ) * clamp( 0.6 + vCollimation * 0.25, 0.5, 1.2 ) * mix( 1.0, 0.55, edgeSoftness );
-  vec3 col = mix( baseCol, vec3( 1.0 ), clamp( hotCore * 0.62, 0.0, 0.68 ) ) + baseCol * ( hotCore * 0.28 );
+  // Incandescent white-hot core confined near lens aperture so mid/far shafts stay richly saturated
+  float nearLens = smoothstep( 3.2, 0.22, zEval );
+  float hotCore = pow( chord, 4.4 ) * nearLens * clamp( 0.58 + vCollimation * 0.24, 0.5, 1.15 ) * mix( 1.0, 0.48, edgeSoftness );
+  vec3 col = mix( baseCol, vec3( 1.0 ), clamp( hotCore * 0.52, 0.0, 0.52 ) ) + baseCol * ( hotCore * 0.36 );
 
   float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 1.12 );
   float alpha = vColorB.w * hazeCurve * uTierGain * profile * widthFalloff * tipFade * rangeFade * roomFade * camNearFade * scatter * modFactor * shadowVis;
@@ -372,11 +400,11 @@ void main() {
   float viewAlign = smoothstep( cosCone - 0.42, min( 0.995, cosCone + 0.22 ), facing );
   float directGlare = pow( max( facing, 0.0 ), 5.0 );
 
-  // Subtle compact halo off-axis; bursts into crisp optical flare when head faces camera
-  float dynScale = aFlarePosScale.w * mix( 0.42, 1.38 + directGlare * 0.55 * uUltraFlare, viewAlign );
+  // Luminous corona off-axis; blossoms into crisp optical starburst + anamorphic flare facing camera
+  float dynScale = aFlarePosScale.w * mix( 0.52, 1.52 + directGlare * 0.62 * uUltraFlare, viewAlign );
   vColor = aFlareColorAlpha.rgb;
-  vAlpha = aFlareColorAlpha.a * mix( 0.22, 1.0 + directGlare * 1.15 * uUltraFlare, viewAlign );
-  vFacing = viewAlign * ( 0.35 + 0.65 * directGlare );
+  vAlpha = aFlareColorAlpha.a * mix( 0.34, 1.05 + directGlare * 1.25 * uUltraFlare, viewAlign );
+  vFacing = viewAlign * ( 0.38 + 0.62 * directGlare );
 
   vec3 camRight = vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] );
   vec3 camUp = vec3( viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] );
@@ -400,21 +428,22 @@ void main() {
   float r = length( p );
   if ( r >= 1.0 ) discard;
 
-  // Blazing optical core + soft atmospheric halo
-  float core = exp( -r * r * 34.0 );
-  float halo = pow( max( 0.0, 1.0 - r ), 2.6 ) * 0.52;
+  // Blazing optical core + soft atmospheric corona halo + subtle chromatic ring
+  float core = exp( -r * r * 38.0 );
+  float halo = pow( max( 0.0, 1.0 - r ), 2.9 ) * 0.58;
+  float ring = exp( -pow( ( r - 0.34 ) * 9.5, 2.0 ) ) * 0.14 * vFacing;
 
   float rays = 0.0;
   float streak = 0.0;
-  if ( uUltraFlare > 0.5 && vFacing > 0.08 ) {
-    // 6-point camera-aperture diffraction starburst + subtle anamorphic horizontal streak
+  if ( uUltraFlare > 0.5 && vFacing > 0.06 ) {
+    // 6-point camera-aperture diffraction starburst + delicate anamorphic horizontal streak
     float ang = atan( p.y, p.x );
-    float star6 = pow( abs( cos( ang * 3.0 ) ), 18.0 );
-    rays = star6 * pow( max( 0.0, 1.0 - r ), 1.7 ) * 0.72 * vFacing;
-    streak = exp( -abs( p.y ) * 22.0 ) * pow( max( 0.0, 1.0 - abs( p.x ) ), 1.6 ) * 0.45 * vFacing;
+    float star6 = pow( abs( cos( ang * 3.0 ) ), 22.0 );
+    rays = star6 * pow( max( 0.0, 1.0 - r ), 1.9 ) * 0.78 * vFacing;
+    streak = exp( -abs( p.y ) * 26.0 ) * pow( max( 0.0, 1.0 - abs( p.x ) ), 1.8 ) * 0.52 * vFacing;
   }
 
-  float mask = core * 1.45 + halo + rays + streak;
+  float mask = core * 1.55 + halo + ring + rays + streak;
   float a = mask * vAlpha;
   if ( a <= 0.001 ) discard;
 
@@ -648,18 +677,18 @@ void main() {
   const int STEPS = 32;
   float stepLen = ( tEnd - tStart ) / float( STEPS );
 
-  // Henyey-Greenstein forward scattering phase
+  // Henyey-Greenstein forward scattering phase (stronger cinematic backlight glow in haze)
   float cosView = dot( rd, beamDir );
-  float g = 0.52;
-  float phase = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.06 ), 1.5 ) );
-  phase = mix( 0.28, phase, 0.64 );
+  float g = 0.62;
+  float phase = ( 1.0 - g * g ) / ( 12.56637 * pow( max( 1.0 + g * g - 2.0 * g * cosView, 0.055 ), 1.5 ) );
+  phase = mix( 0.26, phase, 0.72 );
 
   float effectiveOuterTan = prismFacets > 1.5 ? tanOuter * 0.80 : tanOuter;
   float lensR = prismFacets > 1.5 ? uLensRadius * 0.68 : uLensRadius;
   float edgeSoftness = clamp( t7.z, 0.0, 1.0 );
-  // Hard optical edge holds razor-crisp boundary (0.93); soft/frost feathers deeply (0.20)
-  float edgeSharpness = mix( 0.93, 0.20, edgeSoftness );
-  float coreExp = mix( 1.9, 3.4, edgeSoftness );
+  // Velvety optical beam edge: distinct collimated profile (0.76) vs plush wash (0.16), zero plastic rim
+  float edgeSharpness = mix( 0.76, 0.16, edgeSoftness );
+  float coreExp = mix( 2.1, 3.6, edgeSoftness );
 
   vec3 accum = vec3( 0.0 );
   for ( int s = 0; s < STEPS; s++ ) {
@@ -679,6 +708,7 @@ void main() {
 
     float mask = 0.0;
     float coreEnergy = 0.0;
+    float dispAccum = 0.0;
     if ( prismFacets > 1.5 ) {
       int facets = int( clamp( prismFacets + 0.5, 2.0, 8.0 ) );
       float gain = 1.0 / pow( float( facets ), 0.48 );
@@ -700,8 +730,13 @@ void main() {
           float gVal = mix( 0.56, 1.0, sampleGobo( fpAngle, effectiveOuterTan, t5, t6.x, focusLod ) );
           float rNorm = clamp( rXY / max( localOuterR, 0.008 ), 0.0, 1.0 );
           float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
-          mask += spot * ( mix( 0.82, 0.56, edgeSoftness ) + mix( 0.58, 0.82, edgeSoftness ) * axialCore ) * gVal * gain;
+          float fW = spot * ( mix( 0.82, 0.56, edgeSoftness ) + mix( 0.58, 0.82, edgeSoftness ) * axialCore ) * gVal * gain;
+          mask += fW;
           coreEnergy += axialCore * spot * gain;
+          // Radial prism chromatic dispersion: outer side shifts warm (red), inner shifts cool (blue-violet)
+          float fLen = length( fCenter );
+          float radialAlign = fLen > 0.0005 && rXY > 0.0005 ? dot( fpXY / rXY, fCenter / fLen ) : 0.0;
+          dispAccum += radialAlign * smoothstep( 0.42, 0.98, rNorm ) * fW;
         }
       }
     } else {
@@ -713,6 +748,8 @@ void main() {
         float axialCore = pow( max( 0.0, 1.0 - rNorm * rNorm ), coreExp );
         mask = spot * ( mix( 0.82, 0.52, edgeSoftness ) + mix( 0.62, 0.92, edgeSoftness ) * axialCore ) * gVal;
         coreEnergy = axialCore * spot;
+        // Subtle dichroic fringe on crisp gobo/spot outer perimeter
+        dispAccum = smoothstep( 0.72, 0.98, rNorm ) * ( 1.0 - edgeSoftness ) * 0.35 * mask;
       }
     }
     if ( mask <= 0.002 ) continue;
@@ -728,21 +765,27 @@ void main() {
     float lengthCoreFalloff = 1.0 / ( 0.42 + 0.22 * zAxis + 0.044 * zAxis * zAxis );
     float atten = clamp( 1.0 - rSq * rSq, 0.0, 1.0 ) * ( 0.35 + 1.05 * lengthCoreFalloff ) / ( 0.12 + crossWidth * crossWidth * 2.4 + 0.018 * dist );
 
-    // Multi-octave slow drifting volumetric haze clouds
-    vec3 np1 = p * 0.28 + vec3( uTime * 0.045, uTime * 0.022, -uTime * 0.032 );
-    vec3 np2 = p * 0.62 + vec3( -uTime * 0.026, uTime * 0.036, uTime * 0.022 );
-    float drift = noise3( np1 ) * 0.66 + noise3( np2 ) * 0.34;
-    float driftAmp = mix( 0.14, 0.34, clamp( uHaze, 0.0, 1.0 ) );
-    float density = mix( 1.0 - driftAmp, 1.0 + driftAmp, drift );
+    // Height-stratified + multi-octave slow drifting volumetric haze clouds (billowing 3m + fine 1.1m wisps)
+    float heightStrat = mix( 1.18, 0.74, smoothstep( 0.25, max( uRoomMax.y - 0.25, 1.0 ), p.y ) );
+    vec3 np1 = p * 0.24 + vec3( uTime * 0.042, uTime * 0.018, -uTime * 0.030 );
+    vec3 np2 = p * 0.68 + vec3( -uTime * 0.026, uTime * 0.034, uTime * 0.022 );
+    float drift = noise3( np1 ) * 0.62 + noise3( np2 ) * 0.38;
+    float driftAmp = mix( 0.22, 0.44, clamp( uHaze, 0.0, 1.0 ) );
+    float density = mix( 1.0 - driftAmp, 1.0 + driftAmp, drift ) * heightStrat;
 
     float splitF = t3.w > 0.01 ? smoothstep( -tanOuter * 0.15, tanOuter * 0.15, localProj.x ) * clamp( t3.w * 2.0, 0.0, 1.0 ) : 0.0;
     vec3 baseCol = mix( t3.rgb, t4.rgb, splitF );
-    // Subtle white-hot incandescent core near the fixture lens tapering to pure saturated beam color
-    float hotWhite = clamp( coreEnergy * lengthCoreFalloff * 0.62, 0.0, 0.65 );
+    // Apply optical chromatic dispersion across prism facets and crisp dichroic edges
+    float dispBias = clamp( dispAccum / max( mask, 0.005 ), -1.0, 1.0 );
+    float dispScale = ( prismFacets > 1.5 ? 0.24 : 0.10 ) * ( 1.0 - edgeSoftness * 0.72 ) * dispBias;
+    baseCol *= vec3( 1.0 + dispScale, 1.0, 1.0 - dispScale );
+    // Keep rich chromatic color along the shaft; confine incandescent white core tightly near the lens
+    float nearLens = smoothstep( 3.2, 0.24, zAxis );
+    float hotWhite = clamp( pow( coreEnergy, 1.3 ) * nearLens * 0.48, 0.0, 0.50 );
     vec3 col = mix( baseCol, vec3( 1.0 ), hotWhite );
 
-    // Soft contact fade near solid scene geometry so shafts melt into floor/wall pools
-    float contactFade = smoothstep( 0.0, 0.14, tScene - t );
+    // Silky contact melt near solid floor/walls so volumetric shafts blend smoothly into bright floor pools
+    float contactFade = pow( smoothstep( 0.0, 0.42, tScene - t ), 0.85 );
     accum += col * ( intensity * atten * mask * sh * density * contactFade * stepLen );
   }
 

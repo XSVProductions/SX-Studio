@@ -33,11 +33,14 @@ const configMod = await loadTsModule('src/config.ts');
 const aimMod = await loadTsModule('src/tools/AimTool.ts');
 const flyMod = await loadTsModule('src/tools/FlythroughRig.ts');
 const recMod = await loadTsModule('src/tools/RecorderTools.ts');
+const gdtfMod = await loadTsModule('src/scene/GdtfFixtureBuilder.ts');
+const venueMatMod = await loadTsModule('src/scene/VenueMaterials.ts');
 const venueObjectsMod = await loadTsModule('src/scene/VenueObjects.ts');
 
 const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
+const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 
 let passed = 0;
 let failed = 0;
@@ -1783,6 +1786,14 @@ runTest('G8 atmosphere: hazer fixture detection, fluid haze integration, and atm
   }
   assert.equal(ctrl.hazerAuto, true);
   assert.ok(ctrl.hazerDensity > 0.4, `expected auto haze resume > 0.4, got ${ctrl.hazerDensity}`);
+
+  ctrl = { ...ctrl, hazerDensity: 0 };
+  let displayedHaze = 0;
+  for (let i = 0; i < 30; i++) {
+    ctrl = atmosMod.stepHazerControl(ctrl, { found: 1, output: 0.12 }, 1 / 30, displayedHaze);
+    if (ctrl.hazeDriven) displayedHaze = ctrl.hazerDensity;
+  }
+  assert.ok(displayedHaze > 0.025, 'accumulates and displays small changes from a low-output hazer');
 });
 
 runTest('Merged venue scene keeps MVR model origins and promotes placed LED walls', () => {
@@ -1810,6 +1821,335 @@ runTest('Merged venue scene keeps MVR model origins and promotes placed LED wall
   assert.deepEqual(ledMod.resolveVenueScreens(scene.objects, [explicit]).screens, [explicit]);
   const hidden = scene.objects.map((obj) => obj.id === 'wall' ? { ...obj, visible: false } : obj);
   assert.equal(ledMod.resolveVenueScreens(hidden, [explicit]).screens[0].visible, false);
+});
+
+runTest('G9 GDTF fixtures: modelRef validation, articulated pan/tilt pivots, beam origin, restDeg, and procedural fallback', () => {
+  // 1. Strict modelRef validation (upload/<id>.glb|.gltf and /viz/models/ only)
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/head_mesh.glb'), '/viz/models/head_mesh.glb');
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/base.gltf'), '/viz/models/base.gltf');
+  assert.equal(gdtfMod.resolveGdtfModelRef('/viz/models/yoke.glb'), '/viz/models/yoke.glb');
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/../secret.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('https://evil.example/head.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('//evil.example/head.glb'), null);
+  assert.equal(gdtfMod.resolveGdtfModelRef('upload/bad.obj'), null);
+
+  // 2. Usable GDTF geometry detection
+  assert.equal(gdtfMod.hasUsableGdtfGeometry(null), false);
+  assert.equal(
+    gdtfMod.hasUsableGdtfGeometry({
+      name: 'Empty',
+      position: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      primitive: 'Undefined',
+      children: [],
+    }),
+    false
+  );
+
+  // 3. Full articulated GDTF fixture tree (Base -> Yoke pan -> Head tilt -> Beam origin)
+  const gdtfTree = {
+    name: 'Base',
+    position: [0, 0, 0],
+    rotation: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+    primitive: 'Base1_1',
+    size: [0.34, 0.12, 0.28],
+    children: [
+      {
+        name: 'Yoke',
+        position: [0, -0.12, 0],
+        rotation: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        primitive: 'Yoke',
+        size: [0.36, 0.26, 0.11],
+        axis: { channel: 'pan', direction: [0, 1, 0], restDeg: 0 },
+        children: [
+          {
+            name: 'Head',
+            position: [0, -0.24, 0],
+            rotation: [0, 0, 0, 1],
+            scale: [1, 1, 1],
+            primitive: 'Head',
+            size: [0.22, 0.36, 0.22],
+            axis: { channel: 'tilt', direction: [1, 0, 0], restDeg: 0 },
+            children: [
+              {
+                name: 'Beam',
+                position: [0, -0.18, 0],
+                rotation: [0, 0, 0, 1],
+                scale: [1, 1, 1],
+                size: [0.14, 0.01, 0.14],
+                beamDirection: [0, -1, 0],
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(gdtfMod.hasUsableGdtfGeometry(gdtfTree), true);
+
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    sceneRevision: 1,
+    scene: {
+      venueId: 'v1',
+      rigId: 'r1',
+      name: 'GDTF Test',
+      room: { width: 16, length: 20, height: 4.5, danceFloorWidth: 8, danceFloorLength: 8 },
+      structures: [],
+      models: [
+        {
+          id: 'm_gdtf',
+          name: 'GDTF Beam 350',
+          category: 'moving_head',
+          size: [0.34, 0.54, 0.28],
+          panRangeDeg: 540,
+          tiltRangeDeg: 270,
+          minBeamDeg: 4,
+          maxBeamDeg: 24,
+          maxFlux: 16,
+          rangeM: 18,
+          castsShadow: true,
+          throwsLight: true,
+          pixelCount: 1,
+          mixer: 'cmy',
+          source: 'gdtf',
+          wheel1: [],
+          wheel2: [],
+          gdtf: { name: 'GDTF Beam 350', mode: 'Standard', geometry: gdtfTree },
+        },
+        {
+          id: 'm_fallback',
+          name: 'Legacy Mover',
+          category: 'moving_head',
+          size: [0.3, 0.45, 0.26],
+          panRangeDeg: 540,
+          tiltRangeDeg: 270,
+          minBeamDeg: 6,
+          maxBeamDeg: 26,
+          maxFlux: 14,
+          rangeM: 16,
+          castsShadow: true,
+          throwsLight: true,
+          pixelCount: 1,
+          mixer: 'rgb',
+          source: 'fallback',
+          wheel1: [],
+          wheel2: [],
+        },
+      ],
+      fixtures: [
+        {
+          fixtureId: 'fx_gdtf',
+          member: 0,
+          name: 'GDTF Head 1',
+          modelId: 'm_gdtf',
+          address: 1,
+          groups: [],
+          position: [0, 3.5, 2.0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: true,
+        },
+        {
+          fixtureId: 'fx_fb',
+          member: 0,
+          name: 'Fallback Head 2',
+          modelId: 'm_fallback',
+          address: 20,
+          groups: [],
+          position: [2, 3.5, 2.0],
+          rotation: [0, 0, 0, 1],
+          placement: 'placed',
+          visible: true,
+        },
+      ],
+      focusPoints: [],
+      cameras: [],
+      diagnostics: [],
+    },
+  });
+
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures(adapted.fixtures);
+  const fxGdtf = rig.byKey.get('fx_gdtf:0');
+  const fxFb = rig.byKey.get('fx_fb:0');
+  assert.ok(fxGdtf && fxFb);
+  assert.equal(fxGdtf.usingGdtf, true);
+  assert.equal(fxGdtf.gdtfAxes.length, 2);
+  assert.equal(fxFb.usingGdtf, false);
+  assert.equal(rig.getGdtfStats().gdtfFixtureCount, 1);
+
+  // Neutral pan=0, tilt=0 -> beam origin = (0, 3.5 - 0.12 - 0.24 - 0.18, 2.0) = (0, 2.96, 2.0), dir = (0, -1, 0)
+  assert.ok(Math.abs(fxGdtf.worldPos.x - 0) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.y - 2.96) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.z - 2.0) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldDir.y - -1) < 1e-4);
+
+  // Tilt +90 deg -> swings beam toward +Z front and pivots beam origin forward by +0.18m in Z
+  const stTilt = new Map([
+    ['fx_gdtf:0', { ...protocol.createDefaultFixtureState(), panRad: 0, tiltRad: Math.PI * 0.5, dimmer: 1 }],
+  ]);
+  rig.update(0, stTilt, true);
+  assert.ok(Math.abs(fxGdtf.worldDir.z - 1) < 1e-4, `expected dir +Z, got ${fxGdtf.worldDir.toArray()}`);
+  assert.ok(Math.abs(fxGdtf.worldPos.y - 3.14) < 1e-4);
+  assert.ok(Math.abs(fxGdtf.worldPos.z - 2.18) < 1e-4);
+
+  // Pan +90 deg + Tilt +90 deg -> swings beam toward +X
+  const stPanTilt = new Map([
+    ['fx_gdtf:0', { ...protocol.createDefaultFixtureState(), panRad: Math.PI * 0.5, tiltRad: Math.PI * 0.5, dimmer: 1 }],
+  ]);
+  rig.update(0, stPanTilt, true);
+  assert.ok(Math.abs(fxGdtf.worldDir.x - 1) < 1e-4, `expected dir +X, got ${fxGdtf.worldDir.toArray()}`);
+  assert.ok(Math.abs(fxGdtf.worldPos.x - 0.18) < 1e-4);
+
+  // restDeg offset: angle == restDeg produces identity rotation
+  const qRest = gdtfMod.computeAxisRotationQuaternion(
+    { channel: 'tilt', direction: [1, 0, 0], restDeg: 35 },
+    (35 * Math.PI) / 180,
+    { setFromAxisAngle(axis, angle) { return { axis: [axis.x, axis.y, axis.z], angle }; } }
+  );
+  assert.ok(Math.abs(qRest.angle) < 1e-6);
+});
+
+runTest('G10 polish: tier PBR/HDRI policy (Lite skips normal maps & HDRI) and dynamic floor bounce GI', () => {
+  // 1. Phone Lite policy protects WebGL2 texture units & FPS by skipping normal maps and HDRI
+  const litePol = venueMatMod.getPbrAssetPolicy('lite');
+  assert.equal(litePol.loadNormalMaps, false);
+  assert.equal(litePol.loadHdri, false);
+  const ultraPol = venueMatMod.getPbrAssetPolicy('ultra');
+  assert.equal(ultraPol.loadNormalMaps, true);
+  assert.equal(ultraPol.loadHdri, true);
+
+  // 2. Dynamic floor bounce GI weights downward beams strongly and stays neutral when dark
+  const darkBounce = stageLightMod.computeFloorBounceLight([]);
+  assert.equal(darkBounce.energy, 0);
+
+  const liveBounce = stageLightMod.computeFloorBounceLight([
+    {
+      intensity: 18,
+      colorA: [0.1, 0.75, 1.0],
+      colorB: [0.1, 0.75, 1.0],
+      splitMix: 0,
+      fixture: { worldDir: { x: 0, y: -0.95, z: 0.2 } },
+    },
+    {
+      intensity: 14,
+      colorA: [0.95, 0.2, 0.65],
+      colorB: [0.95, 0.2, 0.65],
+      splitMix: 0,
+      fixture: { worldDir: { x: 0.2, y: -0.9, z: -0.1 } },
+    },
+  ]);
+  assert.ok(liveBounce.energy > 0.2);
+  assert.ok(liveBounce.color[2] > 0.75, `expected vivid cyan/magenta blue bounce, got ${liveBounce.color}`);
+});
+
+runTest('switching to Lite drops a normal map that finishes loading after the switch', () => {
+  const priorWindow = globalThis.window;
+  const priorImage = globalThis.Image;
+  globalThis.window = {};
+  globalThis.Image = class {};
+  try {
+    const assets = new venueMatMod.VenuePbrAssetCache();
+    const pendingNormals = [];
+    assets.texLoader.load = (url, onLoaded) => {
+      if (url.endsWith('/normal.webp')) pendingNormals.push(onLoaded);
+    };
+    const material = { normalMap: null, normalScale: { set() {} } };
+    const options = { repeatX: 1, repeatY: 1 };
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'balanced', options);
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'lite', options);
+    assert.equal(pendingNormals.length, 1);
+    const normal = { repeat: { set() {} } };
+    pendingNormals[0](normal);
+    assert.equal(material.normalMap, null);
+    assets.applyToMaterial(material, 'wall_acoustic_fabric', 'balanced', options);
+    assert.equal(material.normalMap, normal);
+  } finally {
+    if (priorWindow === undefined) delete globalThis.window;
+    else globalThis.window = priorWindow;
+    if (priorImage === undefined) delete globalThis.Image;
+    else globalThis.Image = priorImage;
+  }
+});
+
+runTest('G11 polish: multi-bounce wall radiosity, prism chromatic dispersion, and presentation DoF/motion blur', () => {
+  // 1. Multi-bounce diffuse wall/drape radiosity separates left, right, and front wall colors
+  const darkWall = stageLightMod.computeWallRadiosity([], 18, 24);
+  assert.equal(darkWall.leftEnergy, 0);
+  assert.equal(darkWall.rightEnergy, 0);
+  assert.equal(darkWall.frontEnergy, 0);
+
+  const wallRad = stageLightMod.computeWallRadiosity(
+    [
+      {
+        intensity: 16,
+        colorA: [0.1, 0.45, 1.0],
+        colorB: [0.1, 0.45, 1.0],
+        splitMix: 0,
+        fixture: { worldPos: { x: -8.6, y: 0.2, z: 0 }, worldDir: { x: -0.1, y: 0.95, z: 0 } },
+      },
+      {
+        intensity: 16,
+        colorA: [1.0, 0.18, 0.55],
+        colorB: [1.0, 0.18, 0.55],
+        splitMix: 0,
+        fixture: { worldPos: { x: 8.6, y: 0.2, z: 0 }, worldDir: { x: 0.1, y: 0.95, z: 0 } },
+      },
+      {
+        intensity: 14,
+        colorA: [1.0, 0.72, 0.2],
+        colorB: [1.0, 0.72, 0.2],
+        splitMix: 0,
+        fixture: { worldPos: { x: 0, y: 0.3, z: 11.4 }, worldDir: { x: 0, y: 0.92, z: 0.25 } },
+      },
+    ],
+    18,
+    24
+  );
+  assert.ok(wallRad.leftEnergy > 0.2 && wallRad.leftColor[2] > 0.9, 'left wall should bounce blue');
+  assert.ok(wallRad.rightEnergy > 0.2 && wallRad.rightColor[0] > 0.9, 'right wall should bounce magenta-red');
+  assert.ok(wallRad.frontEnergy > 0.15 && wallRad.frontColor[0] > 0.9 && wallRad.frontColor[1] > 0.65, 'front drape should bounce warm gold');
+
+  // 2. Prism chromatic dispersion separates outer (warm) vs inner (cool) spectral edges cleanly
+  const outerDisp = beamsMod.computePrismDispersionRgb(1.0, 3, 0.1);
+  const innerDisp = beamsMod.computePrismDispersionRgb(-1.0, 3, 0.1);
+  const softWashDisp = beamsMod.computePrismDispersionRgb(1.0, 1, 0.95);
+  assert.ok(outerDisp[0] > outerDisp[2] + 0.25, 'outer prism rim shifts warm red');
+  assert.ok(innerDisp[2] > innerDisp[0] + 0.25, 'inner prism rim shifts cool blue-violet');
+  assert.ok(Math.abs(softWashDisp[0] - softWashDisp[2]) < 0.08, 'soft wash suppresses chromatic fringe');
+
+  // 3. Presentation/Flythrough DoF + motion blur tier guardrails (Lite = zero cost, Ultra = full)
+  const liteCin = postMod.computeCinematicPostParams(true, 8.0, [0.05, 0.02], 'lite');
+  assert.equal(liteCin.dofStrength, 0);
+  assert.deepEqual(liteCin.motionVec, [0, 0]);
+
+  const balCin = postMod.computeCinematicPostParams(true, 8.0, [0.08, 0.0], 'balanced');
+  assert.equal(balCin.dofStrength, 0);
+  assert.ok(Math.hypot(balCin.motionVec[0], balCin.motionVec[1]) <= 0.01101, 'motion blur velocity clamped');
+
+  const ultraCin = postMod.computeCinematicPostParams(true, 9.5, [0.04, -0.02], 'ultra');
+  assert.equal(ultraCin.dofStrength, 1.0);
+  assert.equal(ultraCin.focusDistance, 9.5);
+  assert.ok(Math.hypot(ultraCin.motionVec[0], ultraCin.motionVec[1]) > 0.005);
+
+  const idleCin = postMod.computeCinematicPostParams(false, 9.5, [0.04, -0.02], 'ultra');
+  assert.equal(idleCin.dofStrength, 0);
+  assert.deepEqual(idleCin.motionVec, [0, 0]);
+
+  // 4. CC0 architectural people GLBs and PBR sets exist offline
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_man.glb')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/models/person_standing_woman.glb')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/metal_fixture_black/albedo.webp')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/materials/fabric_linen_drape/albedo.webp')));
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

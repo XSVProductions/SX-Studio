@@ -88,6 +88,35 @@ export interface WheelAppearance {
   splitMix: number;
 }
 
+export interface ProtocolGdtfAxis {
+  channel: 'pan' | 'tilt';
+  direction: Vec3;
+  restDeg?: number;
+}
+
+export interface ProtocolGdtfGeometryNode {
+  name: string;
+  position: Vec3;
+  rotation: Quaternion;
+  scale: Vec3;
+  modelRef?: string | null;
+  size?: Vec3 | null;
+  primitive?: string | null;
+  axis?: ProtocolGdtfAxis | null;
+  beamDirection?: Vec3 | null;
+  children?: ProtocolGdtfGeometryNode[];
+}
+
+export interface ProtocolGdtfInfo {
+  name?: string;
+  mode?: string;
+  size?: Vec3;
+  kilograms?: number;
+  watts?: number;
+  meshes?: Record<string, string>;
+  geometry?: ProtocolGdtfGeometryNode | null;
+}
+
 export interface ProtocolFixtureModel {
   id: string;
   name: string;
@@ -106,6 +135,7 @@ export interface ProtocolFixtureModel {
   source: OpticsSourceKind;
   wheel1: WheelAppearance[];
   wheel2: WheelAppearance[];
+  gdtf?: ProtocolGdtfInfo | null;
 }
 
 export interface ProtocolStructure {
@@ -613,6 +643,7 @@ export interface FixtureSpec {
   locked?: boolean;
   pixelCount?: number;
   physical?: FixturePhysicalSpec;
+  gdtfGeometry?: ProtocolGdtfGeometryNode | null;
 }
 
 export interface FixtureDynamicState {
@@ -819,6 +850,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
             source: model.source,
           }
         : undefined,
+      gdtfGeometry: model?.gdtf?.geometry ?? null,
     };
   });
 

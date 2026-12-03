@@ -3,8 +3,15 @@ import { VizBridge } from './bridge';
 import { parseVizQueryConfig, stripTicketFromUrl } from './config';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
-import { PostPipeline } from './lighting/PostPipeline';
-import { StageLightSystem } from './lighting/StageLightSystem';
+import {
+  computeCinematicPostParams,
+  PostPipeline,
+} from './lighting/PostPipeline';
+import {
+  computeFloorBounceLight,
+  computeWallRadiosity,
+  StageLightSystem,
+} from './lighting/StageLightSystem';
 import { VolumetricBeams } from './lighting/VolumetricBeams';
 import {
   createMockVenueSpec,
@@ -160,6 +167,11 @@ class VizApp {
   private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
+  private readonly prevCamPos = new THREE.Vector3();
+  private readonly camDeltaVec = new THREE.Vector3();
+  private readonly camRightVec = new THREE.Vector3();
+  private readonly camUpVec = new THREE.Vector3();
+  private hasPrevCamPos = false;
   private picker: FixturePicker | null = null;
   private setupTools: SetupTools | null = null;
   private aimTool: AimTool | null = null;
@@ -409,6 +421,7 @@ class VizApp {
         mirrorBallSparkles: this.venueObjects?.getActiveSparkleCount() ?? 0,
         ledScreens: this.ledScreens?.getStats() ?? null,
         atmosphere: this.atmosphere?.getStats() ?? null,
+        gdtf: this.rig?.getGdtfStats() ?? null,
       }),
       forceContextLoss: () => this.triggerTestContextLoss(),
       setMockPhase: (phase: number | null) => {
@@ -571,19 +584,22 @@ class VizApp {
     );
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d111a);
-    this.sceneFog = new THREE.FogExp2(0x101624, 0.0055);
+    this.scene.background = new THREE.Color(0x080b11);
+    this.sceneFog = new THREE.FogExp2(0x080c14, 0.0055);
     this.scene.fog = this.sceneFog;
     this.updateAtmosphericFog();
     this.envMap = createVenueEnvironmentMap(this.renderer);
     this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.36 + this.ambient * 0.38;
+    this.scene.environmentIntensity = 0.16 + this.ambient * 0.18;
 
-    this.venue = new VenueScene(venueSpec);
+    this.venue = new VenueScene(venueSpec, this.tier);
     this.venue.setAmbient(this.ambient);
     this.scene.add(this.venue.group);
 
-    this.rig = new FixtureRig(this.labelsEl);
+    this.rig = new FixtureRig(this.labelsEl, () => {
+      if (this.venue) this.venue.sceneVersion++;
+      this.lightSystem?.shadowAtlas.invalidateAll();
+    });
     this.rig.loadFixtures(venueSpec.fixtures);
     this.rig.setLabelMode(this.labelMode);
     this.scene.add(this.rig.group);
@@ -807,7 +823,22 @@ class VizApp {
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
     if (this.venue) {
+      this.venue.setTier(nextTier);
+      this.rig?.applyPbrMaterials(this.venue.getPbrAssets(), nextTier);
       this.venueObjects?.setTier(nextTier, this.venue.getRoomBounds());
+      if (this.renderer && this.scene) {
+        if (nextTier !== 'lite') {
+          this.venue
+            .getPbrAssets()
+            .loadStudioHdri(this.renderer, nextTier, (hdrEnv) => {
+              if (this.scene && this.tier !== 'lite') {
+                this.scene.environment = hdrEnv;
+              }
+            });
+        } else if (this.envMap) {
+          this.scene.environment = this.envMap;
+        }
+      }
     }
     this.ledScreens?.setTier(nextTier);
     this.atmosphere?.setTier(nextTier);
@@ -1564,6 +1595,21 @@ class VizApp {
         this.lineMode
       );
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
+      const bounce = computeFloorBounceLight(this.lightSystem.activeSlots);
+      this.venue.applyFloorBounce(
+        bounce.color[0],
+        bounce.color[1],
+        bounce.color[2],
+        bounce.energy,
+        dt
+      );
+      const room = this.venue.getRoom();
+      const wallRad = computeWallRadiosity(
+        this.lightSystem.activeSlots,
+        room.width,
+        room.length
+      );
+      this.venue.applyWallRadiosity(wallRad, dt);
       this.venueObjects?.update(
         dt,
         this.lightSystem.activeSlots,
@@ -1611,6 +1657,33 @@ class VizApp {
     }
 
     if (this.post && this.cameraRig && this.beams) {
+      const cam = this.cameraRig.camera;
+      const target = this.cameraRig.controls.target;
+      const focusDist = cam.position.distanceTo(target);
+      const cinematicActive =
+        this.presentationMode || this.flythrough.isPlaying();
+      let velX = 0;
+      let velY = 0;
+      if (this.hasPrevCamPos && cinematicActive) {
+        this.camDeltaVec.subVectors(cam.position, this.prevCamPos);
+        this.camRightVec.setFromMatrixColumn(cam.matrixWorld, 0);
+        this.camUpVec.setFromMatrixColumn(cam.matrixWorld, 1);
+        const normDist = Math.max(2.5, focusDist);
+        velX = (-this.camDeltaVec.dot(this.camRightVec) / normDist) * 0.55;
+        velY = (-this.camDeltaVec.dot(this.camUpVec) / normDist) * 0.55;
+      }
+      this.prevCamPos.copy(cam.position);
+      this.hasPrevCamPos = true;
+
+      this.post.setCinematicParams(
+        computeCinematicPostParams(
+          cinematicActive,
+          focusDist,
+          [velX, velY],
+          this.tier,
+          0.95
+        )
+      );
       this.post.render(
         this.renderer,
         this.scene,

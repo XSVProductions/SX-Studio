@@ -78,6 +78,45 @@ export interface OfflineRenderContext {
   renderFallbackRaster: (camera: THREE.PerspectiveCamera) => void;
 }
 
+// Some WebViews advertise H.264 even when the platform encoder cannot open.
+// Probe at the job dimensions so a failed encoder can fall back before tracing.
+async function checkVideoEncoder(width: number, height: number, fps: number, mimeType: string): Promise<boolean> {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof canvas.captureStream !== 'function') return false;
+  const stream = canvas.captureStream(fps);
+  try {
+    const clip = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 10_000_000 });
+    const parts: Blob[] = [];
+    const finished = new Promise<Blob | null>((resolve) => {
+      clip.ondataavailable = (event) => {
+        if (event.data.size) parts.push(event.data);
+      };
+      clip.onstop = () => resolve(new Blob(parts));
+      clip.onerror = () => resolve(null);
+    });
+    clip.start();
+    ctx.fillRect(0, 0, width, height);
+    await new Promise((resolve) => window.setTimeout(resolve, 2 * Math.ceil(1000 / fps)));
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    await new Promise((resolve) => window.setTimeout(resolve, 2 * Math.ceil(1000 / fps)));
+    if (clip.state !== 'inactive') clip.stop();
+    const blob = await Promise.race([finished, new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 750))]);
+    if (!blob || blob.size < 16) return false;
+    const prefix = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+    const signature = mimeType.includes('mp4') ? [102, 116, 121, 112] : [26, 69, 223, 163];
+    const start = mimeType.includes('mp4') ? 4 : 0;
+    return signature.every((byte, i) => byte === prefix[start + i]);
+  } catch {
+    return false;
+  } finally {
+    for (const track of stream.getTracks()) track.stop();
+  }
+}
+
 export function normalizeRenderJobSpec(
   raw?: RenderStartOptions & { jobId?: string }
 ): NormalizedRenderJobSpec {
@@ -832,9 +871,17 @@ export class OfflinePathTracer {
       const recordedChunks: Blob[] = [];
       let clipMime = '';
       if (isClip) {
-        clipMime = pickPreferredRenderVideoMimeType(
-          spec.format === 'webm' ? 'webm' : 'mp4'
-        );
+        const preferred = pickPreferredRenderVideoMimeType(spec.format === 'webm' ? 'webm' : 'mp4');
+        const fallback = pickPreferredRenderVideoMimeType(spec.format === 'webm' ? 'mp4' : 'webm');
+        for (const candidate of new Set([preferred, fallback])) {
+          if (!candidate || this.cancelRequested) break;
+          if (await checkVideoEncoder(spec.width, spec.height, spec.fps, candidate)) {
+            clipMime = candidate;
+            break;
+          }
+        }
+        if (this.cancelRequested) return cancelled();
+        if (!clipMime) throw new Error('This device could not encode an MP4 or WebM render.');
         const capFn = (
           previewCanvas as HTMLCanvasElement & {
             captureStream?: (fps?: number) => MediaStream;
@@ -853,7 +900,7 @@ export class OfflinePathTracer {
           recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
           };
-          recorder.start(100);
+          recorder.start();
         }
       }
 
@@ -1051,6 +1098,8 @@ export class OfflinePathTracer {
         if (clipStream) {
           for (const t of clipStream.getTracks()) t.stop();
         }
+        if (this.cancelRequested) return cancelled();
+        if (blob.size === 0) throw new Error('The video encoder produced an empty file.');
         const actualMime = clipMime || blob.type || 'video/webm';
         const ext = extensionForMime(actualMime);
         const filename = `sx-render-${spec.kind}-${formatTimestamp()}.${ext}`;

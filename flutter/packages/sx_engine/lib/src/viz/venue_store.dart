@@ -146,15 +146,21 @@ class VizVenueStore {
     };
   }
 
-  /// Atomically replaces one document after a revision and geometry check.
-  VizVenue save(VizVenue venue, int expectedRevision) {
+  /// Replaces one document after a revision and geometry check. A caller can
+  /// write it with the show layout in the same rollback journal.
+  VizVenue save(VizVenue venue, int expectedRevision, {void Function(String path, String text)? write}) {
     final file = _file(venue.id);
     final revision = read(venue.id)?.revision ?? 0;
     if (expectedRevision != revision) throw VizRevisionConflict(revision);
     VizVenueGeometry(venue);
     final saved = venue.atRevision(revision + 1);
     _directory.createSync(recursive: true);
-    writeTextSafely(file.path, '${jsonEncode(saved)}\n', bom: false);
+    final text = '${jsonEncode(saved)}\n';
+    if (write == null) {
+      writeTextSafely(file.path, text, bom: false);
+    } else {
+      write(file.path, text);
+    }
     _generation++;
     return saved;
   }

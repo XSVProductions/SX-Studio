@@ -167,12 +167,16 @@ class RigGroups {
 /// room as in the 2D view, the top of the page at the back, up on the truss.
 /// The 3D view counts in feet: the page's width is 16 ft and its height 10.
 String position3d(int x, int y, [double h = _trussHeight]) {
+  return _positionFeet((x: (x - 448) / 448 * 8, y: h, z: -10 + y / roomDepth * 10));
+}
+
+String _positionFeet(VizVec feet) {
   String f(double v) {
     final s = v.toStringAsFixed(2);
     return s == '-0.00' ? '0.00' : s;
   }
 
-  return '${f((x - 448) / 448 * 8)},${f(h)},${f(-10 + y / 592 * 10)}';
+  return '${f(feet.x)},${f(feet.y)},${f(feet.z)}';
 }
 
 const _trussHeight = defaultHeight;
@@ -458,7 +462,13 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
 ///
 /// With [places] (the Room layout grid), those heads are first moved to their
 /// spot in the 2D view and their height is kept for the 3D view.
-({String out, Set<String> scenes}) rigLayoutApply(ShowEnv env, List<String> heads, {List<HeadPlace>? places}) {
+({String out, Set<String> scenes}) rigLayoutApply(
+  ShowEnv env,
+  List<String> heads, {
+  List<HeadPlace>? places,
+  Map<String, VizVec> positionsFeet = const {},
+  RigWrites? journal,
+}) {
   env.requireSxClosed();
   final movers = showMovers(env);
   final ids = rigHeadIds(heads);
@@ -468,7 +478,7 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
   final hung = ids.toSet();
   final state = _LayoutState.read(env);
   final rigState = RigState.read(env);
-  final writes = RigWrites();
+  final writes = journal ?? RigWrites();
   final out = <String>[];
   final handled = <String>{};
 
@@ -622,8 +632,9 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
         back++;
       }
       final p = at[m.id];
-      if (p != null) {
-        final v = position3d(p.$1, p.$2, heights[m.id] ?? _trussHeight);
+      final feet = positionsFeet[m.id];
+      if (p != null || feet != null) {
+        final v = feet == null ? position3d(p!.$1, p.$2, heights[m.id] ?? _trussHeight) : _positionFeet(feet);
         if (three.get(m.id, 'Position') != v) {
           three.set(m.id, 'Position', v, after: 'Name');
           moved++;
@@ -642,20 +653,21 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
 
   // state last
   final statePath = env.path('rig_layout.json');
-  if (newScenes.isNotEmpty || removed.isNotEmpty || heights.isNotEmpty) {
+  if (newScenes.isNotEmpty || removed.isNotEmpty || heights.isNotEmpty || positionsFeet.isNotEmpty) {
     writes.add(
       statePath,
       psJson({
         'scenes': newScenes,
         'removed3d': removed,
         if (heights.isNotEmpty) 'heights': {for (final e in heights.entries) e.key: e.value.toStringAsFixed(1)},
+        if (positionsFeet.isNotEmpty) 'positionsFeet': {for (final e in positionsFeet.entries) e.key: vizVectorJson(e.value).map(psDoubleText).toList()},
       }),
       bom: false,
     );
   } else if (File(statePath).existsSync() && readText(statePath) != rigEmptyState) {
     writes.add(statePath, rigEmptyState, bom: false);
   }
-  writes.commit();
+  if (journal == null) writes.commit();
   return (out: out.join('\n'), scenes: handled);
 }
 

@@ -148,7 +148,7 @@ extension _SetupPanel on _VizScreenState {
     final height = pose.position.y - (t.upright ? halfHeight : 0);
     final angles = vizTrussAngles(t, pose.rotation);
     final lengthLimit = t.upright ? math.max(.1, v.room.height - height) : 1000.0;
-    final hung = vizRig(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
+    final hung = _rigFor(v)?.placements.values.where((p) => p.attachment?.structureId == t.id).length ?? 0;
     return [
       InkWell(
         borderRadius: BorderRadius.circular(8),

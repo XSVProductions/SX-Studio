@@ -5,6 +5,8 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../viz/viz_fields.dart';
+import '../viz/viz_units.dart';
 import 'hover.dart';
 import 'rig_widgets.dart';
 import 'room_grid.dart';
@@ -30,6 +32,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
 
   /// Where each mover is on the Room layout grid, as saved.
   var _places = <String, RigPlace>{};
+  RigLayoutSource? _layout;
   var _placesError = '';
 
   /// Heads moved or raised on the grid, not saved yet.
@@ -51,9 +54,18 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     try {
       final d = await app.client.rig();
       var places = <String, RigPlace>{};
+      RigLayoutSource? layout;
       var placesError = '';
       try {
-        places = {for (final p in await app.client.rigPlaces()) p.id: p};
+        var response = await app.client.rigRoomLayout();
+        final selected = app.vizScene;
+        if (response['unlinked'] == true ||
+            (selected.venueId != null &&
+                (selected.venueId != response.objOrNull('layout')?['venueId'] || selected.rigId != response.objOrNull('layout')?['rigId']))) {
+          response = await app.client.connectRigLayout(venueId: selected.venueId, rigId: selected.rigId);
+        }
+        places = {for (final p in response.list('heads', RigPlace.fromJson)) p.id: p};
+        if (response.objOrNull('layout') case final source?) layout = RigLayoutSource.fromJson(source);
       } on ApiException catch (e) {
         placesError = e.message;
       }
@@ -61,10 +73,12 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       setState(() {
         _data = d;
         _places = places;
+        _layout = layout;
         _placesError = placesError;
         _error = '';
         _reset(d);
       });
+      if (layout != null) app.setVizScene(venueId: layout.venueId, rigId: layout.rigId);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -117,6 +131,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       ],
       _flip,
       places: _moved.values.toList(),
+      layout: _layout,
     ),
     what: 'rig',
     busy: "Saving tonight's rig.",
@@ -231,10 +246,23 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     }
     final sel = _sel != null && _hung.contains(_sel) ? _place(_sel!) : null;
     final selNum = sel == null ? 0 : d.heads.firstWhere((h) => h.id == sel.id).num;
-    void move(String id, {int? x, int? y, double? h}) => _edit(() {
+    final layout = _layout;
+    final room = layout?.room;
+    void move(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) => _edit(() {
       final was = _places[id];
-      final p = (_place(id) ?? RigPlace(id: id, label: id)).copyWith(x: x, y: y, h: h);
-      if (was != null && was.x == p.x && was.y == p.y && was.h == p.h) {
+      final old = _place(id) ?? RigPlace(id: id, label: id);
+      final oldFeet = old.positionFeet;
+      final feet = room == null
+          ? null
+          : (
+              x: xFt ?? (x == null ? oldFeet?.x ?? 0 : (x / roomW - .5) * room.width / vizFootM),
+              y: h ?? old.h,
+              z: zFt ?? (y == null ? oldFeet?.z ?? 0 : (y / roomD - .5) * room.length / vizFootM),
+            );
+      final px = xFt != null && room != null ? ((xFt * vizFootM / room.width + .5) * roomW).round().clamp(0, roomW) : x;
+      final py = zFt != null && room != null ? ((zFt * vizFootM / room.length + .5) * roomD).round().clamp(0, roomD) : y;
+      final p = old.copyWith(x: px, y: py, h: h, positionFeet: feet);
+      if (was != null && was.x == p.x && was.y == p.y && was.h == p.h && was.positionFeet == p.positionFeet) {
         _moved.remove(id);
       } else {
         _moved[id] = p;
@@ -246,7 +274,9 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         Text('Room layout', style: Sx.title),
         const SizedBox(height: 4),
         Text(
-          'Where the hung heads really are, as in the 2D view (the top of the grid is the top of the 2D view). Drag a head, or tap it and then tap its new spot. Pick a height for heads on a tower, the stage or a video wall. Saving moves them in the 2D and 3D views and makes the BEAT scenes and the left and right sides again from here.',
+          layout == null
+              ? 'Drag a head or tap its new spot. Saving updates the ShowXpress views and the BEAT scenes.'
+              : '${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Drag a head or enter its position in feet. The top is the back of the room.',
           style: Sx.sub,
         ),
         const SizedBox(height: 12),
@@ -281,6 +311,43 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
           const SizedBox(height: 10),
           if (sel == null)
             Text('Tap a head to set its height.', style: Sx.sub)
+          else if (sel.positionFeet case final at? when room != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                width: 330,
+                child: Column(
+                  children: [
+                    VizNumField.length(
+                      key: ValueKey('${sel.id}-x'),
+                      label: 'Left to right, minus is left',
+                      metres: at.x * vizFootM,
+                      feet: true,
+                      min: -room.width / 2,
+                      max: room.width / 2,
+                      onCommit: (x) => move(sel.id, xFt: x / vizFootM),
+                    ),
+                    VizNumField.length(
+                      key: ValueKey('${sel.id}-z'),
+                      label: 'Front to back, minus is towards the back',
+                      metres: at.z * vizFootM,
+                      feet: true,
+                      min: -room.length / 2,
+                      max: room.length / 2,
+                      onCommit: (z) => move(sel.id, zFt: z / vizFootM),
+                    ),
+                    VizNumField.length(
+                      key: ValueKey('${sel.id}-height'),
+                      label: 'Height above floor',
+                      metres: at.y * vizFootM,
+                      feet: true,
+                      max: room.height,
+                      onCommit: (h) => move(sel.id, h: h / vizFootM),
+                    ),
+                  ],
+                ),
+              ),
+            )
           else
             Row(
               children: [

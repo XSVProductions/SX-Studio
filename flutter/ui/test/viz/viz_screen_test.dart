@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,6 +98,56 @@ class _Engine {
       _ => {'ok': false, 'error': 'not in this test'},
     };
     return http.Response(jsonEncode(answer), 200);
+  }
+}
+
+/// Runs the production desktop bridge with the WebView2 channels stubbed out.
+class _WindowsVizBridge {
+  _WindowsVizBridge(WidgetTester tester) : messenger = tester.binding.defaultBinaryMessenger {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    messenger.setMockMethodCallHandler(_plugin, (call) async {
+      return switch (call.method) {
+        'getWebViewVersion' => 'test',
+        'initialize' => {'textureId': 1},
+        _ => null,
+      };
+    });
+    messenger.setMockMethodCallHandler(_events, (_) async => null);
+    messenger.setMockMethodCallHandler(_view, (call) async {
+      if (call.method == 'loadUrl') url = call.arguments as String;
+      if (call.method == 'executeScript') {
+        const prefix = 'window.sxViz.receive(';
+        final script = call.arguments as String;
+        if (script.startsWith(prefix)) {
+          final message = jsonDecode(jsonDecode(script.substring(prefix.length, script.length - 2)) as String) as Json;
+          if (message['type'] == 'scene.load') scenes.add(message.obj('envelope').obj('scene'));
+        }
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(_plugin, null);
+      messenger.setMockMethodCallHandler(_events, null);
+      messenger.setMockMethodCallHandler(_view, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
+
+  static const _plugin = MethodChannel('io.jns.webview.win');
+  static const _view = MethodChannel('io.jns.webview.win/1');
+  static const _events = MethodChannel('io.jns.webview.win/1/events');
+  final TestDefaultBinaryMessenger messenger;
+  final scenes = <Json>[];
+  late String url;
+
+  Future<void> _emit(String type, Object value) =>
+      messenger.handlePlatformMessage(_events.name, const StandardMethodCodec().encodeSuccessEnvelope({'type': type, 'value': value}), null);
+
+  Future<void> post(Json message) => _emit('webMessageReceived', jsonEncode(jsonEncode(message)));
+
+  Future<void> ready() async {
+    await _emit('urlChanged', url);
+    await post({'type': 'ready'});
   }
 }
 
@@ -278,6 +329,70 @@ void main() {
     await tap(tester, 'Remove object');
     await tap(tester, 'Save');
     expect(VizVenue.fromJson(engine.saved!).objects, isEmpty);
+    await end(tester, app);
+  });
+
+  testWidgets('20 setup nudges update the draft without reloading the WebView scene', (tester) async {
+    final webView = _WindowsVizBridge(tester);
+    final engine = _Engine();
+    final app = await pump(tester, engine);
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, 'Setup');
+    await tester.enterText(find.byType(TextField).last, 'Nudge test');
+    await tap(tester, 'OK');
+    await tap(tester, 'Add truss');
+    await tap(tester, 'Add upright truss');
+    await tester.pump(const Duration(milliseconds: 200));
+    final preview = webView.scenes.single;
+    final truss = preview.list('structures', (j) => j).first;
+    expect(preview.list('structures', (j) => j), hasLength(2));
+
+    await tap(tester, 'Add object');
+    await tester.pumpAndSettle();
+    await tap(tester, 'DJ booth');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    final object = webView.scenes.last.list('objects', (j) => j).single;
+    await tap(tester, 'Save');
+    expect(app.dirtyTabs, isNot(contains('viz')));
+    webView.scenes.clear();
+
+    var position = 0.0;
+    for (var i = 0; i < 20; i++) {
+      position += .0254;
+      await webView.post({
+        'type': 'structure.transform',
+        'structureId': truss['id'],
+        'position': [position, (truss['position'] as List)[1], (truss['position'] as List)[2]],
+        'rotation': truss['rotation'],
+        'commit': true,
+      });
+      await webView.post({
+        'type': 'object.transform',
+        'objectId': object['id'],
+        'position': [position, 0, 0],
+        'commit': true,
+      });
+      await webView.post({'type': 'stream.status', 'state': i.isEven ? 'idle' : 'live'});
+      // Give each nudge time to send a scene on its own if it was scheduled.
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+    await webView.post({
+      'type': 'object.transform',
+      'objectId': object['id'],
+      'position': [5, 0, 0],
+      'commit': false,
+    });
+    await tester.pump(const Duration(milliseconds: 450));
+
+    expect(webView.scenes, isEmpty);
+    expect(app.dirtyTabs, contains('viz'));
+    await tap(tester, 'Save');
+    final saved = VizVenue.fromJson(engine.saved!);
+    expect(saved.structures.first.pose.position.x, closeTo(20 * .0254, 1e-8));
+    expect(saved.objects.single.pose.position.x, closeTo(20 * .0254, 1e-8));
     await end(tester, app);
   });
 

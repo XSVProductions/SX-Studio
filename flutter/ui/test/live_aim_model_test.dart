@@ -40,9 +40,11 @@ void main() {
     final a = m.heads[0], b = m.heads[1];
     expect(m.copies(b), isTrue);
     expect(m.pos(b, AimStep.center), (30000.0, 40000.0));
-    expect(m.nav(), [a], reason: 'Next skips a head that only copies');
+    expect(m.nav(), [a, b], reason: 'Next walks every head, the one that copies too');
 
-    m.select(b);
+    m.stepTo(1);
+    expect(m.sel, b, reason: 'Next goes to the next head in the list');
+    expect(m.copies(b), isTrue, reason: 'just landing on it keeps the copied aim');
     m.move(10, 0);
     expect(m.copies(b), isFalse);
     expect(m.pos(b, AimStep.center), (30100.0, 40000.0), reason: "starts from the partner's aim, 10 steps a pixel");

@@ -7,7 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sx_studio/screens/cues/cues_screen.dart';
+import 'package:sx_studio/screens/cues/hotkeys.dart';
 import 'package:sx_studio/theme.dart';
 
 const _list = CueList(
@@ -151,6 +153,48 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
     await tester.pumpAndSettle();
     expect(e.calls.length, 2, reason: 'Q is no hotkey');
+    await _close(tester, app);
+  });
+
+  testWidgets('on the player the hotkeys hide and stay hidden, keys still work', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final e = _Engine(
+      keys: const [
+        Hotkey(key: 'r', looks: ['RED'], name: 'Red pad'),
+      ],
+    );
+    final app = AppState(e.client, tab: 'lab');
+    Future<void> show() async {
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            theme: sxTheme(),
+            home: Scaffold(
+              body: HotkeysCard(key: UniqueKey(), tab: 'lab'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show();
+    expect(find.text('Red pad'), findsOneWidget);
+    await tester.tap(find.text('Hide'));
+    await tester.pumpAndSettle();
+    expect(find.text('Red pad'), findsNothing);
+    expect(find.text('Show'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+    await tester.pumpAndSettle();
+    expect((e.calls.last.$1, e.calls.last.$2['key']), ('/api/cues/key', 'r'), reason: 'the key still works while hidden');
+
+    await tester.pumpWidget(const SizedBox());
+    await show();
+    expect(find.text('Red pad'), findsNothing, reason: 'hidden is remembered');
+    await tester.tap(find.text('Show'));
+    await tester.pumpAndSettle();
+    expect(find.text('Red pad'), findsOneWidget);
     await _close(tester, app);
   });
 }

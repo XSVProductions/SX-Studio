@@ -146,11 +146,12 @@ class LiveAimModel {
     return true;
   }
 
-  /// Heads Next and Previous walk through: the picked one, and the others
-  /// that don't just copy a partner (only truss spots once Rig Test was done).
+  /// Heads Next and Previous walk through: every head in order, including
+  /// one that copies its partner's aim until it is dragged (only truss spots
+  /// once Rig Test was done).
   List<LiveHead> nav() => [
     for (final h in ordered)
-      if (h == sel || (!copies(h) && (!towers || h.order < 99))) h,
+      if (h == sel || !towers || h.order < 99) h,
   ];
 
   void select(LiveHead h) {
@@ -165,7 +166,7 @@ class LiveAimModel {
     if (j >= 0 && j < n.length) return select(n[j]);
     if (dir > 0 && step == AimStep.center) {
       step = AimStep.corner;
-      final m = ordered.where((h) => !copies(h) && (!towers || h.order < 99));
+      final m = ordered.where((h) => !towers || h.order < 99);
       select(m.isEmpty ? sel : m.first);
     }
   }

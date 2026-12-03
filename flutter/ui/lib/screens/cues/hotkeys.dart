@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
@@ -254,6 +255,9 @@ class _HotkeysCardState extends State<HotkeysCard> {
   var _error = '';
   var _visible = false;
 
+  /// Pads folded away on the player (this computer's choice). Keys still work.
+  var _folded = false;
+
   CuesInfo? get _info => widget.info ?? _own;
 
   @override
@@ -262,6 +266,20 @@ class _HotkeysCardState extends State<HotkeysCard> {
     HardwareKeyboard.instance.addHandler(_onKey);
     _app.addListener(_onApp);
     _onApp();
+    if (widget.tab != 'cues') unawaited(_loadFolded());
+  }
+
+  static const _foldKey = 'sxh_hk_folded';
+
+  Future<void> _loadFolded() async {
+    final p = await SharedPreferences.getInstance();
+    if (mounted && (p.getBool(_foldKey) ?? false)) setState(() => _folded = true);
+  }
+
+  Future<void> _fold() async {
+    setState(() => _folded = !_folded);
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_foldKey, _folded);
   }
 
   @override
@@ -345,6 +363,7 @@ class _HotkeysCardState extends State<HotkeysCard> {
     final i = _info;
     if (i == null) return const SizedBox.shrink();
     final on = i.on.toSet();
+    final folded = _folded && widget.tab != 'cues';
     return SxCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -354,9 +373,13 @@ class _HotkeysCardState extends State<HotkeysCard> {
             sub: i.keys.isEmpty
                 ? 'A key (or a pad here) that turns several buttons on together, or runs a cue list. Make them on the Cues tab.'
                 : 'Tap a pad or press its key. Pressed again, its buttons go off.',
-            actions: [if (widget.tab != 'cues') MiniButton(i.keys.isEmpty ? 'Make hotkeys' : 'Edit', icon: Icons.keyboard, onPressed: () => _app.go('cues'))],
+            actions: [
+              if (widget.tab != 'cues') MiniButton(i.keys.isEmpty ? 'Make hotkeys' : 'Edit', icon: Icons.keyboard, onPressed: () => _app.go('cues')),
+              if (widget.tab != 'cues' && i.keys.isNotEmpty)
+                MiniButton(folded ? 'Show' : 'Hide', icon: folded ? Icons.arrow_right : Icons.arrow_drop_down, onPressed: () => unawaited(_fold())),
+            ],
           ),
-          if (i.keys.isNotEmpty) ...[
+          if (i.keys.isNotEmpty && !folded) ...[
             const SizedBox(height: 12),
             Wrap(
               spacing: 10,

@@ -58,7 +58,7 @@ PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, re
     if (page == null) {
       final height = switch (id) {
         'widget_3d' => 7,
-        'widget_drop' => 2,
+        'widget_drop' => 4,
         _ => 1,
       };
       add(PlayerGridSection(id: id, y: bottom, w: columns, h: height, hidden: from?.hidden ?? false));

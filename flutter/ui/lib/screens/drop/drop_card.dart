@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
@@ -7,11 +8,11 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 
-/// The live drop controls. Compact mode fits the top of a phone and a grid section.
+/// The Drop transport and inline settings used by both the Player and Music.
 class DropCard extends StatefulWidget {
-  const DropCard({super.key, this.compact = false, this.showTriggers = true});
+  const DropCard({super.key, this.compact = false});
 
-  final bool compact, showTriggers;
+  final bool compact;
 
   @override
   State<DropCard> createState() => _DropCardState();
@@ -20,17 +21,20 @@ class DropCard extends StatefulWidget {
 class _DropCardState extends State<DropCard> {
   late final _app = AppScope.read(context);
   DropInfo? _info;
+  List<Preset> _presets = const [];
   Timer? _poll;
   String _error = '';
-  bool _busy = false;
+  bool _busy = false, _loading = false;
+  bool? _expanded;
+  int? _depth, _holdBars;
   int _request = 0;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _load(catalog: true);
     _poll = Timer.periodic(const Duration(milliseconds: 850), (_) {
-      if (!_busy && (_app.tab == 'lab' || _app.tab == 'skip')) _load();
+      if (!_busy && !_loading && (_app.tab == 'lab' || _app.tab == 'skip')) _load();
     });
   }
 
@@ -40,13 +44,28 @@ class _DropCardState extends State<DropCard> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool catalog = false}) async {
     final sequence = ++_request;
+    _loading = true;
     try {
-      final data = await _app.client.drop();
-      if (mounted && sequence == _request) setState(() => _info = data);
+      final next = await _app.client.drop(presets: catalog);
+      if (!mounted || sequence != _request) return;
+      final previous = _info;
+      if (catalog ||
+          previous == null ||
+          previous.state != next.state ||
+          previous.playing != next.playing ||
+          previous.blackout != next.blackout ||
+          !mapEquals(previous.settings.toJson(), next.settings.toJson())) {
+        setState(() {
+          _info = next;
+          if (catalog) _presets = next.presets;
+        });
+      }
     } on ApiException {
       // The status card stays quiet when this connection has no Drop route.
+    } finally {
+      _loading = false;
     }
   }
 
@@ -63,260 +82,383 @@ class _DropCardState extends State<DropCard> {
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _depth = _holdBars = null;
+        });
+      }
     }
   }
 
-  Future<void> _configure() async {
-    final client = _app.client;
-    final result = await showModalBottomSheet<bool>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 650),
-      backgroundColor: Sx.card,
-      builder: (_) => _DropSettingsSheet(client: client),
-    );
-    if (mounted && result == true) await _load();
+  Future<void> _patch(Json changes) => _action((client) => client.dropSave(changes));
+
+  void _showSettings(bool show) {
+    setState(() => _expanded = show);
+    if (show && !_busy) _load(catalog: true);
   }
 
   @override
   Widget build(BuildContext context) {
     final info = _info;
     if (info == null) return const SizedBox.shrink();
-    final state = info.state;
-    final ready = info.playing && info.settings.on && !info.blackout && !_busy;
-    final settings = MiniButton('Drop settings', onPressed: _configure);
-    if (!info.settings.on && widget.compact) return Align(alignment: Alignment.centerLeft, child: settings);
-    final controls = Wrap(
-      alignment: WrapAlignment.start,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 8,
-      runSpacing: 6,
-      children: [
-        if (widget.showTriggers && info.settings.on) ...[
-          MiniButton(state.armed ? 'Disarm Drop' : 'Arm Drop', on: state.armed, onPressed: ready ? () => _action((c) => c.dropArm(!state.armed)) : null),
-          MiniButton('Fire Drop Now', primary: true, onPressed: ready ? () => _action((c) => c.dropFire()) : null),
-        ],
-        settings,
-      ],
-    );
-    final summary = Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      children: [
-        Text(dropPhases[state.phase] ?? 'Waiting', style: Sx.title),
-        if (info.detectorSection.isNotEmpty) Text(info.detectorSection, style: Sx.sub),
-        if (state.stage > 0) Text('Build level ${state.stage}', style: Sx.sub.copyWith(color: Sx.amber)),
-        if (state.armed) Text('Waits for bar 1', style: Sx.sub.copyWith(color: Sx.amber)),
-        if (state.barsLeft > 0) Text('Holds ${state.barsLeft} bars', style: Sx.sub),
-        if (!info.playing && info.settings.on) Text('Start the SX Player', style: Sx.sub),
-      ],
-    );
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!widget.compact) SxHeader('Drop engine', sub: info.settings.on ? '' : 'Set a palette and a drop look for the SX Player.'),
-        controls,
-        if (info.settings.on) ...[const SizedBox(height: 6), summary],
-        ErrorBox(_error),
-      ],
+    final body = LayoutBuilder(
+      builder: (context, box) {
+        final phone = sxPhone(context);
+        final wide = box.maxWidth >= 860;
+        final expanded = _expanded ?? (!widget.compact && info.settings.on && (!phone || info.playing));
+        final transport = _transport(info, hero: wide && expanded);
+        final settingsButton = MiniButton(expanded ? 'Hide drop settings' : 'Drop settings', onPressed: () => _showSettings(!expanded));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SxHeader(
+              'Drop engine',
+              actions: [
+                SxLabeledSwitch('On', value: info.settings.on, onChanged: _busy ? null : (on) => _patch({'on': on})),
+              ],
+            ),
+            if (phone) ...[const SizedBox(height: 8), transport],
+            const SizedBox(height: 10),
+            _DropStatus(state: info.state, wide: box.maxWidth >= 620),
+            const SizedBox(height: 8),
+            if (!phone && (!wide || !expanded)) ...[transport, const SizedBox(height: 8)],
+            Align(alignment: Alignment.centerLeft, child: settingsButton),
+            if (expanded) ...[
+              const SizedBox(height: 9),
+              if (wide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 4, child: _palette(info.settings)),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 4, child: _look(info.settings)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 3,
+                      child: _DropPanel(title: 'Trigger', child: transport),
+                    ),
+                  ],
+                )
+              else ...[
+                _palette(info.settings),
+                const SizedBox(height: 10),
+                _look(info.settings),
+              ],
+            ],
+            ErrorBox(_error),
+          ],
+        );
+      },
     );
     return widget.compact ? body : SxCard(child: body);
   }
-}
 
-class _DropSettingsSheet extends StatefulWidget {
-  const _DropSettingsSheet({required this.client});
-  final SxClient client;
-
-  @override
-  State<_DropSettingsSheet> createState() => _DropSettingsSheetState();
-}
-
-class _DropSettingsSheetState extends State<_DropSettingsSheet> {
-  DropInfo? _info;
-  DropSettings? _draft;
-  String _error = '';
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final info = await widget.client.drop(presets: true);
-      if (mounted) {
-        setState(() {
-          _info = info;
-          _draft = info.settings;
-        });
-      }
-    } on ApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    }
-  }
-
-  void _set(DropSettings settings) => setState(() => _draft = settings);
-
-  Future<void> _save() async {
-    final was = _info!.settings.toJson();
-    final changes = {
-      for (final entry in _draft!.toJson().entries)
-        if (entry.value != was[entry.key]) entry.key: entry.value,
-    };
-    setState(() => _saving = true);
-    try {
-      if (changes.isNotEmpty) await widget.client.dropSave(changes);
-      if (mounted) Navigator.pop(context, true);
-    } on ApiException catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error.message;
-          _saving = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final draft = _draft, info = _info;
-    Widget choice(String title, String kind, String id, ValueChanged<String> onPick, String fallback) {
-      final options = <String, String>{'': fallback, for (final p in info!.presets.where((p) => p.kind == kind)) p.id: p.name};
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Sx.sub),
-          SxMenu<String>(items: options, value: id, hint: 'Missing preset', onPick: onPick),
-        ],
-      );
-    }
-
-    Widget swatches(String selected, ValueChanged<String> onPick) => Wrap(
-      spacing: 8,
-      runSpacing: 6,
+  Widget _transport(DropInfo info, {required bool hero}) {
+    final reason = !info.playing
+        ? 'Start the SX Player to arm or fire a drop.'
+        : !info.settings.on
+        ? 'Turn on the Drop engine to arm or fire.'
+        : info.blackout
+        ? 'Release Blackout to arm or fire a drop.'
+        : '';
+    final ready = reason.isEmpty && !_busy;
+    final armed = info.state.armed;
+    final arm = OutlinedButton(
+      style: armed
+          ? OutlinedButton.styleFrom(
+              foregroundColor: Sx.amber,
+              side: BorderSide(color: Sx.amber),
+            )
+          : null,
+      onPressed: ready ? () => _action((client) => client.dropArm(!armed)) : null,
+      child: Text(armed ? 'Disarm Drop' : 'Arm Drop'),
+    );
+    final fire = FilledButton(
+      style: hero ? FilledButton.styleFrom(minimumSize: const Size(0, 62)) : null,
+      onPressed: ready ? () => _action((client) => client.dropFire()) : null,
+      child: const Text('Fire Drop Now'),
+    );
+    return Column(
+      crossAxisAlignment: hero ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
       children: [
-        for (final preset in info!.presets.where((p) => p.kind == 'color'))
-          Semantics(
-            selected: preset.id == selected,
-            button: true,
-            label: preset.name,
-            child: Tooltip(
-              message: preset.name,
-              child: InkWell(
-                onTap: () => onPick(preset.id),
-                borderRadius: BorderRadius.circular(9),
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: Color(0xff000000 | (int.tryParse(preset.hex, radix: 16) ?? 0xffffff)),
-                    border: Border.all(color: preset.id == selected ? Sx.accent : Sx.line2, width: preset.id == selected ? 3 : 1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
-              ),
-            ),
+        if (hero) ...[arm, const SizedBox(height: 8), fire] else Wrap(spacing: 8, runSpacing: 5, children: [arm, fire]),
+        if (reason.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(reason, style: Sx.sub),
           ),
       ],
     );
+  }
 
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * .84,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _palette(DropSettings settings) {
+    final choices = _presets.where((preset) => preset.kind == 'color').toList();
+    Widget colours(String label, String key, String selected) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Sx.sub),
+        const SizedBox(height: 4),
+        _TileGrid(
+          maxColumns: 3,
+          widthPerTile: 110,
           children: [
-            SxHeader('Drop settings', sub: 'Saved for this show.'),
-            Expanded(
-              child: ListView(
-                children: [
-                  ErrorBox(_error),
-                  if (draft == null && _error.isEmpty) Text('Reading saved settings', style: Sx.sub),
-                  if (draft != null && info != null) ...[
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        MiniButton(
-                          'Drop engine',
-                          on: draft.on,
-                          onPressed: () => _set(draft.copyWith(on: !draft.on)),
-                        ),
-                        MiniButton(
-                          'Auto drops',
-                          on: draft.auto,
-                          onPressed: () => _set(draft.copyWith(auto: !draft.auto)),
-                        ),
-                        MiniButton(
-                          'Hold palette between drops',
-                          on: draft.hold,
-                          onPressed: () => _set(draft.copyWith(hold: !draft.hold)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text('Palette', style: Sx.title),
-                    SxMenu<String>(
-                      items: dropPalettes,
-                      value: draft.palette,
-                      onPick: (id) => _set(draft.copyWith(palette: id)),
-                    ),
-                    const SizedBox(height: 8),
-                    choice('Primary colour', 'color', draft.colour1, (id) => _set(draft.copyWith(colour1: id)), 'Scene colour'),
-                    swatches(draft.colour1, (id) => _set(draft.copyWith(colour1: id))),
-                    if (draft.palette == 'couple') ...[
-                      const SizedBox(height: 8),
-                      choice('Second colour', 'color', draft.colour2, (id) => _set(draft.copyWith(colour2: id)), 'Scene colour'),
-                      swatches(draft.colour2, (id) => _set(draft.copyWith(colour2: id))),
-                    ],
-                    const SizedBox(height: 16),
-                    Text('Drop look', style: Sx.title),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      children: [
-                        SizedBox(
-                          width: 210,
-                          child: choice('Position', 'position', draft.position, (id) => _set(draft.copyWith(position: id)), 'Scene position'),
-                        ),
-                        SizedBox(width: 210, child: choice('Beam', 'beam', draft.beam, (id) => _set(draft.copyWith(beam: id)), 'Scene beam')),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Text('Build depth ${draft.depth} percent', style: Sx.sub),
-                    Slider(
-                      value: draft.depth.toDouble(),
-                      max: 100,
-                      onChanged: (v) => _set(draft.copyWith(depth: v.round())),
-                    ),
-                    Text('Holds ${draft.holdBars} bars', style: Sx.sub),
-                    Slider(
-                      value: draft.holdBars.toDouble(),
-                      min: 1,
-                      max: 64,
-                      divisions: 63,
-                      onChanged: (v) => _set(draft.copyWith(holdBars: v.round())),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Wrap(
-              spacing: 8,
+            for (final preset in choices) _tile(preset.name, preset.id == selected, () => _patch({key: preset.id}), swatch: preset.hex),
+            if (selected.isEmpty || !choices.any((preset) => preset.id == selected))
+              _tile(selected.isEmpty ? 'Scene colour' : 'Missing colour', true, () => _patch({key: ''})),
+          ],
+        ),
+      ],
+    );
+    return _DropPanel(
+      title: 'Palette',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Seg<String>(value: settings.palette, options: dropPalettes, onChanged: (palette) => _patch({'palette': palette})),
+          const SizedBox(height: 9),
+          colours('Primary colour', 'colour1', settings.colour1),
+          if (settings.palette == 'couple') ...[const SizedBox(height: 9), colours('Second colour', 'colour2', settings.colour2)],
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              SxLabeledSwitch('Auto', value: settings.auto, onChanged: _busy ? null : (on) => _patch({'auto': on})),
+              SxLabeledSwitch('Keep one colour between drops', value: settings.hold, onChanged: _busy ? null : (on) => _patch({'hold': on})),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _look(DropSettings settings) {
+    final positions = _presets.where((preset) => preset.kind == 'position');
+    final depth = _depth ?? settings.depth, hold = _holdBars ?? settings.holdBars;
+    return _DropPanel(
+      title: 'Drop look',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _TileGrid(
+            maxColumns: 2,
+            widthPerTile: 120,
+            children: [
+              for (final preset in positions)
+                _tile(preset.name, preset.id == settings.position, () => _patch({'position': preset.id}), detail: '${preset.heads.length} heads'),
+              _tile('Scene position', settings.position.isEmpty, () => _patch({'position': ''})),
+            ],
+          ),
+          if (settings.position.isNotEmpty && !positions.any((preset) => preset.id == settings.position))
+            Text('Position preset missing', style: Sx.sub.copyWith(color: Sx.amber)),
+          const SizedBox(height: 8),
+          Text('Beam preset', style: Sx.sub),
+          SxMenu<String>(
+            items: {'': 'Scene beam', for (final preset in _presets.where((preset) => preset.kind == 'beam')) preset.id: preset.name},
+            value: settings.beam,
+            hint: 'Beam preset missing',
+            onPick: _busy ? null : (beam) => _patch({'beam': beam}),
+          ),
+          const SizedBox(height: 9),
+          Text('Build depth $depth%', style: Sx.sub),
+          Slider(
+            label: 'Build depth $depth%',
+            value: depth.toDouble(),
+            max: 100,
+            onChanged: _busy ? null : (value) => setState(() => _depth = value.round()),
+            onChangeEnd: (value) => _patch({'depth': value.round()}),
+          ),
+          Text('Hold $hold ${hold == 1 ? 'bar' : 'bars'}', style: Sx.sub),
+          Slider(
+            label: 'Hold $hold ${hold == 1 ? 'bar' : 'bars'}',
+            value: hold.toDouble(),
+            min: 1,
+            max: 64,
+            divisions: 63,
+            onChanged: _busy ? null : (value) => setState(() => _holdBars = value.round()),
+            onChangeEnd: (value) => _patch({'holdBars': value.round()}),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(String title, bool selected, VoidCallback onTap, {String? swatch, String? detail}) {
+    final hex = swatch == null ? null : int.tryParse(swatch, radix: 16);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? Sx.accent.withValues(alpha: .09) : Sx.well,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: selected ? Sx.accent : Sx.line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _busy ? null : onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
               children: [
-                OutlinedButton(onPressed: _saving ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
-                FilledButton(onPressed: _saving || draft == null ? null : _save, child: const Text('Save drop settings')),
+                if (hex != null) ...[
+                  Container(
+                    width: 15,
+                    height: 15,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Color(0xff000000 | hex),
+                      border: Border.all(color: Sx.line2),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Sx.sub.copyWith(color: Sx.text, fontWeight: FontWeight.w600),
+                      ),
+                      if (detail != null) Text(detail, style: Sx.sub.copyWith(fontSize: 11)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DropPanel extends StatelessWidget {
+  const _DropPanel({required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(11),
+    decoration: BoxDecoration(
+      color: Sx.panel,
+      border: Border.all(color: Sx.line),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: Sx.title),
+        const SizedBox(height: 8),
+        child,
+      ],
+    ),
+  );
+}
+
+class _TileGrid extends StatelessWidget {
+  const _TileGrid({required this.maxColumns, required this.widthPerTile, required this.children});
+  final int maxColumns;
+  final double widthPerTile;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 6.0;
+      final columns = ((box.maxWidth + gap) / (widthPerTile + gap)).floor().clamp(1, maxColumns);
+      final width = (box.maxWidth - gap * (columns - 1)) / columns;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [for (final child in children) SizedBox(width: width, child: child)],
+      );
+    },
+  );
+}
+
+class _DropStatus extends StatelessWidget {
+  const _DropStatus({required this.state, required this.wide});
+  final DropState state;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget label(String value, {Color? tone}) => Text(value, style: Sx.title.copyWith(color: tone ?? Sx.text, fontSize: 13));
+    final phaseTone = switch (state.phase) {
+      'build' || 'gap' => Sx.amber,
+      'drop' => Sx.accent,
+      _ => Sx.text,
+    };
+    final cells = <(String, Widget, Color?)>[
+      ('Phase', label(dropPhases[state.phase] ?? 'Waiting', tone: phaseTone), state.idle ? null : phaseTone),
+      (
+        'Build level',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            label('Level ${state.stage} of 3'),
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                for (var i = 0; i < 3; i++) ...[
+                  if (i > 0) const SizedBox(width: 3),
+                  Expanded(
+                    child: Container(
+                      height: 5,
+                      decoration: BoxDecoration(color: i < state.stage ? Sx.amber : Sx.line2, borderRadius: BorderRadius.circular(3)),
+                    ),
+                  ),
+                ],
               ],
             ),
           ],
         ),
+        null,
       ),
+      ('Trigger', label(state.armed ? 'Armed' : 'Disarmed', tone: state.armed ? Sx.accent : null), state.armed ? Sx.accent : null),
+      (
+        'Hold',
+        label(
+          state.barsLeft > 0
+              ? 'Holds ${state.barsLeft} ${state.barsLeft == 1 ? 'bar' : 'bars'}'
+              : state.armed
+              ? 'Waits for bar 1'
+              : 'Standing by',
+        ),
+        null,
+      ),
+    ];
+    return _TileGrid(
+      maxColumns: wide ? 4 : 2,
+      widthPerTile: wide ? 135 : 100,
+      children: [
+        for (final (title, body, tone) in cells)
+          Container(
+            constraints: const BoxConstraints(minHeight: 62),
+            padding: const EdgeInsets.all(8),
+            decoration: tone != null
+                ? Sx.tint(tone, radius: 8)
+                : BoxDecoration(
+                    color: Sx.well,
+                    border: Border.all(color: Sx.line),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Sx.sub.copyWith(fontSize: 11)),
+                const SizedBox(height: 2),
+                body,
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

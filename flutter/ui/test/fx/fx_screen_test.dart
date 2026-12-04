@@ -53,6 +53,7 @@ void main() {
     await _open(tester, app, const Size(1300, 2400));
     expect(find.text('The SX Player is running. No effect is on.'), findsOneWidget);
     expect(find.text('1  Dimmer pulse'), findsOneWidget);
+    expect(find.text('fx_01'), findsNothing);
 
     await tester.tap(find.text('On').first);
     await tester.pumpAndSettle();

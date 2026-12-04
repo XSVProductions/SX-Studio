@@ -69,9 +69,11 @@ void registerPresetRoutes(Engine e) {
     } on ToolError {
       // A malformed drop configuration does not block the preset editor.
     }
+    final rig = looksRig(env);
     return {
       'ok': true,
-      'models': looksRig(env).models,
+      'models': rig.models,
+      'scenes': rig.scenes,
       'wheels': {'140SR': wheel140, '251SR': wheel251},
       'usedBy': {for (final e in uses.entries) e.key: e.value.toList()},
     };

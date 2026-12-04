@@ -360,6 +360,7 @@ Preset presetPositionFromFrame(PresetRig rig, String group, Map<String, int> add
 Preset presetFromScene(ShowEnv env, String kind, String group, String scene, {String? settingsFolder}) {
   if (kind != 'position' && kind != 'beam') throw ToolError('Only positions and beams can be taken from a scene. NOTHING was changed.');
   final name = scene.trim().replaceFirst(RegExp(r'\.scex$', caseSensitive: false), '');
+  if (RegExp(r'[/\\:]').hasMatch(name)) throw ToolError('Choose a scene from the current show.');
   final f = env.file('scenes/$name.scex');
   if (name.isEmpty || !f.existsSync()) throw ToolError("There is no scene called '$name'. NOTHING was changed.");
   final sc = SxsScene.read(readText(f.path));
@@ -386,5 +387,5 @@ Preset presetFromScene(ShowEnv env, String kind, String group, String scene, {St
     }
   }
   if (heads.isEmpty && beam.isEmpty) throw ToolError('$name has nothing for this group on step 1. NOTHING was changed.');
-  return Preset(id: '', name: name, kind: kind, group: group, heads: heads, beam: beam);
+  return Preset(id: '', name: name, kind: kind, group: group, heads: heads, sourceScene: kind == 'position' ? name : null, beam: beam);
 }

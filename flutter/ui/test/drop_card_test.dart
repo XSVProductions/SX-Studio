@@ -17,6 +17,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     var settings = const DropSettings(on: true);
     var state = const DropState();
+    var playing = true;
     final posts = <String>[];
     final client = SxClient(
       Uri.parse('http://engine'),
@@ -35,7 +36,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'ok': true,
-            'playing': true,
+            'playing': playing,
             'settings': settings.toJson(),
             'state': state.toJson(),
             'presets': [const Preset(id: 'white', name: 'White', builtIn: true).toJson()],
@@ -50,11 +51,12 @@ void main() {
         state: app,
         child: MaterialApp(
           theme: sxTheme(touch: true),
-          home: const Scaffold(body: DropCard(compact: true)),
+          home: const Scaffold(body: SingleChildScrollView(child: DropCard(compact: true))),
         ),
       ),
     );
     await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Arm Drop')).dy, lessThan(tester.getTopLeft(find.text('Waiting')).dy));
     await tester.tap(find.text('Arm Drop'));
     await tester.pumpAndSettle();
     expect(find.text('Waits for bar 1'), findsOneWidget);
@@ -63,12 +65,18 @@ void main() {
     expect(find.text('Holds 8 bars'), findsOneWidget);
     await tester.tap(find.text('Drop settings'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Hold palette between drops'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Save drop settings'));
+    final hold = find.text('Keep one colour between drops');
+    await tester.ensureVisible(hold);
+    await tester.tap(hold);
     await tester.pumpAndSettle();
     expect(settings.hold, isFalse);
     expect(posts, ['/api/drop/arm', '/api/drop/fire', '/api/drop/save']);
+    playing = false;
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(find.text('Start the SX Player to arm or fire a drop.'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Arm Drop')).onPressed, isNull);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Fire Drop Now')).onPressed, isNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     app.dispose();

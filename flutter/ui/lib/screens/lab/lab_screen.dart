@@ -1163,7 +1163,7 @@ class _LabScreenState extends State<LabScreen> {
                     )
                   : null,
               children: [
-                if (!_arranging && sxPhone(context)) const DropCard(compact: true),
+                if (!_arranging && sxPhone(context)) const DropCard(),
                 if (!_arranging || !sxPhone(context)) _top(),
                 if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
@@ -1185,7 +1185,7 @@ class _LabScreenState extends State<LabScreen> {
                       if (_running) 'widget_tempo': tempo,
                       if (_running && faders != null) 'widget_faders': faders,
                       'widget_hotkeys': const HotkeysCard(tab: 'lab'),
-                      'widget_drop': DropCard(compact: true, showTriggers: !sxPhone(context)),
+                      if (!sxPhone(context)) 'widget_drop': const DropCard(compact: true),
                       if (docked && !_arranging)
                         'widget_3d': LiveVizDock(
                           key: ValueKey(scene),

@@ -514,7 +514,6 @@ class _SlotCard extends StatelessWidget {
               ),
             ],
           ),
-          Text(slot.id, style: Sx.sub),
           Wrap(
             spacing: 6,
             runSpacing: 5,

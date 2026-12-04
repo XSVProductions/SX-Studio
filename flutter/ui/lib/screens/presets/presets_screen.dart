@@ -20,6 +20,11 @@ class _PresetsScreenState extends State<PresetsScreen> {
   late final _app = AppScope.read(context);
   final _owner = '${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 30)}';
   final _name = TextEditingController();
+  final _hex = TextEditingController();
+  final _editKey = GlobalKey();
+  bool _pickScene = false;
+  static final _hexPattern = RegExp(r'^[0-9a-fA-F]{6}$');
+  String get _hexValue => _hex.text.trim().replaceFirst('#', '').toLowerCase();
   PresetBook? _book;
   PresetEditorInfo _editor = const PresetEditorInfo();
   Preset? _draft, _saved;
@@ -46,6 +51,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
     _previewSoon?.cancel();
     if (_preview) _sendPreview(null);
     _name.dispose();
+    _hex.dispose();
     super.dispose();
   }
 
@@ -76,15 +82,24 @@ class _PresetsScreenState extends State<PresetsScreen> {
     if (current != null) _select(book.byId(current.id));
   });
 
-  void _select(Preset? preset, {bool fresh = false}) {
+  void _select(Preset? preset, {bool fresh = false, bool scroll = false}) {
     setState(() {
       _saved = fresh ? null : preset;
       _draft = preset;
       _name.text = preset?.name ?? '';
+      _hex.text = preset?.hex ?? '';
+      _pickScene = false;
       _model = preset?.beam.keys.firstOrNull ?? '';
     });
     _app.setDirty('presets', fresh);
     _updatePreview();
+    if (scroll && preset != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_editKey.currentContext case final visible?) {
+          Scrollable.ensureVisible(visible);
+        }
+      });
+    }
   }
 
   void _edit(Preset preset) {
@@ -168,14 +183,21 @@ class _PresetsScreenState extends State<PresetsScreen> {
 
   Future<void> _take(Preset draft) => _run(() async {
     final take = await _app.client.presetFromPlaying(draft.group);
-    if (mounted) _edit(draft.copyWith(heads: take.heads, clearTarget: true));
+    if (mounted) _edit(draft.copyWith(heads: take.heads, clearTarget: true, clearSourceScene: true));
+  });
+
+  Future<void> _captureScene(Preset draft, String scene) => _run(() async {
+    final captured = await _app.client.presetFromScene('position', draft.group, scene);
+    if (!mounted) return;
+    _pickScene = false;
+    _edit(draft.copyWith(heads: captured.heads, sourceScene: captured.sourceScene, clearTarget: true));
   });
 
   Future<void> _aim(Preset draft, {bool again = false}) => _run(() async {
     final target = again ? draft.target : await _pickFloor(draft.target);
     if (!mounted || target == null) return;
     final aimed = await _app.client.presetAimPosition(draft.group, target);
-    if (mounted) _edit(draft.copyWith(heads: aimed.heads, target: aimed.target));
+    if (mounted) _edit(draft.copyWith(heads: aimed.heads, target: aimed.target, clearSourceScene: true));
   });
 
   Future<PresetTarget?> _pickFloor(PresetTarget? previous) async {
@@ -231,96 +253,214 @@ class _PresetsScreenState extends State<PresetsScreen> {
   Widget build(BuildContext context) {
     final book = _book;
     final draft = _draft;
+    final kinds = presetKinds.keys.where((kind) => _filter.isEmpty || _filter == kind).toList();
+    final columns = _filter.isEmpty && MediaQuery.sizeOf(context).width >= 1100;
     return ScreenBody(
       children: [
         SxCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SxHeader(
-                'Presets',
-                sub: 'Change a colour, position or beam once. Cues and drop looks that use it follow.',
-                actions: [
+              SxHeader('Presets', sub: 'Change a preset once and every cue, hotkey and drop look that uses it follows.'),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Seg<String>(
+                    value: _filter,
+                    options: const {'': 'All kinds', ...presetKinds},
+                    onChanged: (kind) {
+                      if (draft != null && kind.isNotEmpty && draft.kind != kind && _preview) _stopPreview();
+                      setState(() => _filter = kind);
+                    },
+                  ),
                   MiniButton('Reload', onPressed: _busy ? null : _load),
                   if (book != null && book.starters.isNotEmpty) MiniButton('Add starter presets', onPressed: _busy ? null : _starters),
                 ],
               ),
               ErrorBox(_error),
-              if (book != null) ...[
-                if (book.error.isNotEmpty) ErrorBox(book.error),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    for (final entry in {'': 'All kinds', ...presetKinds}.entries)
-                      MiniButton(entry.value, on: _filter == entry.key, onPressed: () => setState(() => _filter = entry.key)),
-                    SxMenu<String>(
-                      items: presetKinds,
-                      hint: 'New preset',
-                      value: null,
-                      onPick: (kind) => _select(Preset(id: '', kind: kind, group: kind == 'position' ? 'movers' : ''), fresh: true),
-                    ),
-                  ],
-                ),
-              ],
+              if (book != null && book.error.isNotEmpty) ErrorBox(book.error),
             ],
           ),
         ),
         if (book != null)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final cards = SxCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final p in book.presets.where((p) => _filter.isEmpty || _filter == p.kind))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            MiniButton(p.name, on: p.id == draft?.id, onPressed: () => _select(p)),
-                            if (p.builtIn) Text('Built in', style: Sx.sub),
-                            if (_editor.usedBy[p.id] case final uses?) Text('Used by ${uses.join(', ')}', style: Sx.sub),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              );
-              final edit = draft == null ? null : _editorCard(book, draft);
-              return constraints.maxWidth < 770
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        cards,
-                        if (edit != null) ...[const SizedBox(height: 14), edit],
-                      ],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(flex: 2, child: cards),
-                        if (edit != null) ...[const SizedBox(width: 16), Expanded(flex: 3, child: edit)],
-                      ],
-                    );
-            },
-          ),
+          if (columns)
+            SliverCrossAxisGroup(
+              slivers: [
+                for (final (i, kind) in kinds.indexed) ...[
+                  if (i > 0) const SliverConstrainedCrossAxis(maxExtent: 12, sliver: SliverToBoxAdapter()),
+                  SliverCrossAxisExpanded(flex: 1, sliver: _section(book, kind, draft)),
+                ],
+              ],
+            )
+          else
+            for (final kind in kinds) _section(book, kind, draft),
       ],
     );
   }
 
+  Widget _section(PresetBook book, String kind, Preset? draft) {
+    final presets = book.presets.where((preset) => preset.kind == kind);
+    return SxListCard(
+      key: ValueKey('presets-$kind'),
+      stretch: true,
+      padding: const EdgeInsets.all(12),
+      children: [
+        SxHeader(
+          presetKinds[kind]!,
+          actions: [
+            MiniButton(
+              'Add ${presetKinds[kind]!.toLowerCase()}',
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _select(Preset(id: '', kind: kind, group: kind == 'position' ? 'movers' : ''), fresh: true, scroll: true);
+                    },
+            ),
+          ],
+        ),
+        if (presets.isEmpty && draft?.kind != kind)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('No saved presets', style: Sx.sub),
+          ),
+        for (final preset in presets) ...[
+          const SizedBox(height: 8),
+          _presetRow(book, preset, preset.id == draft?.id),
+          if (draft?.id == preset.id) Padding(key: _editKey, padding: const EdgeInsets.only(top: 8), child: _editorCard(book, draft!)),
+        ],
+        if (draft != null && draft.id.isEmpty && draft.kind == kind)
+          Padding(key: _editKey, padding: const EdgeInsets.only(top: 8), child: _editorCard(book, draft)),
+      ],
+    );
+  }
+
+  Widget _presetRow(PresetBook book, Preset preset, bool selected) {
+    final group = preset.group.isEmpty ? 'Every compatible head' : book.groups.where((group) => group.key == preset.group).firstOrNull?.name ?? 'Missing group';
+    final use = _editor.usedBy[preset.id] ?? const [];
+    final summary = _summary(preset);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? Sx.accent.withValues(alpha: .08) : Sx.well,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9),
+          side: BorderSide(color: selected ? Sx.accent : Sx.line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _busy ? null : () => _select(preset, scroll: true),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (preset.kind == 'color') ...[_colorDot(preset.hex, size: 16, round: true), const SizedBox(width: 7)],
+                    Expanded(
+                      child: Text(preset.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Sx.title),
+                    ),
+                    if (preset.builtIn) ...[const SizedBox(width: 6), _tag('Built in', Sx.blue)],
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text('${presetKinds[preset.kind]}, $group', maxLines: 1, overflow: TextOverflow.ellipsis, style: Sx.sub.copyWith(fontSize: 11)),
+                if (summary.isNotEmpty)
+                  Tooltip(
+                    message: summary,
+                    child: Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis, style: Sx.sub),
+                  ),
+                if (use.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('Used by', style: Sx.sub.copyWith(fontSize: 10)),
+                      for (final label in use.take(3)) _tag(label, Sx.text2),
+                      if (use.length > 3) Tooltip(message: use.skip(3).join(', '), child: _tag('${use.length - 3} more', Sx.text2)),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tag(String label, Color tone) => Container(
+    constraints: const BoxConstraints(maxWidth: 160),
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    decoration: Sx.tint(tone, radius: 9),
+    child: Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Sx.sub.copyWith(color: tone, fontSize: 10),
+    ),
+  );
+
+  String _summary(Preset preset) {
+    if (preset.kind == 'color') {
+      final slots = [
+        for (final wheel in _editor.wheels.entries)
+          if (nearestWheel(wheel.value, preset.hex) case final slot?) '${wheel.key} ${slot.name}',
+      ];
+      return slots.isEmpty ? '' : slots.join(', ');
+    }
+    if (preset.kind == 'position') {
+      final count = preset.heads.length;
+      return [
+        '$count ${count == 1 ? 'head' : 'heads'}',
+        if (preset.target != null) 'aimed in 3D' else if (preset.sourceScene case final name? when name.isNotEmpty) 'from $name',
+      ].join(', ');
+    }
+    final zoom = <int>{}, prisms = <String>{}, focus = <int>{};
+    for (final model in preset.beam.entries) {
+      if (model.value['zoom'] case final value?) zoom.add(_percent(value));
+      if (model.value['focus'] case final value?) focus.add(_percent(value));
+      final caps = _editor.models[model.key]?.prisms ?? const <Prism>[];
+      for (final (index, key) in const ['prism', 'prism2'].indexed) {
+        if (model.value[key] case final value?) {
+          prisms.add(
+            value == 0
+                ? 'Prism off'
+                : index < caps.length && value == caps[index].on
+                ? caps[index].name
+                : 'Prism set',
+          );
+        }
+      }
+    }
+    String range(Set<int> values) => values.length == 1 ? '${values.single}%' : '${values.reduce(math.min)} to ${values.reduce(math.max)}%';
+    final parts = [if (zoom.isNotEmpty) 'Zoom ${range(zoom)}', if (prisms.isNotEmpty) prisms.join(', '), if (focus.isNotEmpty) 'Focus ${range(focus)}'];
+    if (parts.isNotEmpty) return parts.join(', ');
+    final count = preset.beam.length;
+    return count == 0 ? 'No beam settings' : '$count fixture ${count == 1 ? 'model' : 'models'}';
+  }
+
+  int _percent(int value) => (value * 100 / 255).round();
+
   Widget _editorCard(PresetBook book, Preset draft) => SxCard(
+    padding: const EdgeInsets.all(10),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SxHeader(
           '${presetKinds[draft.kind]} preset',
-          actions: [MiniButton(_preview ? 'Stop live preview' : 'Live preview', on: _preview, onPressed: _togglePreview)],
+          actions: [SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())],
         ),
         if (draft.builtIn) ...[
           Text(draft.name, style: Sx.title),
-          if (draft.kind == 'color') _colorDot(draft.hex),
+          if (draft.kind == 'color') _colour(draft),
+          if (draft.kind != 'color') Text(_summary(draft), style: Sx.sub),
         ] else ...[
           TextField(
             controller: _name,
@@ -340,16 +480,24 @@ class _PresetsScreenState extends State<PresetsScreen> {
           const SizedBox(height: 14),
           if (draft.kind == 'color') _colour(draft),
           if (draft.kind == 'position') ...[
-            Text('${draft.heads.length} heads have a position', style: Sx.sub),
+            Text(_summary(draft), style: Sx.sub),
             Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
                 MiniButton('Take from playing', onPressed: _busy ? null : () => _take(draft)),
+                MiniButton('From scene', onPressed: _busy || _editor.scenes.isEmpty ? null : () => setState(() => _pickScene = !_pickScene)),
                 MiniButton('Aim at a floor point', onPressed: _busy ? null : () => _aim(draft)),
                 if (draft.target != null) MiniButton('Re-aim for this venue', onPressed: _busy ? null : () => _aim(draft, again: true)),
               ],
             ),
+            if (_pickScene)
+              SxMenu<String>(
+                items: {for (final scene in _editor.scenes) scene: scene.replaceFirst(RegExp(r'\.scex$', caseSensitive: false), '')},
+                value: null,
+                hint: 'Choose a scene',
+                onPick: _busy ? null : (scene) => _captureScene(draft, scene),
+              ),
           ],
           if (draft.kind == 'beam') _beam(draft),
           const SizedBox(height: 14),
@@ -357,7 +505,11 @@ class _PresetsScreenState extends State<PresetsScreen> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              MiniButton('Save preset', primary: true, onPressed: !_busy && draft.name.isNotEmpty && draft != _saved ? _save : null),
+              MiniButton(
+                'Save preset',
+                primary: true,
+                onPressed: !_busy && draft.name.isNotEmpty && draft != _saved && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue)) ? _save : null,
+              ),
               if (_saved != null) MiniButton('Delete preset', danger: true, onPressed: _busy ? null : () => _delete(_saved!)),
             ],
           ),
@@ -366,21 +518,38 @@ class _PresetsScreenState extends State<PresetsScreen> {
     ),
   );
 
-  Widget _colorDot(String hex) {
+  Widget _colorDot(String hex, {double size = 25, bool round = false}) {
     final value = int.tryParse(hex, radix: 16);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: value == null ? Sx.well : Color(0xff000000 | value),
         border: Border.all(color: Sx.line2),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(round ? size / 2 : 5),
       ),
-      child: const SizedBox(width: 25, height: 25),
+      child: SizedBox.square(dimension: size),
     );
   }
 
   Widget _colour(Preset draft) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      TextField(
+        controller: _hex,
+        readOnly: draft.builtIn,
+        decoration: InputDecoration(
+          labelText: 'Hex colour',
+          hintText: 'rrggbb',
+          errorText: draft.builtIn || _hexPattern.hasMatch(_hexValue) ? null : 'Enter six hex digits',
+        ),
+        onChanged: (_) {
+          if (_hexPattern.hasMatch(_hexValue)) {
+            _edit(draft.copyWith(hex: _hexValue));
+          } else {
+            setState(() {});
+          }
+        },
+      ),
+      const SizedBox(height: 10),
       for (final wheel in _editor.wheels.entries) ...[
         Text(wheel.key, style: Sx.title),
         const SizedBox(height: 5),
@@ -390,29 +559,34 @@ class _PresetsScreenState extends State<PresetsScreen> {
           children: [
             for (final slot in wheel.value)
               Semantics(
-                button: true,
+                button: !draft.builtIn,
                 selected: slot.hex == draft.hex,
                 label: '${slot.name}, DMX ${slot.value}',
                 child: Tooltip(
                   message: '${slot.name} DMX ${slot.value}',
                   child: InkWell(
-                    onTap: () => _edit(draft.copyWith(hex: slot.hex)),
+                    onTap: draft.builtIn
+                        ? null
+                        : () {
+                            _hex.text = slot.hex;
+                            _edit(draft.copyWith(hex: slot.hex));
+                          },
                     borderRadius: BorderRadius.circular(9),
                     child: Container(
-                      padding: const EdgeInsets.all(5),
+                      padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
                         color: Sx.hover,
                         borderRadius: BorderRadius.circular(9),
                         border: Border.all(color: slot.hex == draft.hex ? Sx.accent : Sx.line),
                       ),
-                      child: _colorDot(slot.hex),
+                      child: _colorDot(slot.hex, size: 18),
                     ),
                   ),
                 ),
               ),
           ],
         ),
-        if (wheel.value.where((slot) => slot.hex == draft.hex).firstOrNull case final slot?) Text('${slot.name} DMX ${slot.value}', style: Sx.sub),
+        if (nearestWheel(wheel.value, draft.hex) case final slot?) Text('${slot.name} DMX ${slot.value}', style: Sx.sub),
         const SizedBox(height: 12),
       ],
     ],

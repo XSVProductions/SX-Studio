@@ -78,6 +78,7 @@ class Preset {
     this.hex = 'ffffff',
     this.heads = const {},
     this.target,
+    this.sourceScene,
     this.beam = const {},
     this.builtIn = false,
   });
@@ -95,6 +96,7 @@ class Preset {
       hex: RegExp(r'^[0-9a-f]{6}$').hasMatch(hex) ? hex : 'ffffff',
       heads: {for (final e in heads.entries) e.key: PresetPos.fromJson(e.value)},
       target: j.objOrNull('target') == null ? null : PresetTarget.fromJson(j.obj('target')),
+      sourceScene: j.strOrNull('sourceScene'),
       beam: {
         for (final e in beam.entries)
           if (e.value is Map)
@@ -127,6 +129,9 @@ class Preset {
   /// For `position`: the 3D point it was aimed at, or null when it was taken from a scene or the rig.
   final PresetTarget? target;
 
+  /// Scene name recorded when a position was captured from its first step.
+  final String? sourceScene;
+
   /// For `beam`: fixture model to the parts it sets (keys of [presetBeamParts]) and their DMX values.
   final Map<String, Map<String, int>> beam;
 
@@ -141,6 +146,8 @@ class Preset {
     Map<String, PresetPos>? heads,
     PresetTarget? target,
     bool clearTarget = false,
+    String? sourceScene,
+    bool clearSourceScene = false,
     Map<String, Map<String, int>>? beam,
   }) => Preset(
     id: id ?? this.id,
@@ -150,6 +157,7 @@ class Preset {
     hex: hex ?? this.hex,
     heads: heads ?? this.heads,
     target: clearTarget ? null : (target ?? this.target),
+    sourceScene: clearSourceScene ? null : (sourceScene ?? this.sourceScene),
     beam: beam ?? this.beam,
     builtIn: builtIn,
   );
@@ -162,6 +170,7 @@ class Preset {
     if (kind == 'color') 'hex': hex,
     if (kind == 'position') 'heads': {for (final e in heads.entries) e.key: e.value.toJson()},
     if (kind == 'position' && target != null) 'target': target!.toJson(),
+    if (kind == 'position' && sourceScene != null) 'sourceScene': sourceScene,
     if (kind == 'beam') 'beam': beam,
     if (builtIn) 'builtIn': true,
   };
@@ -176,11 +185,12 @@ class Preset {
       other.hex == hex &&
       _sameMap(other.heads, heads) &&
       other.target == target &&
+      other.sourceScene == sourceScene &&
       _sameBeam(other.beam, beam) &&
       other.builtIn == builtIn;
 
   @override
-  int get hashCode => Object.hash(id, name, kind, group, hex, heads.length, target, beam.length, builtIn);
+  int get hashCode => Object.hash(id, name, kind, group, hex, heads.length, target, sourceScene, beam.length, builtIn);
 }
 
 /// One group and preset ID, resolved at playback against the current preset book.
@@ -253,16 +263,18 @@ class PresetOutput {
 
 /// Additional editor data from the show fixture definitions and saved usage.
 class PresetEditorInfo {
-  const PresetEditorInfo({this.models = const {}, this.wheels = const {}, this.usedBy = const {}});
+  const PresetEditorInfo({this.models = const {}, this.wheels = const {}, this.usedBy = const {}, this.scenes = const []});
 
   factory PresetEditorInfo.fromJson(Json json) => PresetEditorInfo(
     models: {for (final entry in json.obj('models').entries) entry.key: ModelCaps.fromJson((entry.value as Map).cast<String, Object?>())},
     wheels: {for (final id in json.obj('wheels').keys) id: json.obj('wheels').list(id, WheelColor.fromJson)},
     usedBy: {for (final id in json.obj('usedBy').keys) id: json.obj('usedBy').strList(id)},
+    scenes: json.strList('scenes'),
   );
   final Map<String, ModelCaps> models;
   final Map<String, List<WheelColor>> wheels;
   final Map<String, List<String>> usedBy;
+  final List<String> scenes;
 }
 
 extension PresetsApi on SxClient {

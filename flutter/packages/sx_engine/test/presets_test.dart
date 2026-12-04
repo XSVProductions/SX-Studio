@@ -217,6 +217,7 @@ void main() {
     final env = _show();
     final rig = presetRig(env);
     final pos = presetFromScene(env, 'position', 'movers', 'BEAM WALL');
+    expect(Preset.fromJson(pos.toJson()).sourceScene, 'BEAM WALL');
     expect(pos.heads['11'], const PresetPos(95 * 256 + 211, 188 * 256 + 103), reason: 'step 1 only');
     final out = presetOutput(rig, pos);
     expect([out.channels[1], out.channels[2], out.channels[3], out.channels[4]], [95, 211, 188, 103]);

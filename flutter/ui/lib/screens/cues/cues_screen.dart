@@ -882,13 +882,25 @@ class _KeyEditor extends StatelessWidget {
                 ),
                 width: 200,
               ),
+            if (h.does == 'effect')
+              _field(
+                'Effect',
+                SxMenu<String>(
+                  items: {for (final s in info.effects) s.id: '${fxKinds[s.kind]} ${s.id}'},
+                  value: h.effectId,
+                  hint: h.effectId.isEmpty ? 'Pick the effect' : 'Unassigned effect',
+                  hintColor: Sx.amber,
+                  onPick: (id) => onChanged(h.copyWith(effectId: id)),
+                ),
+                width: 200,
+              ),
             _field(
               'Name on the pad (optional)',
               TextFormField(
                 initialValue: h.name,
                 maxLength: 40,
                 style: const TextStyle(fontSize: 14),
-                decoration: _box().copyWith(hintText: hotkeyLabel(h.copyWith(name: ''), [for (final l in lists) l.value])),
+                decoration: _box().copyWith(hintText: hotkeyLabel(h.copyWith(name: ''), [for (final l in lists) l.value], info.effects)),
                 onChanged: (v) => onChanged(h.copyWith(name: v)),
               ),
               width: 220,

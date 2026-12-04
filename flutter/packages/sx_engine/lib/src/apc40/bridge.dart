@@ -491,13 +491,12 @@ class Apc40Bridge {
   /// the row under it white on the effect the knobs edit.
   void _updateFxLeds() {
     final st = playerState;
-    final fx = st?.fx ?? const <FxSlot>[];
     for (var n = 0; n < 40; n++) {
       var v = 0;
-      if (n >= 32 && n - 32 < fx.length) {
-        final c = _fxColors[fx[n - 32].kind] ?? 3;
-        v = fx[n - 32].on ? c : c + 2;
-      } else if (n >= 24 && n < 32) {
+      if (st?.effectAt(n - 32) case final effect? when n >= 32) {
+        final c = _fxColors[effect.kind] ?? 3;
+        v = effect.on ? c : c + 2;
+      } else if (n >= 24 && n < 32 && (st == null || st.effectAt(n - 24) != null)) {
         v = n - 24 == _fxPick ? 3 : 1;
       }
       _setLed(0x90, n, st == null && v != 0 ? 1 : v);
@@ -516,13 +515,13 @@ class Apc40Bridge {
       _setLed(0xB0, cc, v);
     }
 
-    for (var i = 0; i < 8 && i < st.fx.length; i++) {
-      ring(48 + i, apc40FxKnobValue(st.fx[i], 'size', st.groups));
+    for (var i = 0; i < 8; i++) {
+      final slot = st.effectAt(i);
+      ring(48 + i, slot == null ? 0 : apc40FxKnobValue(slot, 'size', st.groups));
     }
-    if (_fxPick < st.fx.length) {
-      for (var i = 0; i < apc40FxKnobs.length; i++) {
-        ring(16 + i, apc40FxKnobValue(st.fx[_fxPick], apc40FxKnobs[i], st.groups));
-      }
+    final picked = st.effectAt(_fxPick);
+    for (var i = 0; i < apc40FxKnobs.length; i++) {
+      ring(16 + i, picked == null ? 0 : apc40FxKnobValue(picked, apc40FxKnobs[i], st.groups));
     }
   }
 
@@ -633,12 +632,14 @@ class Apc40Bridge {
         _last = 'Effects play on the SX Player only';
         return;
       }
-      onPlayer?.call(Apc40FxToggle(slot));
-      if (slot < st.fx.length) {
+      if (st.effectAt(slot) case final effect?) {
+        onPlayer?.call(Apc40FxToggle(slot));
         final fx = [...st.fx];
-        fx[slot] = fx[slot].copyWith(on: !fx[slot].on);
+        fx[slot] = effect.copyWith(on: !effect.on);
         playerState = st.copyWith(fx: fx);
-        _last = 'Effect ${slot + 1} ${fx[slot].on ? 'on' : 'off'}';
+        _last = 'Effect ${slot + 1} ${effect.on ? 'off' : 'on'}';
+      } else {
+        _last = 'Unassigned effect slot';
       }
     } else if (n >= 24) {
       _pickFx(n - 24);
@@ -671,6 +672,10 @@ class Apc40Bridge {
     _led['${0xB0}/$cc'] = v; // the knob is there already
     if (playerState == null) {
       _last = 'Effects play on the SX Player only';
+      return;
+    }
+    if (playerState?.effectAt(slot) == null) {
+      _last = 'Unassigned effect slot';
       return;
     }
     onPlayer?.call(Apc40FxKnob(slot, what, v));

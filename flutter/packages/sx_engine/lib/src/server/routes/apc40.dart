@@ -88,7 +88,7 @@ Apc40PlayerState? _playerState(Engine e) {
   return Apc40PlayerState(
     on: on,
     colors: _buttonColors(e.show()),
-    fx: fx?.slots ?? const <FxSlot>[],
+    fx: fx?.legacyBank ?? const <FxSlot?>[],
     groups: fx?.groupKeys ?? const [],
     cues: e.find<CueControl>()?.hasCues ?? false,
   );

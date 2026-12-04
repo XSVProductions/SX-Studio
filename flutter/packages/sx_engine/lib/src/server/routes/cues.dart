@@ -3,6 +3,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../player/player_links.dart';
 import '../../show/show_env.dart';
 import '../../tools/cues.dart';
+import '../../tools/effects.dart';
 import '../engine.dart';
 
 /// The Cues tab: lists of looks stepped through with GO. Phones reach them
@@ -13,6 +14,7 @@ void registerCuesRoutes(Engine e) {
     show: e.show,
     settingsFolder: e.settingsFolder,
     player: () => e.find<PlayerControl>(),
+    effects: () => e.find<EffectsControl>(),
     ownPages: () => e.find<PlayerLayoutSource>()?.customPages ?? const [],
   );
   e.provide<CueControl>(cues);

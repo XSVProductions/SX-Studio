@@ -221,13 +221,14 @@ class LookTags extends StatelessWidget {
 }
 
 /// What a hotkey pad says under its key.
-String hotkeyLabel(Hotkey k, List<CueList> lists) {
+String hotkeyLabel(Hotkey k, List<CueList> lists, [List<FxSlot> effects = const []]) {
   if (k.name.isNotEmpty) return k.name;
   final list = lists.where((l) => l.id == k.list).firstOrNull?.name ?? 'cue list';
   return switch (k.does) {
     'go' => 'GO $list',
     'back' => 'Back $list',
     'release' => 'Release cues',
+    'effect' => fxKinds[effects.where((s) => s.id == k.effectId).firstOrNull?.kind] ?? 'Unassigned effect',
     _ => k.looks.join(' + '),
   };
 }
@@ -388,8 +389,10 @@ class _HotkeysCardState extends State<HotkeysCard> {
                 for (final k in i.keys)
                   HotkeyPad(
                     hotkey: k,
-                    label: hotkeyLabel(k, i.lists),
-                    lit: k.does == 'looks' && k.looks.isNotEmpty && k.looks.every(on.contains),
+                    label: hotkeyLabel(k, i.lists, i.effects),
+                    lit: k.does == 'effect'
+                        ? i.effects.any((s) => s.id == k.effectId && s.on)
+                        : k.does == 'looks' && k.looks.isNotEmpty && k.looks.every(on.contains),
                     onTap: i.playing ? () => _press(k.key) : null,
                   ),
               ],

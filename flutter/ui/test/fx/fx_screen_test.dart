@@ -44,7 +44,7 @@ void main() {
         if (req.url.path == '/api/effects/set') {
           final b = jsonDecode(req.body) as Json;
           sent.add(b);
-          slots = [for (var i = 0; i < 8; i++) i == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
+          slots = [for (var i = 0; i < 8; i++) fxSlotId(i + 1) == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
         }
         return http.Response(jsonEncode(_info(playing: true, slots: slots)), 200);
       }),
@@ -56,7 +56,7 @@ void main() {
 
     await tester.tap(find.text('On').first);
     await tester.pumpAndSettle();
-    expect(sent.single['slot'], 0);
+    expect(sent.single['slot'], 'fx_01');
     expect(sent.single['on'], true);
     expect(find.text('The SX Player is running one effect.'), findsOneWidget);
     expect(find.text('All off'), findsOneWidget);
@@ -102,7 +102,7 @@ void main() {
         if (req.url.path == '/api/effects/set') {
           final b = jsonDecode(req.body) as Json;
           sent.add(b);
-          slots = [for (var i = 0; i < 8; i++) i == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
+          slots = [for (var i = 0; i < 8; i++) fxSlotId(i + 1) == b['slot'] ? FxSlot.fromJson(b) : slots[i]];
         }
         return http.Response(jsonEncode(_info(playing: true, slots: slots)), 200);
       }),
@@ -113,7 +113,7 @@ void main() {
     expect(find.text('Mirror'), findsOneWidget);
     await tester.tap(find.text('Mirror'));
     await tester.pumpAndSettle();
-    expect(sent.last['slot'], 0);
+    expect(sent.last['slot'], 'fx_01');
     expect(sent.last['mirror'], true);
     await tester.tap(find.text('Rig order').first);
     await tester.pumpAndSettle();

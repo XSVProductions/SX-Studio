@@ -16,13 +16,17 @@ void registerEffectsRoutes(Engine e) {
   e.api.get('/api/effects', (req) => fx.info());
 
   e.api.post('/api/effects/set', (req) {
-    final n = req.body['slot'];
-    if (n is! num || n != n.roundToDouble()) throw ToolError('Which effect?');
+    final target = req.body['slot'];
+    if (target is! String && target is! int) throw ToolError('Which effect?');
     final s = FxSlot.fromJson(req.body);
     final kind = req.body['kind'];
     if (kind is! String || !fxKinds.containsKey(kind)) throw ToolError('There is no effect called $kind.');
-    return fx.set(n.toInt(), s);
+    return fx.set(target, s);
   });
+
+  e.api.post('/api/effects/add', (req) => fx.add());
+  e.api.post('/api/effects/delete', (req) => fx.delete(req.body.str('slot')));
+  e.api.post('/api/effects/order', (req) => fx.reorder(req.body.strList('order')));
 
   e.api.post('/api/effects/off', (req) => fx.off());
 }

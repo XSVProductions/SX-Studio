@@ -31,9 +31,14 @@ String fxRateText(double r) => switch (r) {
   _ => '${r == r.roundToDouble() ? r.round() : r} beats',
 };
 
-/// One of the 8 effect slots (the APC40's 8 columns).
+const fxLegacySlotCount = 8;
+const fxMaxSlots = 64;
+String fxSlotId(int number) => 'fx_${number.toString().padLeft(2, '0')}';
+
+/// An ordered effect with an identity independent of its display position.
 class FxSlot {
   const FxSlot({
+    this.id = '',
     this.kind = 'pulse',
     this.group = 'all',
     this.rate = 4,
@@ -45,6 +50,7 @@ class FxSlot {
   });
 
   factory FxSlot.fromJson(Json j) => FxSlot(
+    id: j.str('id'),
     kind: fxKinds.containsKey(j.str('kind')) ? j.str('kind') : 'pulse',
     group: j.str('group').isEmpty ? 'all' : j.str('group'),
     rate: fxRates.contains(j.number('rate')) ? j.number('rate') : 4,
@@ -54,6 +60,8 @@ class FxSlot {
     mirror: j.boolean('mirror'),
     spreadOrder: fxSpreadOrders.containsKey(j.str('spreadOrder')) ? j.str('spreadOrder') : 'rig',
   );
+
+  final String id;
 
   /// A key of [fxKinds].
   final String kind;
@@ -79,7 +87,8 @@ class FxSlot {
   /// How phase spread traverses the selected group.
   final String spreadOrder;
 
-  FxSlot copyWith({String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
+  FxSlot copyWith({String? id, String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
+    id: id ?? this.id,
     kind: kind ?? this.kind,
     group: group ?? this.group,
     rate: rate ?? this.rate,
@@ -90,11 +99,22 @@ class FxSlot {
     spreadOrder: spreadOrder ?? this.spreadOrder,
   );
 
-  Json toJson() => {'kind': kind, 'group': group, 'rate': rate, 'size': size, 'spread': spread, 'on': on, 'mirror': mirror, 'spreadOrder': spreadOrder};
+  Json toJson() => {
+    if (id.isNotEmpty) 'id': id,
+    'kind': kind,
+    'group': group,
+    'rate': rate,
+    'size': size,
+    'spread': spread,
+    'on': on,
+    'mirror': mirror,
+    'spreadOrder': spreadOrder,
+  };
 
   @override
   bool operator ==(Object other) =>
       other is FxSlot &&
+      other.id == id &&
       other.kind == kind &&
       other.group == group &&
       other.rate == rate &&
@@ -105,7 +125,7 @@ class FxSlot {
       other.spreadOrder == spreadOrder;
 
   @override
-  int get hashCode => Object.hash(kind, group, rate, size, spread, on, mirror, spreadOrder);
+  int get hashCode => Object.hash(id, kind, group, rate, size, spread, on, mirror, spreadOrder);
 }
 
 /// A set of heads an effect can run on.
@@ -129,15 +149,19 @@ class FxGroup {
   Json toJson() => {'key': key, 'name': name, 'heads': heads, 'moves': moves, 'color': color};
 }
 
-/// The Effects tab: the 8 slots, the groups of heads, and whether the SX
+/// The Effects tab: the slots, the groups of heads, and whether the SX
 /// Player is there to run them.
 class FxInfo {
   const FxInfo({this.slots = const [], this.groups = const [], this.playing = false, this.error = ''});
 
-  factory FxInfo.fromJson(Json j) =>
-      FxInfo(slots: j.list('slots', FxSlot.fromJson), groups: j.list('groups', FxGroup.fromJson), playing: j.boolean('playing'), error: j.str('error'));
+  factory FxInfo.fromJson(Json j) => FxInfo(
+    slots: [for (final (i, slot) in j.list('slots', FxSlot.fromJson).indexed) slot.id.isEmpty ? slot.copyWith(id: fxSlotId(i + 1)) : slot],
+    groups: j.list('groups', FxGroup.fromJson),
+    playing: j.boolean('playing'),
+    error: j.str('error'),
+  );
 
-  /// Always 8.
+  /// In the order shown and applied by the player.
   final List<FxSlot> slots;
   final List<FxGroup> groups;
 
@@ -160,8 +184,11 @@ class FxInfo {
 extension EffectsApi on SxClient {
   Future<FxInfo> effects() => get('/api/effects', FxInfo.fromJson);
 
-  /// Sets slot [n] (0 to 7).
-  Future<FxInfo> effectSet(int n, FxSlot slot) => post('/api/effects/set', {'slot': n, ...slot.toJson()}, FxInfo.fromJson);
+  Future<FxInfo> effectSet(String id, FxSlot slot) => post('/api/effects/set', {'slot': id, ...slot.toJson()}, FxInfo.fromJson);
+
+  Future<FxInfo> effectAdd() => post('/api/effects/add', const {}, FxInfo.fromJson);
+  Future<FxInfo> effectDelete(String id) => post('/api/effects/delete', {'slot': id}, FxInfo.fromJson);
+  Future<FxInfo> effectOrder(List<String> ids) => post('/api/effects/order', {'order': ids}, FxInfo.fromJson);
 
   /// Turns every effect off.
   Future<FxInfo> effectsOff() => post('/api/effects/off', const {}, FxInfo.fromJson);

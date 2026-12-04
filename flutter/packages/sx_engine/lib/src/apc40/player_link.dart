@@ -21,7 +21,9 @@ class Apc40PlayerState {
   final Map<String, String> colors;
 
   /// The 8 effect slots.
-  final List<FxSlot> fx;
+  final List<FxSlot?> fx;
+
+  FxSlot? effectAt(int slot) => slot >= 0 && slot < fx.length ? fx[slot] : null;
 
   /// The effect groups' keys, in the Effects tab's order.
   final List<String> groups;
@@ -30,7 +32,7 @@ class Apc40PlayerState {
   final bool cues;
 
   /// This state with the buttons playing [on] and the slots [fx].
-  Apc40PlayerState copyWith({Set<String>? on, List<FxSlot>? fx}) =>
+  Apc40PlayerState copyWith({Set<String>? on, List<FxSlot?>? fx}) =>
       Apc40PlayerState(on: on ?? this.on, colors: colors, fx: fx ?? this.fx, groups: groups, cues: cues);
 
   @override

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/server/queue_guard.dart';
 import 'package:test/test.dart';
 
 // The old server's (`df_aim_gui.ps1`) own checks, before a tool runs: who may
@@ -182,6 +183,18 @@ void main() {
   });
 
   group('queue', () {
+    test('a queued review stays bound to both the local and Google Drive shows', () {
+      final other = (Directory(p.join(tmp.path, 'another-show'))..createSync()).path;
+      var current = show, mirror = other;
+      final check = captureQueuedShow(() => ShowEnv(current), engine.api.find('/api/gdrive/import')!, drive: () => mirror);
+      expect(check(), isNull);
+      current = other;
+      expect(check(), contains('active show changed'));
+      current = show;
+      mirror = p.join(tmp.path, 'other-drive-show');
+      expect(check(), contains('Google Drive show changed'));
+    });
+
     test('a late edit leaves the queued write unapplied', () async {
       sx.running = true;
       await speed({

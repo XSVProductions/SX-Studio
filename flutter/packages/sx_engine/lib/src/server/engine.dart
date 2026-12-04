@@ -25,6 +25,7 @@ import 'lifetime.dart';
 import 'phone.dart';
 import 'queue.dart';
 import 'queue_guard.dart';
+import 'routes/gdrive.dart';
 import 'routes/routes.dart';
 
 /// The version this build of SX Studio reports, and compares with GitHub's
@@ -91,7 +92,12 @@ class Engine {
       busy: () => dmx.busy || liveHold.on,
       reopenSx: this.sx.launch,
       runSave: runSave,
-      capture: (route) => captureQueuedShow(show, route),
+      capture: (route) {
+        if (route.path.startsWith('/api/gdrive/')) {
+          return captureQueuedShow(() => driveSetup(this).env, route, drive: () => driveSetup(this).at.dest);
+        }
+        return captureQueuedShow(show, route);
+      },
     );
     registerRoutes(this);
   }

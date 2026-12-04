@@ -10,9 +10,16 @@ import 'api.dart';
 
 /// Captures the show write inputs when the operator submits a queued save.
 /// Compare bytes so a ShowXpress close that only rewrites timestamps is safe.
-String? Function() captureQueuedShow(ShowEnv Function() show, ApiRoute route) {
+String? Function() captureQueuedShow(ShowEnv Function() show, ApiRoute route, {String Function()? drive}) {
+  String identity(String path) {
+    if (path.isEmpty) return '';
+    final dir = Directory(path);
+    return dir.existsSync() ? dir.resolveSymbolicLinksSync() : p.normalize(p.absolute(path));
+  }
+
   final env = show();
-  final root = Directory(env.root).resolveSymbolicLinksSync();
+  final root = identity(env.root);
+  final mirror = drive == null ? null : identity(drive());
 
   Map<String, String> snapshot(ShowEnv current) {
     final paths = {
@@ -27,11 +34,13 @@ String? Function() captureQueuedShow(ShowEnv Function() show, ApiRoute route) {
   }
 
   final before = snapshot(env);
+  final remote = mirror == null || mirror.isEmpty ? null : snapshot(ShowEnv(mirror));
+  bool unchanged(Map<String, String> a, Map<String, String> b) => a.length == b.length && a.entries.every((file) => b[file.key] == file.value);
   return () {
     final current = show();
-    if (!p.equals(root, Directory(current.root).resolveSymbolicLinksSync())) return 'The active show changed. Review the save and submit it again.';
-    final after = snapshot(current);
-    if (before.length != after.length || before.entries.any((file) => after[file.key] != file.value)) {
+    if (!p.equals(root, identity(current.root))) return 'The active show changed. Review the save and submit it again.';
+    if (drive != null && !p.equals(mirror!, identity(drive()))) return 'The Google Drive show changed. Review the save and submit it again.';
+    if (!unchanged(before, snapshot(current)) || (remote != null && !unchanged(remote, snapshot(ShowEnv(mirror!))))) {
       return 'The show files changed while this save was waiting. Review the save and submit it again.';
     }
     return null;

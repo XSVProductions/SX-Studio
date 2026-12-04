@@ -57,6 +57,54 @@ void main() {
     expect(t.sx.log, isEmpty);
   });
 
+  test('an unavailable ShowXpress board does not make a saved Drop setting fail', () async {
+    final info = await client.drop(presets: true);
+    final red = info.sxButtons.singleWhere((b) => b.title == 'RED');
+    await client.dropSave({
+      'sx': {
+        'colour1': {red.page: red.title},
+      },
+    });
+    File('${t.root}/Live/live.ini').deleteSync();
+    final saved = await client.dropSave({'on': true});
+    expect(saved.settings.on, isTrue);
+    expect(saved.settings.sx.colour1, {red.page: red.title});
+    expect(saved.sxError, contains('remote'));
+    expect(t.sx.log, isEmpty);
+  });
+
+  test('ShowXpress Drop reads the live board and merges page mappings without changing ShowXpress files', () async {
+    final before = File('${t.root}/Live/live.ini').readAsBytesSync();
+    final info = await client.drop(presets: true);
+    final red = info.sxButtons.singleWhere((b) => b.title == 'RED');
+    final circle = info.sxButtons.singleWhere((b) => b.title == 'CIRCLE');
+    expect(info.showXpress, isTrue);
+    expect(info.sxButtons.map((b) => b.title), isNot(contains('RIG ID')));
+    final one = await client.dropSave({
+      'sx': {
+        'colour1': {red.page: red.title},
+      },
+    });
+    expect(one.settings.sx.colour1, {red.page: red.title});
+    await client.dropSave({
+      'sx': {
+        'colour1': {circle.page: circle.title},
+        'look': circle.title,
+      },
+    });
+    final saved = await client.drop();
+    expect(saved.settings.sx.colour1, {red.page: red.title, circle.page: circle.title});
+    expect(saved.settings.sx.look, circle.title);
+    await expectLater(
+      client.dropSave({
+        'sx': {'flash': 'not on the board'},
+      }),
+      throwsA(isA<ApiException>()),
+    );
+    expect(File('${t.root}/Live/live.ini').readAsBytesSync(), before);
+    expect(t.sx.log, isEmpty);
+  });
+
   test('turning the remote on waits while ShowXpress is open', () async {
     await client.status();
     final r = await client.remoteEnable();

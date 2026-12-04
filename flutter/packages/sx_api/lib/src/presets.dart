@@ -263,18 +263,37 @@ class PresetOutput {
 
 /// Additional editor data from the show fixture definitions and saved usage.
 class PresetEditorInfo {
-  const PresetEditorInfo({this.models = const {}, this.wheels = const {}, this.usedBy = const {}, this.scenes = const []});
+  const PresetEditorInfo({this.models = const {}, this.wheels = const {}, this.usedBy = const {}, this.scenes = const [], this.sceneLinks = const {}});
 
   factory PresetEditorInfo.fromJson(Json json) => PresetEditorInfo(
     models: {for (final entry in json.obj('models').entries) entry.key: ModelCaps.fromJson((entry.value as Map).cast<String, Object?>())},
     wheels: {for (final id in json.obj('wheels').keys) id: json.obj('wheels').list(id, WheelColor.fromJson)},
     usedBy: {for (final id in json.obj('usedBy').keys) id: json.obj('usedBy').strList(id)},
     scenes: json.strList('scenes'),
+    sceneLinks: {for (final id in json.obj('sceneLinks').keys) id: json.obj('sceneLinks').list(id, PresetSceneLink.fromJson)},
   );
   final Map<String, ModelCaps> models;
   final Map<String, List<WheelColor>> wheels;
   final Map<String, List<String>> usedBy;
   final List<String> scenes;
+  final Map<String, List<PresetSceneLink>> sceneLinks;
+}
+
+/// A ShowXpress scene that follows a saved preset for one group of heads.
+class PresetSceneLink {
+  const PresetSceneLink(this.scene, this.group);
+
+  factory PresetSceneLink.fromJson(Json json) => PresetSceneLink(json.str('scene'), json.str('group'));
+
+  final String scene, group;
+
+  Json toJson() => {'scene': scene, 'group': group};
+
+  @override
+  bool operator ==(Object other) => other is PresetSceneLink && other.scene == scene && other.group == group;
+
+  @override
+  int get hashCode => Object.hash(scene, group);
 }
 
 extension PresetsApi on SxClient {
@@ -282,6 +301,14 @@ extension PresetsApi on SxClient {
 
   /// Adds [preset] (an empty id makes a new one) or changes it. [rev] is the book's revision it was edited from.
   Future<PresetBook> presetSave(int rev, Preset preset) => post('/api/presets/save', {'rev': rev, 'preset': preset.toJson()}, PresetBook.fromJson);
+
+  /// Prepares the list and diff of files a linked preset save would change.
+  Future<Json> presetSceneReview(int rev, Preset preset, List<PresetSceneLink> links) =>
+      post('/api/presets/showxpress/review', _presetSceneBody(rev, preset, links), (reply) => reply);
+
+  /// Saves the reviewed bytes now or queues them until ShowXpress closes.
+  Future<ToolResult> presetSceneApply(int rev, Preset preset, List<PresetSceneLink> links, String review) =>
+      run('/api/presets/showxpress/apply', {..._presetSceneBody(rev, preset, links), 'review': review, 'queue': true});
 
   Future<PresetBook> presetDelete(int rev, String id) => post('/api/presets/delete', {'rev': rev, 'id': id}, PresetBook.fromJson);
 
@@ -306,3 +333,9 @@ extension PresetsApi on SxClient {
   /// What [preset] puts out on the rig now (it need not be saved).
   Future<PresetOutput> presetOutput(Preset preset) => post('/api/presets/output', {'preset': preset.toJson()}, PresetOutput.fromJson);
 }
+
+Json _presetSceneBody(int rev, Preset preset, List<PresetSceneLink> links) => {
+  'rev': rev,
+  'preset': preset.toJson(),
+  'links': [for (final link in links) link.toJson()],
+};

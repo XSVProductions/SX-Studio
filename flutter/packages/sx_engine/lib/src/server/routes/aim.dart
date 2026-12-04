@@ -74,7 +74,7 @@ void registerAimRoutes(Engine e) {
     final review = req.body.strOrNull('review');
     if (review != null) return plan(req.body, home: true).apply(review);
     final env = e.show(), mode = aimModeOf(bodyText(req.body['mode']));
-    return aimHome(env, mode, scenes: savedAimScenes(env, e.settingsFolder, mode, home: true));
+    return aimHome(env, mode, scenes: savedAimScenes(env, e.settingsFolder, mode, home: true), clearOthers: true);
   });
 
   // always the room: only the room has buttons to add
@@ -87,5 +87,5 @@ String applyAims(ShowEnv env, Json body, String settings) {
   final w = psInt(body['w']), d = psInt(body['d']);
   if (w < 20 || w > 300 || d < 20 || d > 300) throw ToolError('Size must be 20-300%.');
   final mode = aimModeOf(bodyText(body['mode']));
-  return aimApply(env, mode, size: '$w $d', force: psTruthy(body['force']), scenes: savedAimScenes(env, settings, mode));
+  return aimApply(env, mode, size: '$w $d', force: psTruthy(body['force']), scenes: savedAimScenes(env, settings, mode), clearOthers: true);
 }

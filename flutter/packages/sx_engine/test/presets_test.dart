@@ -8,6 +8,7 @@ import 'package:sx_engine/sx_engine.dart';
 import 'package:sx_engine/src/player/player_core.dart';
 import 'package:sx_engine/src/player/player_files.dart';
 import 'package:sx_engine/src/player/preset_layers.dart';
+import 'package:sx_engine/src/tools/preset_scene_links.dart';
 import 'package:test/test.dart';
 
 /// Two movers (pan, upan, tilt, utilt, colour wheel, dimmer, zoom, prism) at
@@ -54,7 +55,101 @@ ShowEnv _show() {
   return ShowEnv(root);
 }
 
+class _TestSx implements SxApp {
+  @override
+  bool running = true;
+
+  @override
+  Future<ToolResult> close({bool force = false}) async {
+    running = false;
+    return const ToolResult(ok: true);
+  }
+
+  @override
+  Future<ToolResult> launch() async {
+    running = true;
+    return const ToolResult(ok: true);
+  }
+}
+
 void main() {
+  test('linked scenes are reviewed, queued, written together and undoable', () async {
+    final env = _show();
+    final scene = env.file('scenes/BEAM WALL.scex');
+    final untouched = env.file('scenes/Untouched.scex')..writeAsBytesSync(scene.readAsBytesSync());
+    final original = scene.readAsStringSync().replaceAll('\n', '\r\n').replaceFirst('name="pan" value="95"', 'name="pan" value="95" fade="1"');
+    final before = [0xef, 0xbb, 0xbf, ...utf8.encode(original)];
+    scene.writeAsBytesSync(before);
+    final sx = _TestSx();
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'k', showPath: env.root, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'k');
+    addTearDown(client.close);
+    final preset = presetSave(env, 0, const Preset(id: '', name: 'Stage', kind: 'position', heads: {'11': PresetPos(0x3164, 0x7f8a)})).presets.last;
+    const links = [PresetSceneLink('BEAM WALL.scex', 'movers')];
+    final review = await client.presetSceneReview(1, preset, links);
+    final files = review.list('changes', (json) => json);
+    expect(files.map((e) => e.str('file')), ['scenes/BEAM WALL.scex', 'sx_preset_links.json', 'sx_presets.json']);
+    expect(files.first.strList('heads'), ['11']);
+    expect(files.first.list('diff', (json) => json).map((e) => e.integer('step')).toSet(), {1, 2});
+    expect(scene.readAsBytesSync(), before);
+    expect(env.file(presetSceneLinksFile).existsSync(), isFalse);
+
+    final queued = await client.presetSceneApply(1, preset, links, review.str('revision'));
+    expect(queued.extra['queued'], isTrue);
+    expect(scene.readAsBytesSync(), before);
+    sx.running = false;
+    await engine.queue.run(reopen: false);
+    final after = scene.readAsBytesSync();
+    expect(after.take(3), before.take(3));
+    expect(utf8.decode(after), contains('name="pan" value="49" fade="1"'));
+    expect(utf8.decode(after), contains('name="upan" value="100"'));
+    expect(utf8.decode(after), contains('name="pan" value="160"'));
+    expect(utf8.decode(after), contains('name="zoom" value="243"'));
+    expect(utf8.decode(after).replaceAll('\r\n', ''), isNot(contains('\n')));
+    expect(untouched.readAsBytesSync(), isNot(after));
+    expect((await client.presetEditor()).sceneLinks[preset.id], links);
+    final impact = await client.sceneImpact('BEAM WALL.scex');
+    expect(impact.list('items', (e) => e).any((item) => item.str('area') == 'ShowXpress preset' && item.str('detail').contains('Stage')), isTrue);
+    await expectLater(client.presetSave(2, preset.copyWith(name: 'Bypass')), throwsA(isA<ApiException>()));
+    final history = (await client.showHistory(file: 'scenes/BEAM WALL.scex')).list('entries', (e) => e);
+    expect(history.single.str('action'), 'ShowXpress preset links');
+    expect((await client.showHistoryUndo(history.single.str('id'))).ok, isTrue);
+    expect(scene.readAsBytesSync(), before);
+    expect(env.file(presetSceneLinksFile).existsSync(), isFalse);
+    expect((await client.presets()).rev, 1);
+  });
+
+  test('a linked scene changed after review is left alone, and traversal is refused', () {
+    final env = _show();
+    final scene = env.file('scenes/BEAM WALL.scex');
+    final preset = presetSave(
+      env,
+      0,
+      const Preset(
+        id: '',
+        name: 'Zoom',
+        kind: 'beam',
+        beam: {
+          'MOVER': {'zoom': 0},
+        },
+      ),
+    ).presets.last;
+    const links = [PresetSceneLink('BEAM WALL.scex', 'movers')];
+    final reviewed = reviewPresetScenes(env, 1, preset, links);
+    final externalEdit = scene.readAsStringSync().replaceFirst('length="100"', 'length="200"');
+    scene.writeAsStringSync(externalEdit);
+    expect(() => reviewPresetScenes(env, 1, preset, links).apply(reviewed.revision), throwsA(isA<ToolError>()));
+    expect(() => reviewPresetScenes(env, 1, preset, const [PresetSceneLink('../fixtures.ini', '')]), throwsA(isA<ToolError>()));
+    expect(presetBook(env).rev, 1);
+    expect(scene.readAsStringSync(), externalEdit);
+    expect(env.file(presetSceneLinksFile).existsSync(), isFalse);
+  });
+
   test('preset channels fade over a scene, stay below effects and masters, refresh, and release', () {
     final env = _show();
     final rig = presetRig(env);

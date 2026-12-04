@@ -124,7 +124,9 @@ AimReview reviewAim(ShowEnv show, String settings, AimMode mode, {required bool 
       before[path] = bytes;
       (draft.file(path)..parent.createSync(recursive: true)).writeAsBytesSync(bytes);
     }
-    final out = home ? aimHome(draft, mode, scenes: selected) : aimApply(draft, mode, size: size, force: force, scenes: selected);
+    final out = home
+        ? aimHome(draft, mode, scenes: selected, clearOthers: true)
+        : aimApply(draft, mode, size: size, force: force, scenes: selected, clearOthers: true);
     final paths = {...before.keys, ..._aimInputs(draft)}.toList()..sort();
     final edits = [for (final path in paths) FileEdit(show.path(path), before[path], path == 'fixtures.ini' ? before[path] : fileBytes(draft.path(path)))];
     return AimReview._(show, mode, home, scenes, selected, edits, out, scope);

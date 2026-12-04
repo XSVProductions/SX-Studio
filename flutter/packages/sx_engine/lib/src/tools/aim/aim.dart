@@ -192,8 +192,10 @@ String _report(List<String> lines) => lines.join('\n');
 
 /// Applies tonight's aims from the aim scene at overall [size] ("120" or
 /// "120 90", default 100). Refuses when some aims look wrong, unless [force].
-/// Port of `-Action Apply -NoPrompt`.
-String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false, Set<String>? scenes}) => WriteJournal.run((j) {
+/// With [clearOthers] (the app always) every movement it does not aim gets its
+/// pan/tilt offsets back to 0, see [AimShow.clearOtherOffsets]. Port of
+/// `-Action Apply -NoPrompt`, which never did that.
+String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false, Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
   final s = AimShow(env, mode)..requireSxClosed();
   final selected = s.checkedSelection(scenes);
   final out = _prepare(s, j);
@@ -218,6 +220,7 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
   if (copies.isNotEmpty) s.writeAimScene(j, a.center, a.corner);
   out.addAll(['  OVERALL SIZE: width ${psNum(sx * 100)}%  depth ${psNum(sy * 100)}%', '']);
   out.addAll(s.updateGpjs(j, fix, sx, sy, selected: selected));
+  if (clearOthers) out.addAll(s.clearOtherOffsets(j));
   if (selected == null || selected.contains(s.centerSpotScene?.toLowerCase())) {
     out.add(s.updateCenterSpot(j, a.center));
   }
@@ -228,8 +231,8 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
 });
 
 /// Every correction off, size 100, aim scene back to home. The shapes are
-/// kept. Port of `-Action Home`.
-String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes}) => WriteJournal.run((j) {
+/// kept. [clearOthers] as in [aimApply]. Port of `-Action Home`.
+String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
   final s = AimShow(env, mode)..requireSxClosed();
   final selected = s.checkedSelection(scenes, home: true);
   final out = _prepare(s, j);
@@ -238,6 +241,7 @@ String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes}) => WriteJournal
   s.st.copied = {};
   out.add('  aim scene reset to home');
   out.addAll(s.updateGpjs(j, s.headFixes(h, reset: true), 1.0, 1.0, selected: selected));
+  if (clearOthers) out.addAll(s.clearOtherOffsets(j));
   out.addAll(s.updateRenderedScenes(j, selected: selected));
   _saveState(s, j, 1.0, 1.0);
   out.add('  DONE - all movement scenes back to normal.');

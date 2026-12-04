@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/tools/aim/aim_show.dart';
 import 'package:test/test.dart';
 
 import 'parity/aim_helpers.dart';
@@ -91,6 +92,40 @@ void main() {
     test('preview reads the mode from the query', () async {
       expect((await client.aimPreview(AimMode.room)).mode, 'Room');
       expect((await client.aimPreview(AimMode.floor)).mode, 'Floor');
+    });
+
+    test('a dance floor apply puts every offset it does not aim back to 0, and leaves the Room aim alone', () async {
+      final gdir = p.join(show, 'Editor', 'Generator', 'projects');
+      final aimed = {for (final f in AimShow(ShowEnv(show), AimMode.floor).targetGpjs()) f.toLowerCase()};
+      final names = [for (final f in Directory(gdir).listSync().whereType<File>()) p.basename(f.path)];
+      final other = names.firstWhere((n) => n.toLowerCase().endsWith('.gpj') && !aimed.contains(n.toLowerCase()) && !n.toUpperCase().startsWith('AROUND ROOM'));
+      final room = names.firstWhere((n) => n.toUpperCase() == 'AROUND ROOM.GPJ');
+      // an old venue's offsets left in both
+      String offsets(String text) => text.replaceAllMapped(RegExp(r'^(Offset(?:Pan|Tilt)) = .*$', multiLine: true), (m) => '${m[1]} = 1234');
+      for (final n in [other, room]) {
+        final f = File(p.join(gdir, n));
+        f.writeAsStringSync(offsets(f.readAsStringSync()));
+      }
+      final roomBefore = File(p.join(gdir, room)).readAsBytesSync(), otherBefore = File(p.join(gdir, other)).readAsStringSync();
+
+      final r = await client.aimApply(AimMode.floor, w: 100, d: 100);
+      expect(r.ok, isTrue, reason: r.error);
+      expect(r.out, contains(other));
+      final otherAfter = File(p.join(gdir, other)).readAsStringSync();
+      expect(RegExp(r'^Offset(?:Pan|Tilt) = (?!0$).*$', multiLine: true).hasMatch(otherAfter), isFalse);
+      expect(
+        otherAfter.replaceAll(RegExp(r'^(Offset(?:Pan|Tilt)) = 0$', multiLine: true), 'X'),
+        otherBefore.replaceAll(RegExp(r'^(Offset(?:Pan|Tilt)) = 1234$', multiLine: true), 'X'),
+        reason: 'only the offsets change',
+      );
+      expect(File(p.join(gdir, room)).readAsBytesSync(), roomBefore, reason: 'the Room aim is its own');
+
+      // the room apply clears nothing of the dance floor's
+      final f = File(p.join(gdir, other));
+      f.writeAsStringSync(offsets(f.readAsStringSync()));
+      final before = f.readAsBytesSync();
+      expect((await client.aimApply(AimMode.room, w: 100, d: 100)).ok, isTrue);
+      expect(f.readAsBytesSync(), before);
     });
 
     test('apply refuses a size outside 20-300', () async {

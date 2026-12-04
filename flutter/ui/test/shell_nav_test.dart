@@ -17,6 +17,7 @@ class _Engine {
   var already = false;
   var queued = <Object>[];
   List<String> hidden = const [];
+  WorkspaceInfo? workspace;
   final posts = <(String, Map<String, Object?>)>[];
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
@@ -34,7 +35,12 @@ class _Engine {
         'ok': true,
         'open': sxOpen,
         'q': {'items': queued, 'reopen': true},
+        if (workspace != null) 'workspace': workspace!.toJson(),
       },
+      '/api/workspace/switch' => () {
+        workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'second', name: 'Imported show');
+        return workspace!.toJson();
+      }(),
       '/api/settings' => {'ok': true, 'settings': SxSettings(tabHidden: hidden).toJson(), 'ver': '2.0.0', 'phone': false},
       '/api/sx/launch' => () {
         final was = already;
@@ -49,8 +55,8 @@ class _Engine {
 }
 
 void main() {
-  Future<AppState> pump(WidgetTester tester, _Engine engine, {String tab = 'home'}) async {
-    tester.view.physicalSize = const Size(1300, 1400);
+  Future<AppState> pump(WidgetTester tester, _Engine engine, {String tab = 'home', Size size = const Size(1300, 1400)}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final app = AppState(engine.client(), tab: tab);
@@ -69,6 +75,29 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   }
+
+  testWidgets('the phone switches workspaces only after the operator confirms the output owner', (tester) async {
+    final engine = _Engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'one', name: 'Copy of a show', output: 'ShowXpress');
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    expect(find.text('ShowXpress folder'), findsOneWidget);
+    expect(find.text('Copy of a show'), findsOneWidget);
+    expect(app.allowsTab('aim'), isTrue);
+    expect(app.allowsTab('lab'), isFalse);
+    await tester.tap(find.text('SX Studio').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Switch workspace?'), findsOneWidget);
+    expect(engine.postsTo('/api/workspace/switch'), isEmpty);
+    await tester.tap(find.text('Stop output and switch'));
+    await tester.pumpAndSettle();
+    expect(engine.postsTo('/api/workspace/switch').single['stop'], 'ShowXpress');
+    expect(find.text('Standalone .sxshow'), findsOneWidget);
+    expect(find.text('Imported show'), findsOneWidget);
+    expect(app.allowsTab('aim'), isFalse);
+    expect(app.allowsTab('lab'), isTrue);
+    expect(app.allowsTab('fixtures'), isTrue);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
 
   Future<void> press(WidgetTester tester, String text) async {
     await tester.tap(find.widgetWithText(FilledButton, text));

@@ -3,6 +3,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../sx/auto_player.dart';
 import '../../sx/pending_presses.dart';
 import '../../settings/settings_store.dart';
+import '../../show/show_env.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
@@ -18,7 +19,15 @@ void registerSxRoutes(Engine e) {
       auto: e.find<AutoShow>()?.status(),
       pend: pending?.pending ?? false,
       rem: pending?.last,
+      workspace: e.workspace.info(),
     );
+  });
+
+  e.api.post('/api/workspace/switch', (req) {
+    final mode = WorkspaceMode.values.asNameMap()[req.body.str('mode')];
+    if (mode == null) throw ToolError('Choose a workspace.');
+    if (req.fromPhone && req.body['path'] != null) throw ToolError('Choose the show file on the laptop.');
+    return e.workspace.change(mode, selected: req.body.strOrNull('path'), stop: req.body.strOrNull('stop'));
   });
 
   e.api.post('/api/sx/launch', (req) async {

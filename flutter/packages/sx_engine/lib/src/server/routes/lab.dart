@@ -5,6 +5,7 @@ import '../../player/lab_player.dart';
 import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
 import '../../player/player_show.dart';
+import '../../sx/auto_player.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
@@ -142,7 +143,13 @@ void registerLabRoutes(Engine e) {
     await lab.stop();
     // an Auto Show on the player goes back to ShowXpress (it waits there until ShowXpress is open)
     final auto = e.find<PlayerAutoShowLink>();
-    if ((auto?.running ?? false) && auto!.onPlayer) await auto.restart();
+    if ((auto?.running ?? false) && auto!.onPlayer) {
+      if (e.workspace.studio) {
+        await e.find<AutoShow>()?.stop();
+      } else {
+        await auto.restart();
+      }
+    }
     return {'ok': true};
   });
 }

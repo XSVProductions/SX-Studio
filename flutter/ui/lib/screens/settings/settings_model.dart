@@ -12,14 +12,20 @@ import '../../tabs.dart';
 ///
 /// One per [AppState], made on first use by [SettingsModel.of].
 class SettingsModel extends ChangeNotifier {
-  SettingsModel(this.client);
+  SettingsModel(this.client, {this.mode, this.revision});
 
   final SxClient client;
+  final WorkspaceMode? mode;
+  final String? revision;
 
   static final _byApp = Expando<SettingsModel>();
 
   /// The model for [app], loading the settings the first time.
-  static SettingsModel of(AppState app) => _byApp[app] ??= (SettingsModel(app.client)..load());
+  static SettingsModel of(AppState app) {
+    final current = _byApp[app];
+    if (current != null && current.revision == app.workspace?.revision) return current;
+    return _byApp[app] = SettingsModel(app.client, mode: app.workspace?.mode, revision: app.workspace?.revision)..load();
+  }
 
   /// The settings, or the defaults until the first answer.
   SxSettings settings = const SxSettings();
@@ -79,7 +85,13 @@ class SettingsModel extends ChangeNotifier {
   }
 
   /// The tab's name: the user's own, or its usual one.
-  String nameOf(TabDef t) => settings.tabNames[t.id] ?? t.name;
+  String nameOf(TabDef t) =>
+      settings.tabNames[t.id] ??
+      switch ((mode, t.id)) {
+        (WorkspaceMode.studio, 'scene') => 'Scenes',
+        (WorkspaceMode.showXpress, 'presets') => 'Preset scene links',
+        _ => t.name,
+      };
 
   bool hidden(TabDef t) => settings.tabHidden.contains(t.id);
 
@@ -88,7 +100,7 @@ class SettingsModel extends ChangeNotifier {
   /// included; leave them out with [hidden].
   List<TabDef> ordered() {
     final rank = {for (final (i, id) in settings.tabOrder.indexed) id: i};
-    final list = [...tabs];
+    final list = tabs.where((tab) => workspaceTab(tab.id, mode)).toList();
     int r(TabDef t) => rank[t.id] ?? (settings.tabOrder.length + tabs.indexOf(t));
     list.sort((a, b) => a.group.index != b.group.index ? a.group.index - b.group.index : r(a) - r(b));
     return list;

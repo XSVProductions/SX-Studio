@@ -2,6 +2,7 @@ import 'auto.dart';
 import 'client.dart';
 import 'json.dart';
 import 'remote.dart';
+import 'workspace.dart';
 
 /// One save waiting for ShowXpress to close.
 class QueueItem {
@@ -40,7 +41,16 @@ class QueueInfo {
 /// What the UI polls every couple of seconds: is ShowXpress open, what is
 /// queued, and who holds the lights.
 class SxStatus {
-  const SxStatus({required this.open, this.queue = const QueueInfo(), this.live = false, this.play = false, this.pend = false, this.auto, this.rem});
+  const SxStatus({
+    required this.open,
+    this.queue = const QueueInfo(),
+    this.live = false,
+    this.play = false,
+    this.pend = false,
+    this.auto,
+    this.rem,
+    this.workspace,
+  });
 
   factory SxStatus.fromJson(Json j) => SxStatus(
     open: j.boolean('open'),
@@ -54,6 +64,10 @@ class SxStatus {
     },
     rem: switch (j.objOrNull('rem')) {
       final r? => RemoteLast.fromJson(r),
+      null => null,
+    },
+    workspace: switch (j.objOrNull('workspace')) {
+      final w? => WorkspaceInfo.fromJson(w),
       null => null,
     },
   );
@@ -76,8 +90,18 @@ class SxStatus {
 
   /// The last automatic press (see `RemoteLast`), or null.
   final RemoteLast? rem;
+  final WorkspaceInfo? workspace;
 
-  Json toJson() => {'open': open, 'q': queue.toJson(), 'live': live, 'play': play, 'pend': pend, 'auto': auto?.toJson(), 'rem': rem?.toJson()};
+  Json toJson() => {
+    'open': open,
+    'q': queue.toJson(),
+    'live': live,
+    'play': play,
+    'pend': pend,
+    'auto': auto?.toJson(),
+    'rem': rem?.toJson(),
+    'workspace': ?workspace?.toJson(),
+  };
 }
 
 extension StatusApi on SxClient {

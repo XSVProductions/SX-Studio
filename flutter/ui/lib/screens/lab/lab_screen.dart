@@ -761,7 +761,7 @@ class _LabScreenState extends State<LabScreen> {
 
   /// Stops the player (lbStop). Asks first while something plays.
   Future<void> _stop() async {
-    final reo = !_phone && _reopen;
+    final reo = !_app.standalone && !_phone && _reopen;
     final st = _st;
     final autoHere = _autoRunning && _app.status?.auto?.target == 'player';
     if ((st != null && st.on.isNotEmpty) || autoHere) {
@@ -1374,7 +1374,7 @@ class _LabScreenState extends State<LabScreen> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (!_phone)
+            if (!_app.standalone && !_phone)
               InkWell(
                 onTap: () => setState(() => _reopen = !_reopen),
                 child: Row(
@@ -1392,11 +1392,12 @@ class _LabScreenState extends State<LabScreen> {
                   ],
                 ),
               ),
-            _later(),
-            Tooltip(
-              message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
-              child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
-            ),
+            if (!_app.standalone) _later(),
+            if (!_app.standalone)
+              Tooltip(
+                message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
+                child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
+              ),
             MiniButton('Stop the player', icon: Icons.stop, danger: true, onPressed: _stop),
           ],
         ),

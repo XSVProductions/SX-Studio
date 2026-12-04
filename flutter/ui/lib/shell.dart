@@ -9,6 +9,7 @@ import 'sx_control.dart';
 import 'tabs.dart';
 import 'theme.dart';
 import 'widgets/sx_widgets.dart';
+import 'workspace_switch.dart';
 
 /// The frame around every screen, laid out like the old app's page: brand and
 /// ShowXpress status on top, the tab bar under them, the queue bar, then the
@@ -26,10 +27,15 @@ class _ShellState extends State<Shell> {
   /// made once: handing Flutter the same widget on every build of the shell
   /// is what lets it skip the hidden tabs (see [AppScope]).
   final _screens = <String, Widget>{};
+  String? _workspaceRevision;
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    if (_workspaceRevision != app.workspace?.revision) {
+      _workspaceRevision = app.workspace?.revision;
+      _screens.clear();
+    }
     final tab = app.tab;
     _screens.putIfAbsent(
       tab,
@@ -62,7 +68,8 @@ class _ShellState extends State<Shell> {
                   child: IndexedStack(
                     index: _screens.keys.toList().indexOf(tab),
                     children: [
-                      for (final MapEntry(key: id, value: screen) in _screens.entries) AppScope(key: ValueKey(id), state: app, live: id == tab, child: screen),
+                      for (final MapEntry(key: id, value: screen) in _screens.entries)
+                        AppScope(key: ValueKey((_workspaceRevision, id)), state: app, live: id == tab, child: screen),
                     ],
                   ),
                 ),
@@ -114,6 +121,22 @@ class _Header extends StatelessWidget {
     final state = open ? Sx.amber : Sx.green;
     final auto = app.status?.auto;
     final waiting = app.status?.queue.items.length ?? 0;
+    Widget settings() => Tooltip(
+      message: 'Settings',
+      child: InkWell(
+        onTap: () => app.go('settings'),
+        customBorder: const CircleBorder(),
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: Sx.hover,
+            shape: BoxShape.circle,
+            border: Border.all(color: app.tab == 'settings' ? Sx.accent : Sx.line),
+          ),
+          child: Icon(Icons.settings, size: 17, color: app.tab == 'settings' ? Sx.accent : Sx.text),
+        ),
+      ),
+    );
     return Container(
       decoration: BoxDecoration(
         color: Sx.bg,
@@ -124,83 +147,86 @@ class _Header extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 10,
-            children: [
-              InkWell(
-                onTap: () => app.go('home'),
-                hoverColor: Colors.transparent,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+          if (phone && app.workspace != null)
+            Row(
+              children: [
+                Expanded(child: WorkspaceSwitch(app.workspace!)),
+                const SizedBox(width: 5),
+                if (!app.standalone)
+                  IconButton(
+                    constraints: const BoxConstraints(minWidth: 30, minHeight: 34),
+                    padding: const EdgeInsets.all(4),
+                    tooltip: open ? 'Close ShowXpress' : 'Launch ShowXpress',
+                    icon: Icon(open ? Icons.stop : Icons.play_arrow, color: Sx.amber, size: 18),
+                    onPressed: () => open ? closeSx(context) : launchSx(context),
+                  ),
+                settings(),
+              ],
+            )
+          else
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                InkWell(
+                  onTap: () => app.go('home'),
+                  hoverColor: Colors.transparent,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Sx.isLight ? ColorFiltered(colorFilter: _darkenMark, child: mark) : mark,
+                      SizedBox(width: phone ? 6 : 10),
+                      if (!phone)
+                        Text(
+                          'STUDIO',
+                          style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
+                        ),
+                    ],
+                  ),
+                ),
+                if (!phone && app.workspace != null) WorkspaceSwitch(app.workspace!),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    Sx.isLight ? ColorFiltered(colorFilter: _darkenMark, child: mark) : mark,
-                    SizedBox(width: phone ? 6 : 10),
-                    if (!phone)
-                      Text(
-                        'STUDIO',
-                        style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
+                    if (auto != null && auto.running)
+                      Tooltip(
+                        message: 'Auto Show is playing',
+                        child: MiniButton('AUTO  ·  ${auto.name}', icon: Icons.circle, on: true, onPressed: () => app.go('auto')),
                       ),
+                    if (app.status != null && !app.standalone) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: Sx.tint(state, radius: 99),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              // A phone says the same in fewer letters, so the row stays on one line.
+                              '${phone ? 'SX' : 'ShowXpress'} ${open ? 'open' : 'closed'}${open && waiting > 0 ? '  ·  $waiting waiting' : ''}',
+                              style: TextStyle(color: state, fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                            if (!open)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: Icon(Icons.check, size: 14, color: state),
+                              ),
+                          ],
+                        ),
+                      ),
+                      open
+                          ? MiniButton(phone ? 'Close' : 'Close ShowXpress', icon: Icons.stop, onPressed: () => closeSx(context))
+                          : MiniButton(phone ? 'Launch' : 'Launch ShowXpress', icon: Icons.play_arrow, onPressed: () => launchSx(context)),
+                    ],
+                    const UpdateButton(),
+                    settings(),
                   ],
                 ),
-              ),
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (auto != null && auto.running)
-                    Tooltip(
-                      message: 'Auto Show is playing',
-                      child: MiniButton('AUTO  ·  ${auto.name}', icon: Icons.circle, on: true, onPressed: () => app.go('auto')),
-                    ),
-                  if (app.status != null) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: Sx.tint(state, radius: 99),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            // A phone says the same in fewer letters, so the row stays on one line.
-                            '${phone ? 'SX' : 'ShowXpress'} ${open ? 'open' : 'closed'}${open && waiting > 0 ? '  ·  $waiting waiting' : ''}',
-                            style: TextStyle(color: state, fontSize: 12.5, fontWeight: FontWeight.w600),
-                          ),
-                          if (!open)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Icon(Icons.check, size: 14, color: state),
-                            ),
-                        ],
-                      ),
-                    ),
-                    open
-                        ? MiniButton(phone ? 'Close' : 'Close ShowXpress', icon: Icons.stop, onPressed: () => closeSx(context))
-                        : MiniButton(phone ? 'Launch' : 'Launch ShowXpress', icon: Icons.play_arrow, onPressed: () => launchSx(context)),
-                  ],
-                  const UpdateButton(),
-                  Tooltip(
-                    message: 'Settings',
-                    child: InkWell(
-                      onTap: () => app.go('settings'),
-                      customBorder: const CircleBorder(),
-                      child: Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: Sx.hover,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: app.tab == 'settings' ? Sx.accent : Sx.line),
-                        ),
-                        child: Icon(Icons.settings, size: 17, color: app.tab == 'settings' ? Sx.accent : Sx.text),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+              ],
+            ),
           SizedBox(height: phone ? 6 : 10),
           const _TabBar(),
         ],

@@ -13,7 +13,7 @@ import 'gdrive.dart' show driveShow;
 
 /// Settings (the cogwheel) and "open on the computer".
 void registerSettingsRoutes(Engine e) {
-  final store = SettingsStore(e.settingsFolder);
+  final store = SettingsStore(e.settingsFolder, workspace: () => e.workspace.preferences);
   e.provide(store);
   e.provide<PlayerLayoutSource>(_PlayerPages(store));
   e.queue.reopen = store.read().reopen;

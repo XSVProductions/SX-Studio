@@ -38,6 +38,26 @@ class AppState extends ChangeNotifier {
   /// Id of the tab on show.
   String tab;
 
+  WorkspaceInfo? workspace;
+  bool get standalone => workspace?.mode == WorkspaceMode.studio;
+  bool allowsTab(String id) => workspaceTab(id, workspace?.mode);
+
+  /// Rebinds data and navigation after the laptop switches its document.
+  void useWorkspace(WorkspaceInfo next) {
+    final previous = workspace;
+    workspace = next;
+    client.workspaceRevision = next.revision;
+    if (previous?.revision != next.revision) {
+      if (previous != null || !allowsTab(tab)) tab = 'home';
+      dirtyTabs.clear();
+      _fileRequests.clear();
+      madeScenes.clear();
+      result = null;
+      vizScene = (venueId: null, rigId: null);
+      vizPoppedOut = false;
+    }
+  }
+
   /// The saved venue and rig shared by the 3D tab and the Live dock.
   ({String? venueId, String? rigId}) vizScene = (venueId: null, rigId: null);
 
@@ -112,7 +132,7 @@ class AppState extends ChangeNotifier {
 
   /// Shows tab [id]. Hides the last save's result, as the old `setTab` did.
   void go(String id) {
-    if (!knownTab(id)) id = 'home';
+    if (!knownTab(id) || !allowsTab(id)) id = 'home';
     if (id == tab && result == null) return;
     tab = id;
     result = null;
@@ -163,6 +183,7 @@ class AppState extends ChangeNotifier {
   /// Shows [id] and asks its screen to open [file], as the SX Player's
   /// "Edit scene" does. The screen picks it up with [takeFile].
   void openFile(String id, String file) {
+    if (!allowsTab(id)) return;
     _fileRequests[id] = file;
     tab = id;
     result = null;
@@ -212,6 +233,7 @@ class AppState extends ChangeNotifier {
       changed = !connected || text != _statusText;
       _statusText = text;
       status = now;
+      if (now.workspace case final next?) useWorkspace(next);
       connected = true;
       if (!now.open) sxCloseAsked = null;
       if (was != null) {
@@ -237,6 +259,7 @@ class AppState extends ChangeNotifier {
   }
 
   var _gone = false;
+  bool get disposed => _gone;
 
   @override
   void dispose() {

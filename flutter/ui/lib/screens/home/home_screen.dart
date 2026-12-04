@@ -106,7 +106,7 @@ class HomeScreen extends StatelessWidget {
       for (final (title, all) in _sections)
         if ([
               for (final t in _ordered(all, phone))
-                if (t.id == 'settings' || !m.settings.tabHidden.contains(t.id)) t,
+                if (workspaceTab(t.id, m.mode) && (t.id == 'settings' || !m.settings.tabHidden.contains(t.id))) t,
             ]
             case final tiles when tiles.isNotEmpty)
           Column(

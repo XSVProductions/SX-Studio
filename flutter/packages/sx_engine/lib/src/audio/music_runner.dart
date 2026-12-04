@@ -201,7 +201,7 @@ class _Os2lOut {
   bool get connected => _s != null;
 
   void keepUp() {
-    if (_s != null || _trying || DateTime.now().isBefore(_next)) return;
+    if (port == 0 || _s != null || _trying || DateTime.now().isBefore(_next)) return;
     _trying = true;
     _next = DateTime.now().add(const Duration(seconds: 2));
     Socket.connect('127.0.0.1', port, timeout: const Duration(milliseconds: 800)).then(

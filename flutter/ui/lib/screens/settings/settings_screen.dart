@@ -14,6 +14,7 @@ import 'phone_card.dart';
 import 'settings_bits.dart';
 import 'settings_model.dart';
 import 'update_card.dart';
+import 'workspace_card.dart';
 
 /// Settings (the cogwheel, `#v-settings`): light or dark, the tabs, Google
 /// Drive, phones and tablets, ShowXpress and updates. A phone sees the look,
@@ -89,14 +90,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           if (m.loaded) ...[
+            if (app.workspace != null && !m.phone) const WorkspaceCard(),
             _tabsCard(m),
-            const DriveCard(),
+            if (!app.standalone) const DriveCard(),
             if (!m.phone) ...[
               const PhoneCard(),
-              _SxCard(m),
+              if (!app.standalone) _SxCard(m),
               const DmxOutputCard(),
-              const ShowFileCard(),
-              fixtureListCard(context, fixtures),
+              if (!app.standalone) const ShowFileCard(),
+              if (app.workspace?.path != '') fixtureListCard(context, fixtures),
               const UpdateCard(),
               const ConfigCard(),
             ],

@@ -23,8 +23,8 @@ void registerApc40Routes(Engine e) {
   final runner = Apc40Runner(
     enabled: Platform.isWindows && e.config.showPath == null,
     showRoot: () => e.show().root,
-    layoutFile: () => apc40LayoutFile(e.settingsFolder),
-    sxRunning: () => e.sx.running,
+    layoutFile: () => apc40LayoutFile(e.workspace.preferences),
+    sxRunning: () => !e.workspace.studio && e.sx.running,
     playerState: () => _playerState(e),
     onPlayer: (a) => _onPlayer(e, a),
   );
@@ -33,7 +33,7 @@ void registerApc40Routes(Engine e) {
 
   // the old server said false on a Mac only. The bridge runs on Windows only.
   final windows = Platform.isWindows;
-  File layout() => apc40LayoutFile(e.settingsFolder);
+  File layout() => apc40LayoutFile(e.workspace.preferences);
 
   e.api.get('/api/apc40', (req) => apc40Info(e.show(), layout(), windows: windows, status: runner.status()));
 

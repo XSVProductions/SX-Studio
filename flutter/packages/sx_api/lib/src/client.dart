@@ -90,11 +90,18 @@ class SxClient {
   /// it is, a save asks the engine to queue it, as the old page's `wq()` did.
   bool sxOpen = false;
 
+  /// Binds requests to the workspace the screen last loaded.
+  String workspaceRevision = '';
+
   final http.Client _http;
 
   Uri _uri(String path, Map<String, String>? query) => base.replace(path: path, queryParameters: (query == null || query.isEmpty) ? null : query);
 
-  Map<String, String> get _headers => {'X-SX-Token': token, 'Content-Type': 'application/json'};
+  Map<String, String> get _headers => {
+    'X-SX-Token': token,
+    'Content-Type': 'application/json',
+    if (workspaceRevision.isNotEmpty) 'X-SX-Workspace': workspaceRevision,
+  };
 
   /// GET [path] and parse the answer. An `{"ok":false}` answer throws.
   Future<T> get<T>(String path, T Function(Json) parse, {Map<String, String>? query}) async =>

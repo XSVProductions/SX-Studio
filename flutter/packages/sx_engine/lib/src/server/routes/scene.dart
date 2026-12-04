@@ -23,7 +23,12 @@ final _sceneRx = RegExp(r'^[^\\/:*?"<>|\x00-\x1f]{1,120}\.scex$', caseSensitive:
 /// Scene Editor routes. Port of `/api/scenes`, `/api/scene`,
 /// `/api/scene/backups`, `/api/scene/revert` and `/api/scene/save` in `df_aim_gui.ps1`.
 void registerSceneRoutes(Engine e) {
-  final history = ShowChangeHistory(e.show, e.settingsFolder, linkedVenue: (show) => e.find<VizRigLayout>()?.linked(show)['venueId'] != null);
+  final history = ShowChangeHistory(
+    e.show,
+    e.settingsFolder,
+    documentIdentity: e.workspace.documentIdentity,
+    linkedVenue: (show) => e.find<VizRigLayout>()?.linked(show)['venueId'] != null,
+  );
   e.saveWatchers.add(history);
   e.provide<ShowChangeHistory>(history);
   e.api.get('/api/scenes', (req) => sceneList(e.show()));

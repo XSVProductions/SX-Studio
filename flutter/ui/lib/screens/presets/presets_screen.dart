@@ -508,7 +508,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
       children: [
         SxHeader(
           '${presetKinds[draft.kind]} preset',
-          actions: [SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())],
+          actions: [if (_app.workspace?.mode != WorkspaceMode.showXpress) SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())],
         ),
         if (draft.builtIn) ...[
           Text(draft.name, style: Sx.title),
@@ -538,7 +538,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
               spacing: 8,
               runSpacing: 6,
               children: [
-                MiniButton('Take from playing', onPressed: _busy ? null : () => _take(draft)),
+                if (_app.workspace?.mode != WorkspaceMode.showXpress) MiniButton('Take from playing', onPressed: _busy ? null : () => _take(draft)),
                 MiniButton('From scene', onPressed: _busy || _editor.scenes.isEmpty ? null : () => setState(() => _pickScene = !_pickScene)),
                 MiniButton('Aim at a floor point', onPressed: _busy ? null : () => _aim(draft)),
                 if (draft.target != null) MiniButton('Re-aim for this venue', onPressed: _busy ? null : () => _aim(draft, again: true)),
@@ -554,7 +554,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
           ],
           if (draft.kind == 'beam') _beam(draft),
           const SizedBox(height: 14),
-          if (draft.id.isNotEmpty) ...[_sceneLinks(book, draft), const SizedBox(height: 12)],
+          if (!_app.standalone && draft.id.isNotEmpty) ...[_sceneLinks(book, draft), const SizedBox(height: 12)],
           Wrap(
             spacing: 8,
             runSpacing: 6,

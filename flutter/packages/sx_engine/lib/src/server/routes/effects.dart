@@ -11,7 +11,12 @@ import '../engine.dart';
 /// Phones reach them too: they are live control, like the player's buttons.
 /// New in SX Studio.
 void registerEffectsRoutes(Engine e) {
-  final fx = EffectsControl(show: e.show, settingsFolder: e.settingsFolder, player: () => e.find<PlayerControl>());
+  final fx = EffectsControl(
+    show: e.show,
+    settingsFolder: e.settingsFolder,
+    workspaceSettings: () => e.workspace.preferences,
+    player: () => e.find<PlayerControl>(),
+  );
   e.provide<EffectsControl>(fx);
   e.provide<PlayerEffectsLink>(fx);
 

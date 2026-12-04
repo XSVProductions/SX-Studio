@@ -15,6 +15,7 @@ void registerCuesRoutes(Engine e) {
   final cues = CueControl(
     show: e.show,
     settingsFolder: e.settingsFolder,
+    workspaceSettings: () => e.workspace.preferences,
     player: () => e.find<PlayerControl>(),
     effects: () => e.find<EffectsControl>(),
     onDrop: (fire) {

@@ -2,6 +2,7 @@
 library;
 
 export 'src/audio/music_detector.dart';
+export 'src/audio/drop_engine.dart';
 export 'src/dmx/dmx_hub.dart';
 export 'src/dmx/dmx_output.dart';
 export 'src/dmx/efk_dmx.dart' show dmxNotFound;

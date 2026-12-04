@@ -69,6 +69,8 @@ declare global {
         target: [number, number, number];
         fovDeg: number;
       } | null;
+      setPlanView?: (enabled: boolean, animate?: boolean) => boolean;
+      isPlanView?: () => boolean;
       captureSnapshot?: (triggerDownload?: boolean) => unknown;
       startRecording?: (fps?: number) => boolean;
       stopRecording?: () => Promise<unknown>;

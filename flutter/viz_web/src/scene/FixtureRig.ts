@@ -423,6 +423,7 @@ export class FixtureRig {
     if (anyChanged) {
       this.group.updateMatrixWorld(true);
       this.syncInstancedBatches();
+      this.invalidateBatchBounds();
       for (const fx of this.fixtures) {
         this.syncWorldBasis(fx, true);
       }
@@ -466,6 +467,7 @@ export class FixtureRig {
     }
     if (movedCount > 0) {
       this.syncInstancedBatches();
+      this.invalidateBatchBounds();
     }
     return movedCount;
   }
@@ -524,6 +526,104 @@ export class FixtureRig {
       }
     }
     return out;
+  }
+
+  /**
+   * Immediately updates world matrices and instanced batch buffers after
+   * direct fixture root transforms (Setup drag / nudge).
+   */
+  public syncTransformImmediate(): void {
+    this.group.updateMatrixWorld(true);
+    this.syncInstancedBatches();
+    this.invalidateBatchBounds();
+  }
+
+  private invalidateBatchBounds(): void {
+    for (const batch of this.instancedBatches) {
+      batch.mesh.boundingSphere = null;
+      batch.mesh.boundingBox = null;
+    }
+  }
+
+  /**
+   * Raycasts strictly against a single fixture's real 3D meshes (handling both
+   * instanced procedural fixtures and articulated GDTF trees).
+   */
+  public raycastFixture(
+    raycaster: THREE.Raycaster,
+    key: FixtureKey
+  ): number | null {
+    const fx = this.byKey.get(fixtureKeyString(key));
+    if (!fx || !fx.root.visible) return null;
+    if (fx.usingGdtf) {
+      const hits = raycaster.intersectObject(fx.root, true);
+      for (const hit of hits) {
+        if (hit.object instanceof THREE.Mesh && hit.object.visible) {
+          return hit.distance;
+        }
+      }
+      return null;
+    }
+    let best: number | null = null;
+    for (const batch of this.instancedBatches) {
+      if (!batch.mesh.visible) continue;
+      const keys = batch.mesh.userData.instanceFixtureKeys as
+        | FixtureKey[]
+        | undefined;
+      if (!keys) continue;
+      const hits = raycaster.intersectObject(batch.mesh, false);
+      for (const hit of hits) {
+        if (typeof hit.instanceId !== 'number') continue;
+        const k = keys[hit.instanceId];
+        if (
+          k &&
+          k.fixtureId === key.fixtureId &&
+          k.member === key.member &&
+          (best === null || hit.distance < best)
+        ) {
+          best = hit.distance;
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Raycasts against all visible fixtures EXCEPT an optional excluded fixture.
+   */
+  public raycastOtherFixture(
+    raycaster: THREE.Raycaster,
+    excludeKey: FixtureKey | null
+  ): number | null {
+    const hits = raycaster.intersectObjects(this.getPickableObjects(), true);
+    for (const hit of hits) {
+      if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+      let hitKey: FixtureKey | undefined;
+      if (
+        typeof hit.instanceId === 'number' &&
+        Array.isArray(hit.object.userData?.instanceFixtureKeys)
+      ) {
+        hitKey = hit.object.userData.instanceFixtureKeys[hit.instanceId] as
+          | FixtureKey
+          | undefined;
+      } else {
+        let cur: THREE.Object3D | null = hit.object;
+        while (cur && !hitKey) {
+          hitKey = cur.userData?.fixtureKey as FixtureKey | undefined;
+          cur = cur.parent;
+        }
+      }
+      if (!hitKey) continue;
+      if (
+        excludeKey &&
+        hitKey.fixtureId === excludeKey.fixtureId &&
+        hitKey.member === excludeKey.member
+      ) {
+        continue;
+      }
+      return hit.distance;
+    }
+    return null;
   }
 
   public getVisibleFixtures(): FixtureInstance[] {

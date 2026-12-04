@@ -73,6 +73,19 @@ void main() {
     expect(state().phase, 'drop');
   });
 
+  test('OS2L beats the detector sends itself (sent unmarked, as ShowXpress gets them) are not counted twice', () {
+    final player = PlayerCore(PlayerFiles({}));
+    DropState state() => DropState.fromJson((player.status()['drop'] as Map).cast<String, Object?>());
+    player.apply(const DropSettingsCommand(DropSettings(on: true)), 0);
+    player.apply(const DropMusicCommand(MusicEvent(0.5, MusicEventKind.beat, value: 120, bar: 4)), 500);
+    player.apply(const DropArmCommand(true), 600);
+    // the detector's echo, pos 0 would read as bar 1: ignored, a detector beat came less than two beats ago
+    player.os2lMessage(jsonEncode({'evt': 'beat', 'change': false, 'pos': 0, 'bpm': 120.0, 'strength': 10}), 1000);
+    expect(state().phase, 'idle');
+    player.apply(const DropMusicCommand(MusicEvent(1.0, MusicEventKind.beat, value: 120, bar: 1)), 1005);
+    expect(state().phase, 'drop', reason: 'the bar 1 from the detector fires it');
+  });
+
   test('the SX Player feeds the same detector events into the drop layer', () {
     final player = PlayerCore(PlayerFiles({}));
     player.apply(const DropSettingsCommand(DropSettings(on: true)), 0);

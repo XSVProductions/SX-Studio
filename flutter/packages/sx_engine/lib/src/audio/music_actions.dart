@@ -17,8 +17,7 @@ import 'music_detector.dart';
 ///
 /// Pure logic: no clock and no socket. [now] is in seconds on any steady clock.
 class MusicActions {
-  MusicActions(this.settings, {this.markDetector = false});
-  final bool markDetector;
+  MusicActions(this.settings);
 
   MusicSettings settings;
 
@@ -35,14 +34,8 @@ class MusicActions {
   /// How long a snare flash stays on.
   static const flashS = 0.05;
 
-  static String beatMsg(int pos, double bpm, {bool markDetector = false}) => jsonEncode({
-    'evt': 'beat',
-    'change': false,
-    'pos': pos,
-    'bpm': double.parse(bpm.toStringAsFixed(2)),
-    'strength': 10,
-    if (markDetector) 'origin': 'sx-audio',
-  });
+  static String beatMsg(int pos, double bpm) =>
+      jsonEncode({'evt': 'beat', 'change': false, 'pos': pos, 'bpm': double.parse(bpm.toStringAsFixed(2)), 'strength': 10});
 
   static String btnMsg(String title, bool on) => jsonEncode({'evt': 'btn', 'name': title, 'page': '', 'state': on ? 'on' : 'off'});
 
@@ -83,7 +76,7 @@ class MusicActions {
     final out = <String>[];
     switch (e.kind) {
       case MusicEventKind.beat:
-        if (settings.beats) out.add(beatMsg(_pos, e.value, markDetector: markDetector));
+        if (settings.beats) out.add(beatMsg(_pos, e.value));
         _pos++;
         if (_dropLeft > 0 && --_dropLeft == 0) _set(settings.drop, false, out);
       case MusicEventKind.section:

@@ -254,7 +254,7 @@ Future<void> _main((_Args, SendPort) a) async {
     return;
   }
   final det = MusicDetector(input.fs, leadS: settings.leadMs / 1000);
-  final actions = MusicActions(settings, markDetector: true);
+  final actions = MusicActions(settings);
   final out = _Os2lOut(args.port);
   final clock = Stopwatch()..start();
   double now() => clock.elapsedMicroseconds / 1e6;

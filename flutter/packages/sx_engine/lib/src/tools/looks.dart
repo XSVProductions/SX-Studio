@@ -229,7 +229,10 @@ final _nameRx = RegExp(r'^[^\\/:*?"<>|\x00-\x1f]{1,120}\.scex$', caseSensitive: 
 /// The old tool tested "already in the show" with `Test-Path`, which ignores
 /// capitals on Windows and the Mac but not on Linux. This always ignores
 /// them, so OLD.scex blocks "old.scex" everywhere.
-String looksMake(ShowEnv env, LookDraft look) {
+String looksMake(ShowEnv env, LookDraft look) => prepareLook(env, look).write();
+
+/// Validates and renders a new scene without modifying a show file.
+PreparedLook prepareLook(ShowEnv env, LookDraft look) {
   _requireScenes(env);
   final name = look.name.trim();
   final bare = name.replaceFirst(RegExp(r'\.scex$', caseSensitive: false), '');
@@ -308,33 +311,46 @@ String looksMake(ShowEnv env, LookDraft look) {
   // check it reads back as the same look before it is written
   if (!_readsBack(text, plan, used.length)) throw ToolError("The new scene didn't check out. NOTHING was written.");
 
-  // A new file only: create it exclusively, so a scene that appeared meanwhile is never replaced.
-  final file = File(path);
-  try {
-    file.createSync(exclusive: true);
-  } on FileSystemException {
-    if (file.existsSync()) throw ToolError("A scene called '$bare' is already in the show. NOTHING was changed.");
-    rethrow;
-  }
-  try {
-    final raf = file.openSync(mode: FileMode.writeOnly);
+  return PreparedLook._(path, name, bare, text, used.length, plan.length, plan.fold<int>(0, (a, s) => a + s.len));
+}
+
+/// Validated bytes of a new scene. [write] creates it exclusively.
+class PreparedLook {
+  const PreparedLook._(this.path, this.name, this._bare, this.text, this.heads, this.steps, this._length);
+
+  final String path, name, _bare, text;
+  final int heads, steps, _length;
+
+  /// Writes just this new scene and returns the standard Looks report.
+  String write() {
+    // A new file only: create it exclusively, so a scene that appeared meanwhile is never replaced.
+    final file = File(path);
     try {
-      raf.writeFromSync(utf8.encode(text));
-      raf.flushSync();
-    } finally {
-      raf.closeSync();
+      file.createSync(exclusive: true);
+    } on FileSystemException {
+      if (file.existsSync()) throw ToolError("A scene called '$_bare' is already in the show. NOTHING was changed.");
+      rethrow;
     }
-  } catch (_) {
-    file.deleteSync(); // never leave half a scene
-    rethrow;
+    try {
+      final raf = file.openSync(mode: FileMode.writeOnly);
+      try {
+        raf.writeFromSync(utf8.encode(text));
+        raf.flushSync();
+      } finally {
+        raf.closeSync();
+      }
+    } catch (_) {
+      file.deleteSync(); // never leave half a scene
+      rethrow;
+    }
+    final sec = psDoubleText(_length / 100);
+    final n = steps, hn = heads;
+    return [
+      '  Made the scene $_bare: $n step${n != 1 ? 's' : ''}, $hn head${hn != 1 ? 's' : ''}, $sec s.',
+      "  It's a new file in the show's scenes folder - no other scene and no live button was changed.",
+      '{"made":${jsonEncode(name)}}',
+    ].join('\n');
   }
-  final sec = psDoubleText(plan.fold<int>(0, (a, s) => a + s.len) / 100);
-  final n = plan.length, hn = used.length;
-  return [
-    '  Made the scene $bare: $n step${n != 1 ? 's' : ''}, $hn head${hn != 1 ? 's' : ''}, $sec s.',
-    "  It's a new file in the show's scenes folder - no other scene and no live button was changed.",
-    '{"made":${jsonEncode(name)}}',
-  ].join('\n');
 }
 
 bool _sameShape(Map<String, Set<int>> a, Map<String, Set<int>> b) =>

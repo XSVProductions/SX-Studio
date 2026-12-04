@@ -7,20 +7,20 @@ import 'package:sx_api/sx_api.dart';
 
 import '../player/effects.dart';
 import '../player/player_links.dart';
+import '../server/edit_revision.dart';
 import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'beam_layout.dart';
 import 'looks.dart';
 
-// THE EFFECTS TAB: 8 effect slots the SX Player runs on top of the scenes
+// THE EFFECTS TAB: effect slots the SX Player runs on top of the scenes
 // (see `player/effects.dart`). The slots are kept in the settings folder,
 // all off at each start. The player is sent them whenever one changes and
 // when it starts. ShowXpress can't play them, so they stop when the show
 // goes back to ShowXpress. New in SX Studio.
 
-/// How many effect slots: one per APC40 column.
-const fxSlotCount = 8;
+final _effectId = RegExp(r'^fx_\d{2,12}$');
 
 /// The effects file in the settings folder.
 File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.json'));
@@ -155,12 +155,17 @@ class EffectsControl implements PlayerEffectsLink {
   final PlayerControl? Function() player;
 
   late List<FxSlot> _slots;
+  int _next = fxLegacySlotCount + 1;
   FxRig? _rig;
   var _groups = const <FxGroup>[];
   var _rigError = '';
   String _rigKey = '';
 
   List<FxSlot> get slots => List.unmodifiable(_slots);
+
+  FxSlot? slotById(String id) => _slots.where((slot) => slot.id == id).firstOrNull;
+
+  List<FxSlot?> get legacyBank => [for (var i = 1; i <= fxLegacySlotCount; i++) slotById(fxSlotId(i))];
 
   /// The groups' keys in order, for the APC40's heads knob.
   List<String> get groupKeys {
@@ -169,13 +174,25 @@ class EffectsControl implements PlayerEffectsLink {
   }
 
   List<FxSlot> _read() {
-    final out = List<FxSlot>.filled(fxSlotCount, const FxSlot());
+    final out = [for (var i = 1; i <= fxLegacySlotCount; i++) FxSlot(id: fxSlotId(i))];
     try {
       final j = jsonDecode(readText(effectsFile(settingsFolder).path));
       if (j is Map<String, Object?>) {
         final saved = j.list('slots', FxSlot.fromJson);
-        for (var i = 0; i < fxSlotCount && i < saved.length; i++) {
-          out[i] = saved[i].copyWith(on: false); // all off at each start
+        if (j.integer('version') == 2) {
+          final slots = <FxSlot>[];
+          final ids = <String>{};
+          for (final slot in saved.take(fxMaxSlots)) {
+            if (!_effectId.hasMatch(slot.id) || !ids.add(slot.id)) continue;
+            final number = int.parse(slot.id.substring(3));
+            if (number >= _next) _next = number + 1;
+            slots.add(slot.copyWith(on: false));
+          }
+          if (j.integer('next') > _next) _next = j.integer('next');
+          return slots;
+        }
+        for (var i = 0; i < out.length && i < saved.length; i++) {
+          out[i] = saved[i].copyWith(id: out[i].id, on: false);
         }
       }
     } on Object {
@@ -184,14 +201,20 @@ class EffectsControl implements PlayerEffectsLink {
     return out;
   }
 
-  void _save() {
-    _saveTimer?.cancel();
+  void _save() => _write(_slots, _next);
+
+  void _write(List<FxSlot> nextSlots, int nextId) {
     Directory(settingsFolder).createSync(recursive: true);
-    final j = {
-      'slots': [for (final s in _slots) s.copyWith(on: false).toJson()],
-    };
+    final j = _config(nextSlots, nextId);
     writeTextSafely(effectsFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
+    _saveTimer?.cancel();
   }
+
+  Json _config(List<FxSlot> slots, int nextId) => {
+    'version': 2,
+    'next': nextId,
+    'slots': [for (final s in slots) s.copyWith(on: false).toJson()],
+  };
 
   /// The rig, read again when its patch or placement files change.
   /// Returns true when it is new.
@@ -239,26 +262,68 @@ class EffectsControl implements PlayerEffectsLink {
   /// What the Effects tab shows.
   FxInfo info() {
     if (_loadRig()) _push(withRig: true);
-    return FxInfo(slots: slots, groups: _groups, playing: player()?.running ?? false, error: _rigError);
+    return FxInfo(
+      slots: slots,
+      groups: _groups,
+      playing: player()?.running ?? false,
+      error: _rigError,
+      revision: configurationRevision(_config(_slots, _next)),
+    );
   }
 
-  /// Sets slot [n]. Throws `ToolError` for a slot that isn't there.
-  FxInfo set(int n, FxSlot slot) {
-    if (n < 0 || n >= fxSlotCount) throw ToolError('There is no effect ${n + 1}.');
-    final was = _slots[n];
-    _slots[n] = slot;
-    if (was.copyWith(on: false) != slot.copyWith(on: false)) _save();
+  int _index(Object? target) {
+    final id = switch (target) {
+      final String id => id,
+      final int n when n >= 0 && n < fxLegacySlotCount => fxSlotId(n + 1),
+      _ => '',
+    };
+    return _slots.indexWhere((slot) => slot.id == id);
+  }
+
+  FxInfo _replace(List<FxSlot> value, {int? next, bool save = true}) {
+    final nextId = next ?? _next;
+    if (save) _write(value, nextId);
+    _slots = value;
+    _next = nextId;
     final fresh = _loadRig();
     _push(withRig: fresh);
     return info();
   }
 
-  /// Changes slot [n] with [change], for the APC40's knobs and pads. A knob
-  /// sends many changes a second: the file is written once it stops.
-  void change(int n, FxSlot Function(FxSlot) change) {
-    if (n < 0 || n >= fxSlotCount) return;
+  FxInfo add() {
+    if (_slots.length >= fxMaxSlots) throw ToolError('At most $fxMaxSlots effects can be saved.');
+    return _replace([..._slots, FxSlot(id: fxSlotId(_next))], next: _next + 1);
+  }
+
+  FxInfo delete(String id) {
+    if (slotById(id) == null) throw ToolError('This effect was removed. Reload the Effects tab.');
+    return _replace(_slots.where((slot) => slot.id != id).toList());
+  }
+
+  FxInfo reorder(List<String> ids) {
+    final byId = {for (final slot in _slots) slot.id: slot};
+    if (ids.length != byId.length || ids.toSet().length != ids.length || !byId.keys.toSet().containsAll(ids)) {
+      throw ToolError('The effect slots changed. Reload the Effects tab.');
+    }
+    return _replace([for (final id in ids) byId[id]!]);
+  }
+
+  /// Numeric requests refer to the migrated slots, even after a reorder.
+  FxInfo set(Object? target, FxSlot slot, {bool keepOn = false}) {
+    final n = _index(target);
+    if (n < 0) throw ToolError('This effect was removed. Reload the Effects tab.');
     final was = _slots[n];
-    final now = _slots[n] = change(was);
+    final now = slot.copyWith(id: was.id, on: keepOn ? was.on : slot.on);
+    return _replace([..._slots]..[n] = now, save: was.copyWith(on: false) != now.copyWith(on: false));
+  }
+
+  /// Changes slot [target] with [change], for the APC40's knobs and pads. A knob
+  /// sends many changes a second: the file is written once it stops.
+  void change(Object? target, FxSlot Function(FxSlot) change) {
+    final n = _index(target);
+    if (n < 0) return;
+    final was = _slots[n];
+    final now = _slots[n] = change(was).copyWith(id: was.id);
     if (now == was) return;
     if (was.copyWith(on: false) != now.copyWith(on: false)) {
       _saveTimer?.cancel();

@@ -36,12 +36,13 @@ class ToolResult {
 
 /// Thrown by [SxClient] when the engine can't be reached or says no.
 class ApiException implements Exception {
-  ApiException(this.message, {this.status});
+  ApiException(this.message, {this.status, this.body = const {}});
 
   final String message;
 
   /// HTTP status, or null when the engine didn't answer at all.
   final int? status;
+  final Json body;
 
   @override
   String toString() => message;
@@ -67,6 +68,7 @@ const queueablePaths = {
   '/api/remote/enable',
   '/api/scene/save',
   '/api/move/save',
+  '/api/looks/movement/save',
   '/api/compare/artnet',
 };
 
@@ -137,7 +139,7 @@ class SxClient {
     }
     if (decoded is! Map) throw ApiException('The laptop sent an unexpected answer.', status: r.statusCode);
     final j = decoded.cast<String, Object?>();
-    if (r.statusCode >= 400) throw ApiException(j.str('error').isEmpty ? 'HTTP ${r.statusCode}' : j.str('error'), status: r.statusCode);
+    if (r.statusCode >= 400) throw ApiException(j.str('error').isEmpty ? 'HTTP ${r.statusCode}' : j.str('error'), status: r.statusCode, body: j);
     return j;
   }
 

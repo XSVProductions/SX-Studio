@@ -8,6 +8,7 @@ import 'package:sx_api/sx_api.dart' show CueList, FxSlot;
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
 import 'effects.dart';
+import 'mini_effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
 import 'sx_show.dart';
@@ -404,9 +405,14 @@ class PlayerCore {
     }
   }
 
+  final miniEffects = MiniEffects();
+  List<String> _miniGroups = const [];
+  bool _miniPainted = false;
+
   /// A MIDI message (status | d1 << 8 | d2 << 16). Port of `Midi`.
   void midi(int m, double now) {
     final st = m & 0xF0, ch = (m & 0x0F) + 1, d1 = (m >> 8) & 0x7F, d2 = (m >> 16) & 0x7F;
+    if (miniEffects.handle(st, ch, d1, d2, _fx, _miniGroups)) return;
     if (st == 0x90 && d2 > 0) {
       final b = _byNote[(ch << 8) | d1];
       if (b != null) press(b.sec, now);
@@ -422,6 +428,25 @@ class PlayerCore {
   /// Pad lights: what each pad should show now. Sends only changes through
   /// [send] (a MIDI short message). Port of `SyncLeds`.
   void syncLeds(bool allOff, void Function(int msg)? send) {
+    final mini = miniEffects.hardware && miniEffects.active && !allOff;
+    if (_miniPainted != mini) {
+      _miniPainted = mini;
+      for (var pad = 0; pad < 64; pad++) {
+        send?.call(MiniEffects.led | pad << 8);
+      }
+      _ledSent.clear();
+    }
+    if (mini) {
+      for (var pad = 0; pad < 8; pad++) {
+        final slot = miniEffects.slotAt(pad, _fx);
+        final value = slot == null ? 0 : (slot.on ? 21 : (slot.id == miniEffects.selected ? 37 : 1));
+        final note = MiniEffects.padStart + pad, key = (MiniEffects.led << 8) | note;
+        if (_ledSent[key] == value) continue;
+        _ledSent[key] = value;
+        send?.call(MiniEffects.led | note << 8 | value << 16);
+      }
+      return;
+    }
     final want = <int, int>{};
     final on = {for (final p in _plays) p.slot};
     for (final b in _btns.values) {
@@ -811,6 +836,11 @@ class PlayerCore {
     'err': lastError,
     'fd': [for (final v in fv) csFixed(v, 3)],
     'midi': midiName,
+    if (miniEffects.enabled) ...{
+      'miniEffectsActive': miniEffects.active,
+      'miniEffectSelected': miniEffects.selected,
+      'miniEffectsWaiting': miniEffects.waiting,
+    },
     'led': {for (final MapEntry(:key, :value) in _ledSent.entries) '${key & 0x7F}': value},
     'bpm': csFixed(_bpm, 2),
     'beat': csFixed(_lastB, 3),
@@ -882,7 +912,11 @@ class PlayerCore {
           if (was && b.path.isNotEmpty) on(b.sec, b.path, now); // edited while playing: carries on with the new settings
         case RemoveButtonCommand(:final sec):
           if (sec.startsWith('x')) removeButton(sec);
+        case MiniEffectsCommand(:final enabled, :final ids, :final active, :final groups):
+          miniEffects.configure(enabled, ids, active);
+          _miniGroups = groups;
         case EffectsCommand(:final slots, :final rig):
+          miniEffects.syncSlots();
           _fx = List.unmodifiable(slots);
           if (rig != null) {
             _fxRig = rig;

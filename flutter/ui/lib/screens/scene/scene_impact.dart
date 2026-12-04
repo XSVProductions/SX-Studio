@@ -88,7 +88,7 @@ class _SceneImpactPanelState extends State<SceneImpactPanel> {
                     title: Text(item.str('area')),
                     subtitle: Text(item.str('detail'), style: Sx.sub),
                     trailing: switch (item['slot']) {
-                      final int slot when widget.editable => MiniButton(
+                      final String slot when widget.editable => MiniButton(
                         'Release live layer',
                         danger: true,
                         onPressed: _busy ? null : () => _run(() => widget.client.sceneReleaseLayer(widget.file, impact.str('show'), slot)),

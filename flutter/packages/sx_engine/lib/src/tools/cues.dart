@@ -7,8 +7,10 @@ import 'package:sx_api/sx_api.dart';
 import '../player/player_commands.dart';
 import '../player/player_links.dart';
 import '../player/player_show.dart';
+import '../server/edit_revision.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
+import 'effects.dart';
 
 // THE CUES TAB: lists of looks stepped through with GO, for the formalities
 // (see the cue lists in `player/player_core.dart`), and hotkeys that turn
@@ -28,7 +30,7 @@ const cuesNeedPlayer = 'Cues play on the SX Player only. Start it on the SX Play
 
 /// The Cues tab's state and the link to the player.
 class CueControl implements PlayerCuesLink {
-  CueControl({required this.show, required this.settingsFolder, required this.player, this.ownPages}) {
+  CueControl({required this.show, required this.settingsFolder, required this.player, this.ownPages, this.effects}) {
     final (l, k) = _read();
     _lists = l;
     _keys = k;
@@ -43,6 +45,8 @@ class CueControl implements PlayerCuesLink {
 
   /// The SX Player's own pages, or null when there are none.
   final List<PlayerPageSpec> Function()? ownPages;
+
+  final EffectsControl? Function()? effects;
 
   late List<CueList> _lists;
   late List<Hotkey> _keys;
@@ -106,6 +110,11 @@ class CueControl implements PlayerCuesLink {
   String _pagesKey = '-';
   List<CuePage> _showPages = const [];
 
+  Json _config(List<CueList> lists, List<Hotkey> keys) => {
+    'lists': [for (final list in lists) list.toJson()],
+    'keys': [for (final key in keys) key.toJson()],
+  };
+
   /// What the Cues tab shows.
   CuesInfo info() {
     final pl = player();
@@ -137,7 +146,17 @@ class CueControl implements PlayerCuesLink {
       for (final s in PlayerStatus(st ?? const {}).on)
         if (bySec[s.toLowerCase()] case final t? when t.isNotEmpty) t,
     ];
-    return CuesInfo(lists: lists, keys: keys, now: now, playing: playing, pages: pages, on: on, error: st == null ? '' : '${st['err'] ?? ''}');
+    return CuesInfo(
+      lists: lists,
+      keys: keys,
+      now: now,
+      playing: playing,
+      pages: pages,
+      effects: effects?.call()?.slots ?? const [],
+      on: on,
+      revision: configurationRevision(_config(_lists, _keys)),
+      error: st == null ? '' : '${st['err'] ?? ''}',
+    );
   }
 
   /// Saves every list and hotkey, checked. Throws `ToolError` for one the
@@ -155,14 +174,16 @@ class CueControl implements PlayerCuesLink {
       if (!hotkeyRx.hasMatch(k.key)) throw ToolError('A hotkey has to be a letter, a digit, Space or F1 to F12.');
       if (!used.add(k.key)) throw ToolError('Two hotkeys use ${hotkeyText(k.key)}.');
       if ((k.does == 'go' || k.does == 'back') && !ids.contains(k.list)) throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its cue list.');
+      if (k.does == 'effect' &&
+          effects?.call()?.slotById(k.effectId) == null &&
+          !_keys.any((old) => old.key == k.key && old.does == 'effect' && old.effectId == k.effectId)) {
+        throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its effect.');
+      }
       if (k.does == 'looks' && k.looks.isEmpty) throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its buttons.');
     }
     if (keys.length > 60) throw ToolError('At most 60 hotkeys.');
     Directory(settingsFolder).createSync(recursive: true);
-    final j = {
-      'lists': [for (final l in lists) l.toJson()],
-      'keys': [for (final k in keys) k.toJson()],
-    };
+    final j = _config(lists, keys);
     writeTextSafely(cuesFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
     _lists = List.of(lists);
     _keys = List.of(keys);
@@ -206,6 +227,11 @@ class CueControl implements PlayerCuesLink {
         back(k.list);
       case 'release':
         release();
+      case 'effect':
+        if (player()?.running != true) throw ToolError(cuesNeedPlayer);
+        final control = effects?.call();
+        if (control?.slotById(k.effectId) == null) throw ToolError('That effect was removed. Pick another effect for this hotkey.');
+        control!.change(k.effectId, (s) => s.copyWith(on: !s.on));
       default:
         _send(StackCommand(k.looks, k.fade, k.only));
     }

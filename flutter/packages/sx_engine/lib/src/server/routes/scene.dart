@@ -51,7 +51,9 @@ void registerSceneRoutes(Engine e) {
   });
   e.api.post('/api/scene/release-layer', (req) {
     final file = req.body.str('f'), show = e.show(), slot = req.body['slot'];
-    if (!_sceneRx.hasMatch(file) || req.body.str('show') != show.root || slot is! int) throw ToolError('The live layer changed. Open the scene again.');
+    if (!_sceneRx.hasMatch(file) || req.body.str('show') != show.root || slot is! String || slot.isEmpty) {
+      throw ToolError('The live layer changed. Open the scene again.');
+    }
     final before = impact(show, file);
     if (!before.list('items', (item) => item).any((item) => item['slot'] == slot)) throw ToolError('This effect is no longer active on the scene.');
     e.find<EffectsControl>()?.change(slot, (effect) => effect.copyWith(on: false));

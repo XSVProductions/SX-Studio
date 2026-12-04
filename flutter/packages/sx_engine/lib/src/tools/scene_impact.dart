@@ -27,7 +27,7 @@ Json sceneImpact(
   final rel = 'scenes/${scene.file}';
   bool matches(String file) => file.replaceAll(r'\', '/').toLowerCase() == rel.toLowerCase();
   final items = <Json>[];
-  void add(String area, String detail, {String kind = 'writer', int? slot}) => items.add({'area': area, 'detail': detail, 'kind': kind, 'slot': ?slot});
+  void add(String area, String detail, {String kind = 'writer', String? slot}) => items.add({'area': area, 'detail': detail, 'kind': kind, 'slot': ?slot});
   String? roomPath, rigPath;
   bool roomEnabled = false, allMovers = false;
   for (final mode in [AimMode.floor, AimMode.room]) {
@@ -119,7 +119,7 @@ Json sceneImpact(
         });
         if (!overlaps || effect.size <= 0) continue;
         final active = effect.on && playing.isNotEmpty;
-        add('Effects overlay', 'Slot ${index + 1}, ${fxKinds[effect.kind]}${active ? ', active' : ''}', kind: 'runtime', slot: active ? index : null);
+        add('Effects overlay', 'Slot ${index + 1}, ${fxKinds[effect.kind]}${active ? ', active' : ''}', kind: 'runtime', slot: active ? effect.id : null);
       }
     } on ToolError {
       // The Effects tab shows its own patch error if its groups cannot be read.

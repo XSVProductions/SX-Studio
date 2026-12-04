@@ -142,6 +142,8 @@ class Apc40Status {
     required this.last,
     required this.error,
     required this.at,
+    this.effectsBank = '',
+    this.effectsWaiting = const [],
   });
 
   factory Apc40Status.fromJson(Json j) => Apc40Status(
@@ -155,6 +157,8 @@ class Apc40Status {
     last: j.str('last'),
     error: j.str('error'),
     at: j.str('at'),
+    effectsBank: j.str('effectsBank'),
+    effectsWaiting: j.intList('effectsWaiting'),
   );
 
   final bool running;
@@ -171,6 +175,8 @@ class Apc40Status {
   /// 1-based page the APC40 is on.
   final int page;
   final String pageName;
+  final String effectsBank;
+  final List<int> effectsWaiting;
   final int pages;
 
   /// The last pad press, in words.
@@ -187,6 +193,8 @@ class Apc40Status {
     'sx': sx,
     'page': page,
     'pageName': pageName,
+    if (effectsBank.isNotEmpty) 'effectsBank': effectsBank,
+    if (effectsWaiting.isNotEmpty) 'effectsWaiting': effectsWaiting,
     'pages': pages,
     'last': last,
     'error': error,

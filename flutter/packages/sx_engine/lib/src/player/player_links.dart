@@ -8,6 +8,7 @@
 import 'package:sx_api/sx_api.dart';
 
 import 'effects.dart';
+import 'mini_effects.dart';
 import 'player_commands.dart';
 
 /// The running SX Player, for the Auto Show. Replaces the old named pipe
@@ -40,7 +41,7 @@ abstract interface class PlayerControl {
   /// A tap on the tempo.
   bool tap();
 
-  /// Sets the effects layer: the 8 slots, and the show's heads when they
+  /// Sets the effects layer: the saved slots, and the show's heads when they
   /// changed. False when the player isn't running. New in SX Studio.
   bool effects(List<FxSlot> slots, [FxRig? rig]);
 
@@ -61,6 +62,12 @@ abstract interface class PlayerCuesLink {
 abstract interface class PlayerEffectsLink {
   /// The player has just started: send it the effects.
   void playerStarted();
+}
+
+/// Controller configuration and changes crossing the player isolate boundary.
+abstract interface class PlayerMiniEffectsLink {
+  void playerStarted();
+  void miniEdit(MiniEffectEdit edit);
 }
 
 /// One status of the running player, as the old status file had it.

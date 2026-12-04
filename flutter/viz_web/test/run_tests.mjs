@@ -44,6 +44,7 @@ const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
+const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2497,6 +2498,62 @@ runTest('A10 phone overlays: Keys panel collapses by default on narrow viewports
   assert.ok(html.includes('#viz-keys-panel {\n        top: 44px;'), 'Keys panel clears top media bar on narrow screens');
   assert.ok(html.includes('#viz-calibration-overlay {\n        top: auto;'), 'Calibration docks cleanly to bottom on narrow screens');
   assert.ok(html.includes('body.host-dock #viz-keys-panel'), 'Dock mode suppresses Keys panel');
+});
+
+runTest('A11 unified key handler: single keydown listener and WASD disabled during aim, calibrate, or render', () => {
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'src/main.ts'), 'utf8');
+  const keydownListeners = mainSrc.match(/addEventListener\(\s*['"]keydown['"]/g) || [];
+  assert.equal(keydownListeners.length, 1, 'main.ts must register exactly one keydown listener');
+
+  const noMods = { shift: false, alt: false, ctrl: false, meta: false };
+  const baseState = {
+    mode: 'setup',
+    aimMode: false,
+    aimInteractionMode: 'live',
+    presentationMode: false,
+    renderRunning: false,
+    renderModalOpen: false,
+    hasSetupSelection: true,
+    isTypingTarget: false,
+    defaultPrevented: false,
+  };
+
+  // WASD allowed in normal live/setup view
+  assert.deepEqual(keyRouterMod.routeVizKeyDown('w', noMods, baseState), { type: 'wasdMove', key: 'w' });
+  assert.equal(keyRouterMod.canUseWasdCameraSlide(baseState), true);
+
+  // WASD blocked during aim (live/point), calibrate, render, renderModal, presentation
+  for (const override of [
+    { aimMode: true, aimInteractionMode: 'live' },
+    { aimMode: true, aimInteractionMode: 'point' },
+    { aimMode: true, aimInteractionMode: 'calibrate' },
+    { renderRunning: true },
+    { renderModalOpen: true },
+    { presentationMode: true },
+  ]) {
+    const st = { ...baseState, ...override };
+    assert.equal(keyRouterMod.canUseWasdCameraSlide(st), false);
+    assert.deepEqual(keyRouterMod.routeVizKeyDown('w', noMods, st), { type: 'none' });
+    assert.deepEqual(keyRouterMod.routeVizKeyDown('a', noMods, st), { type: 'none' });
+  }
+
+  // Arrows route to aimNudge in point/calibrate and setupNudge in setup mode
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('ArrowRight', noMods, { ...baseState, aimMode: true, aimInteractionMode: 'calibrate' }),
+    { type: 'aimNudge', key: 'ArrowRight' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('ArrowRight', noMods, baseState),
+    { type: 'setupNudge', key: 'ArrowRight' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('Escape', noMods, { ...baseState, renderRunning: true }),
+    { type: 'cancelRender' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('Escape', noMods, { ...baseState, aimMode: true, aimInteractionMode: 'calibrate' }),
+    { type: 'cancelCalibration' }
+  );
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

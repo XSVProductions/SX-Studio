@@ -5,6 +5,7 @@ import {
   shouldCollapseKeysByDefault,
   stripTicketFromUrl,
 } from './config';
+import { canUseWasdCameraSlide, routeVizKeyDown } from './tools/KeyRouter';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import {
@@ -1665,6 +1666,9 @@ class VizApp {
 
   private setAimMode(enabled: boolean): void {
     this.aimMode = enabled;
+    if (enabled) {
+      this.pressedMoveKeys.clear();
+    }
     this.aimTool?.setEnabled(enabled);
     if (!enabled) {
       this.aimPreviewOverrides.clear();
@@ -2070,7 +2074,16 @@ class VizApp {
     }
 
     if (this.cameraRig) {
-      if (this.pressedMoveKeys.size > 0 && !this.presentationMode) {
+      const allowWasd = canUseWasdCameraSlide({
+        aimMode: this.aimMode,
+        presentationMode: this.presentationMode,
+        renderRunning: Boolean(this.offlineTracer?.isRunning()),
+        renderModalOpen: this.renderModalEl?.style.display === 'flex',
+      });
+      if (!allowWasd && this.pressedMoveKeys.size > 0) {
+        this.pressedMoveKeys.clear();
+      }
+      if (this.pressedMoveKeys.size > 0 && allowWasd) {
         const fwd =
           (this.pressedMoveKeys.has('w') ? 1 : 0) -
           (this.pressedMoveKeys.has('s') ? 1 : 0);
@@ -3112,6 +3125,7 @@ class VizApp {
   }
 
   private requestOrStartOfflineRender(): void {
+    this.pressedMoveKeys.clear();
     const opts = this.buildSelectedRenderOptions();
     this.renderPopoverOpen = false;
     this.updateChromeVisibility();
@@ -3542,99 +3556,68 @@ class VizApp {
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Shift') this.shiftHeld = true;
 
-      if (ev.key === 'Escape') {
-        if (this.offlineTracer?.isRunning()) {
+      const action = routeVizKeyDown(
+        ev.key,
+        {
+          shift: ev.shiftKey,
+          alt: ev.altKey,
+          ctrl: ev.ctrlKey,
+          meta: ev.metaKey,
+        },
+        {
+          mode: this.mode,
+          aimMode: this.aimMode,
+          aimInteractionMode: this.aimInteractionMode,
+          presentationMode: this.presentationMode,
+          renderRunning: Boolean(this.offlineTracer?.isRunning()),
+          renderModalOpen: this.renderModalEl?.style.display === 'flex',
+          hasSetupSelection: Boolean(this.setupTools?.hasSelection()),
+          isTypingTarget: isTyping(ev.target),
+          defaultPrevented: ev.defaultPrevented,
+        }
+      );
+
+      switch (action.type) {
+        case 'cancelRender':
           ev.preventDefault();
           this.cancelOfflineRender();
-          return;
-        }
-        if (this.renderModalEl?.style.display === 'flex') {
+          break;
+        case 'closeRenderModal':
           ev.preventDefault();
           this.hideRenderModal();
-          return;
-        }
-        if (this.aimMode && this.aimInteractionMode === 'calibrate') {
+          break;
+        case 'cancelCalibration':
           ev.preventDefault();
           this.emitCalibrationAction('cancel');
           this.setAimMode(false);
-          return;
-        }
-        if (this.presentationMode) {
+          break;
+        case 'exitPresentation':
           ev.preventDefault();
           this.setPresentationMode(false);
-          return;
-        }
-      }
-
-      if (
-        ev.defaultPrevented ||
-        isTyping(ev.target) ||
-        this.renderModalEl?.style.display === 'flex' ||
-        this.offlineTracer?.isRunning()
-      ) {
-        return;
-      }
-
-      if (
-        this.aimMode &&
-        (this.aimInteractionMode === 'point' ||
-          this.aimInteractionMode === 'calibrate')
-      ) {
-        if (
-          ev.key === 'ArrowUp' ||
-          ev.key === 'ArrowDown' ||
-          ev.key === 'ArrowLeft' ||
-          ev.key === 'ArrowRight' ||
-          ev.key === 'PageUp' ||
-          ev.key === 'PageDown'
-        ) {
+          break;
+        case 'aimNudge':
           ev.preventDefault();
           this.aimTool?.nudgeTarget(
-            ev.key as AimNudgeKey,
+            action.key,
             ev.shiftKey || this.calibrationFine,
             this.venue?.getRoomBounds()
           );
-          return;
-        }
-      }
-
-      const lower = ev.key.toLowerCase();
-      if (
-        !this.aimMode &&
-        (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd')
-      ) {
-        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-          this.pressedMoveKeys.add(lower);
-        }
-        return;
-      }
-
-      if (lower === 'f' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-        if (this.frameSelectedItem()) {
+          break;
+        case 'wasdMove':
+          this.pressedMoveKeys.add(action.key);
+          break;
+        case 'frameSelected':
+          if (this.frameSelectedItem()) {
+            ev.preventDefault();
+          }
+          break;
+        case 'setupNudge':
           ev.preventDefault();
-        }
-        return;
-      }
-
-      if (this.mode === 'setup' && !this.aimMode && this.setupTools?.hasSelection()) {
-        const nudgeKey =
-          ev.key === 'ArrowUp' ||
-          ev.key === 'ArrowDown' ||
-          ev.key === 'ArrowLeft' ||
-          ev.key === 'ArrowRight' ||
-          ev.key === 'PageUp' ||
-          ev.key === 'PageDown'
-            ? (ev.key as NudgeKey)
-            : lower === 'q' || lower === 'e'
-              ? (lower as NudgeKey)
-              : null;
-        if (nudgeKey) {
-          ev.preventDefault();
-          this.setupTools.nudgeSelected(nudgeKey, {
+          this.setupTools?.nudgeSelected(action.key, {
             shift: ev.shiftKey,
             alt: ev.altKey,
           });
-        }
+          break;
       }
     });
 

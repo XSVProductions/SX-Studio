@@ -50,7 +50,16 @@ class PlayerGridSection {
       x: x,
       y: j.integer('y').clamp(0, 12000),
       w: j.integer('w').clamp(math.min(2, gridCols), gridCols - x).toInt(),
-      h: j.integer('h').clamp(id == 'widget_3d' ? 3 : 2, playerGridMaxRows + 3),
+      h: j
+          .integer('h')
+          .clamp(
+            id == 'widget_3d'
+                ? 3
+                : _pageId.hasMatch(id)
+                ? 2
+                : 1,
+            playerGridMaxRows + 3,
+          ),
       cols: cols,
       rows: rows,
       cells: Map.unmodifiable(cells),

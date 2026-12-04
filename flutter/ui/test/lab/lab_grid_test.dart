@@ -32,6 +32,7 @@ void main() {
 
   test('version 2 survives settings round trip with independent profiles', () {
     const desktop = PlayerGrid(12, [
+      PlayerGridSection(id: 'widget_tempo', h: 1),
       PlayerGridSection(id: '1', x: 3, y: 1, w: 4, cells: {'page1_button4': (row: 0, col: 0)}),
     ]);
     const phone = PlayerGrid(1, [

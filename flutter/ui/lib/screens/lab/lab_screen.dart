@@ -903,7 +903,7 @@ class _LabScreenState extends State<LabScreen> {
       'The page and its $n button${n == 1 ? '' : 's'} go from the SX Player. The scenes themselves stay in the show.',
       'Delete the page',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     bool keep(String x) => x != c.id;
     await _saveLayout(
       _lay.copyWith(
@@ -1014,11 +1014,12 @@ class _LabScreenState extends State<LabScreen> {
   List<Widget> _gridPageActions(PlacedPage page) {
     final custom = _lay.custom.where((c) => c.id == page.page.id).firstOrNull;
     if (custom == null) return const [];
-    return [
-      MiniButton('Buttons', onPressed: () => _addButtons(custom.id)),
-      MiniButton('Settings', onPressed: () => _editPage(custom)),
-      MiniButton('Delete page', danger: true, onPressed: () => _deletePage(custom)),
-    ];
+    return [MiniButton('Buttons', onPressed: () => _addButtons(custom.id)), MiniButton('Settings', onPressed: () => _editPage(custom))];
+  }
+
+  Widget? _gridDeletePage(PlacedPage page) {
+    final custom = _lay.custom.where((c) => c.id == page.page.id).firstOrNull;
+    return custom == null ? null : MiniButton('Delete page', danger: true, onPressed: () => _deletePage(custom));
   }
 
   Widget _phonePlayback() {
@@ -1161,7 +1162,7 @@ class _LabScreenState extends State<LabScreen> {
                     )
                   : null,
               children: [
-                _top(),
+                if (!_arranging || !sxPhone(context)) _top(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
                 if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
@@ -1174,6 +1175,7 @@ class _LabScreenState extends State<LabScreen> {
                     onEdit: _arranging ? _gridChange : (grid) => _saveLiveGrid(grid, phone),
                     liveTile: _tile,
                     pageActions: _gridPageActions,
+                    deletePageAction: _gridDeletePage,
                     removeButton: _deleteButton,
                     pages: gridPages,
                     widgets: {

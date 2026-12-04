@@ -7,10 +7,19 @@ import 'package:sx_api/sx_api.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'lab_board.dart';
+import 'lab_live.dart' show buttonStripe;
 
 const _rowHeight = 62.0;
 const _gap = 8.0;
+const _cellHeight = _rowHeight - _gap;
 const labGridNames = {'widget_tempo': 'Tempo', 'widget_faders': 'Faders', 'widget_hotkeys': 'Hotkeys', 'widget_3d': '3D view'};
+const _widgetNotes = {
+  'widget_tempo': 'Tap tempo and BPM. Shows while the player runs.',
+  'widget_faders': 'Speed and dimmer faders. Shows while the player runs.',
+  'widget_hotkeys': 'Shortcuts for looks and cue lists.',
+  'widget_3d': 'Live preview of the stage.',
+};
+const _liveWidgetHeights = {'widget_tempo': 3, 'widget_faders': 3, 'widget_hotkeys': 2};
 
 /// Turns the old order into evenly spaced full-width sections on first edit.
 /// A first phone layout inherits section order, with its own smaller grid.
@@ -46,11 +55,7 @@ PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, re
   for (final id in order.where(wanted.contains)) {
     final page = pages[id], from = inheritedOrder?.where((section) => section.id == id).firstOrNull;
     if (page == null) {
-      final height = switch (id) {
-        'widget_3d' => 7,
-        'widget_hotkeys' => 2,
-        _ => 3,
-      };
+      final height = id == 'widget_3d' ? 7 : 1;
       add(PlayerGridSection(id: id, y: bottom, w: columns, h: height, hidden: from?.hidden ?? false));
       continue;
     }
@@ -69,7 +74,7 @@ PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, re
         id: id,
         y: bottom,
         w: columns,
-        h: rows + 2,
+        h: rows + 1,
         cols: cols,
         rows: rows,
         cells: {for (final (i, button) in ordered.take(rows * cols).indexed) button: (row: i ~/ cols, col: i % cols)},
@@ -96,9 +101,9 @@ class LabGridTray extends StatelessWidget {
         for (final id in section.tray) (section.id, id),
     ];
     if (parked.isEmpty) return const SizedBox.shrink();
-    final labels = {
+    final tiles = {
       for (final page in pages.values)
-        for (final tile in page.tiles) tile.sec: tile.title,
+        for (final tile in page.tiles) tile.sec: tile,
     };
     return Material(
       color: Sx.panel,
@@ -112,7 +117,8 @@ class LabGridTray extends StatelessWidget {
           itemBuilder: (context, index) {
             if (index == 0) return Center(child: Text('Overflow tray', style: Sx.title));
             final (section, id) = parked[index - 1];
-            return _dragButton(section, id, '${pages[section]?.page.title ?? section}, ${labels[id] ?? id}');
+            final tile = tiles[id];
+            return _dragButton(section, id, '${pages[section]?.page.title ?? section}, ${tile?.title ?? id}', tile: tile);
           },
         ),
       ),
@@ -133,6 +139,7 @@ class LabGridCanvas extends StatelessWidget {
     required this.onEdit,
     required this.liveTile,
     required this.pageActions,
+    required this.deletePageAction,
     required this.removeButton,
     super.key,
   });
@@ -145,25 +152,39 @@ class LabGridCanvas extends StatelessWidget {
   final void Function(PlayerGrid) onEdit;
   final Widget Function(LabTile, double) liveTile;
   final List<Widget> Function(PlacedPage) pageActions;
+  final Widget? Function(PlacedPage) deletePageAction;
   final void Function(String, String) removeButton;
   final GlobalKey canvasKey;
   double get _column => (width + _gap) / grid.gridCols;
 
+  PlayerGrid _playbackGrid(List<PlayerGridSection> sections) {
+    var shown = PlayerGrid(grid.gridCols, sections);
+    for (final MapEntry(:key, :value) in _liveWidgetHeights.entries) {
+      final section = shown.sections.where((item) => item.id == key).firstOrNull;
+      if (section != null && section.h == 1 && !section.collapsed) {
+        shown = shown.replace(section.copyWith(h: value), reposition: true);
+      }
+    }
+    return shown;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final visible = grid.sections
+    final sections = grid.sections
         .where((section) => editing || (!section.hidden && (pages.containsKey(section.id) || widgets.containsKey(section.id))))
         .toList();
     final unavailableRows = <int>{};
     if (!editing) {
       for (final section in grid.sections.where((section) => !section.hidden && labGridNames.containsKey(section.id) && !widgets.containsKey(section.id))) {
         for (var y = section.y; y < section.y + section.h; y++) {
-          if (!visible.any((item) => item.y <= y && y < item.y + item.h)) unavailableRows.add(y);
+          if (!sections.any((item) => item.y <= y && y < item.y + item.h)) unavailableRows.add(y);
         }
       }
     }
-    int viewY(PlayerGridSection section) => section.y - unavailableRows.where((row) => row < section.y).length;
-    final bottom = visible.fold(0, (end, section) => math.max(end, viewY(section) + (section.collapsed && !editing ? 1 : section.h)));
+    final visible = editing
+        ? sections
+        : _playbackGrid([for (final section in sections) section.copyWith(y: section.y - unavailableRows.where((row) => row < section.y).length)]).sections;
+    final bottom = visible.fold(0, (end, section) => math.max(end, section.y + (section.collapsed && !editing ? 1 : section.h)));
     return DragTarget<String>(
       onWillAcceptWithDetails: (details) => editing && grid.sections.any((section) => section.id == details.data),
       onAcceptWithDetails: (details) {
@@ -191,7 +212,7 @@ class LabGridCanvas extends StatelessWidget {
               Positioned(
                 key: ValueKey(section.id),
                 left: section.x * _column,
-                top: viewY(section) * _rowHeight,
+                top: section.y * _rowHeight,
                 width: section.w * _column - _gap,
                 height: (section.collapsed && !editing ? 1 : section.h) * _rowHeight - _gap,
                 child: _section(section),
@@ -208,18 +229,9 @@ class LabGridCanvas extends StatelessWidget {
     final body = widgets[section.id];
     final isWidget = labGridNames.containsKey(section.id);
     final sectionTitle = Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Sx.title);
-    final header = editing
-        ? _drag<String>(
-            data: section.id,
-            feedback: _label(title),
-            child: MouseRegion(cursor: SystemMouseCursors.grab, child: sectionTitle),
-          )
-        : InkWell(
-            onTap: () => onEdit(grid.replace(section.copyWith(collapsed: !section.collapsed))),
-            child: sectionTitle,
-          );
     final builtIn3d = section.id == 'widget_3d' && body != null && !editing;
     if (builtIn3d && !section.collapsed) return body;
+    final saved = grid.sections.firstWhere((item) => item.id == section.id);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Sx.card,
@@ -227,63 +239,93 @@ class LabGridCanvas extends StatelessWidget {
         borderRadius: BorderRadius.circular(9),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(8),
+        padding: editing ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6) : const EdgeInsets.all(8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!isWidget || editing || body == null) header,
+            if (editing)
+              _editHeader(section, page, title, sectionTitle)
+            else if (!isWidget || body == null)
+              InkWell(
+                onTap: () => onEdit(grid.replace(saved.copyWith(collapsed: !saved.collapsed))),
+                child: sectionTitle,
+              ),
             if (!section.collapsed || editing)
               Expanded(
                 child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (editing)
-                        Wrap(
-                          spacing: 5,
-                          runSpacing: 4,
-                          children: [
-                            MiniButton(section.hidden ? 'Show' : 'Hide', onPressed: () => onEdit(grid.replace(section.copyWith(hidden: !section.hidden)))),
-                            MiniButton(
-                              section.collapsed ? 'Expand' : 'Collapse',
-                              onPressed: () => onEdit(grid.replace(section.copyWith(collapsed: !section.collapsed))),
-                            ),
-                            if (page != null) ...pageActions(page),
-                            if (!isWidget) ...[
-                              MiniButton('Fewer columns', onPressed: section.cols <= 1 ? null : () => _cells(section, section.cols - 1, section.rows)),
-                              MiniButton(
-                                'More columns',
-                                onPressed: section.cols >= (grid.gridCols == 1 ? 3 : 12) ? null : () => _cells(section, section.cols + 1, section.rows),
-                              ),
-                              MiniButton('Fewer rows', onPressed: section.rows <= 1 ? null : () => _cells(section, section.cols, section.rows - 1)),
-                              MiniButton(
-                                'More rows',
-                                onPressed: section.rows >= playerGridMaxRows ? null : () => _cells(section, section.cols, section.rows + 1),
-                              ),
-                            ],
-                          ],
-                        ),
+                      if (_widgetNotes[section.id] case final note? when editing) Text(note, style: Sx.sub.copyWith(fontSize: 12, height: 1.25)),
                       if (page != null) _buttons(section, page.tiles),
                       if (!editing && body != null) body,
                     ],
                   ),
                 ),
               ),
-            if (editing) _ResizeHandle(title: title, apply: (delta) => _resize(section, delta)),
           ],
         ),
       ),
     );
   }
 
-  void _cells(PlayerGridSection section, int cols, int rows) => onEdit(grid.replace(section.resizeCells(cols, rows)));
+  Widget _editHeader(PlayerGridSection section, PlacedPage? page, String title, Widget heading) => LayoutBuilder(
+    builder: (context, box) => Row(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: math.min(220, box.maxWidth * .34)),
+          child: _drag<String>(
+            data: section.id,
+            feedback: _label(title),
+            child: MouseRegion(cursor: SystemMouseCursors.grab, child: heading),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Wrap(
+              spacing: 5,
+              children: [
+                MiniButton(section.hidden ? 'Show' : 'Hide', onPressed: () => onEdit(grid.replace(section.copyWith(hidden: !section.hidden)))),
+                MiniButton(section.collapsed ? 'Expand' : 'Collapse', onPressed: () => onEdit(grid.replace(section.copyWith(collapsed: !section.collapsed)))),
+                if (page != null) ...[
+                  ...pageActions(page),
+                  MiniButton('Fewer columns', onPressed: section.cols <= 1 ? null : () => _cells(section, section.cols - 1, section.rows)),
+                  MiniButton(
+                    'More columns',
+                    onPressed: section.cols >= (grid.gridCols == 1 ? 3 : 12) ? null : () => _cells(section, section.cols + 1, section.rows),
+                  ),
+                  MiniButton('Fewer rows', onPressed: section.rows <= 1 ? null : () => _cells(section, section.cols, section.rows - 1)),
+                  MiniButton('More rows', onPressed: section.rows >= playerGridMaxRows ? null : () => _cells(section, section.cols, section.rows + 1)),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if ((page == null ? null : deletePageAction(page)) case final delete?) ...[const SizedBox(width: 5), delete],
+        _ResizeHandle(title: title, apply: (delta) => _resize(section, delta)),
+      ],
+    ),
+  );
+
+  void _cells(PlayerGridSection section, int cols, int rows) {
+    final sized = section.resizeCells(cols, rows);
+    final next = rows == section.rows ? sized : sized.copyWith(h: rows + 1);
+    onEdit(grid.replace(next, reposition: next.h > section.h));
+  }
 
   void _resize(PlayerGridSection section, Offset delta) {
     final w = (section.w + (delta.dx / _column).round()).clamp(math.min(grid.gridCols, 2), grid.gridCols - section.x).toInt();
-    final h = (section.h + (delta.dy / _rowHeight).round()).clamp(section.id == 'widget_3d' ? 3 : 2, playerGridMaxRows + 3);
+    final minHeight = section.id == 'widget_3d'
+        ? 3
+        : pages.containsKey(section.id)
+        ? 2
+        : 1;
+    final h = (section.h + (delta.dy / _rowHeight).round()).clamp(minHeight, playerGridMaxRows + 3);
     if (w == section.w && h == section.h) return;
     final cols = w >= section.w ? section.cols : (section.cols * w / section.w).floor().clamp(1, section.cols);
-    final rows = h >= section.h ? section.rows : math.min(section.rows, math.max(1, h - 2));
+    final rows = h >= section.h ? section.rows : math.min(section.rows, math.max(1, h - 1));
     final resized = section.resizeCells(cols, rows).copyWith(w: w, h: h);
     onEdit(grid.replace(resized, reposition: true));
   }
@@ -299,7 +341,7 @@ class LabGridCanvas extends StatelessWidget {
           children: [
             for (var row = 0; row < section.rows; row++)
               Padding(
-                padding: EdgeInsets.only(top: row == 0 ? 4 : gap),
+                padding: EdgeInsets.only(top: row == 0 ? 4 : _gap),
                 child: Row(
                   children: [
                     for (var col = 0; col < section.cols; col++) ...[
@@ -316,14 +358,14 @@ class LabGridCanvas extends StatelessWidget {
   }
 
   Widget _cell(PlayerGridSection section, PlayerCell cell, LabTile? button, double width) {
-    if (!editing) return button == null ? SizedBox(width: width, height: 48) : liveTile(button, width);
+    if (!editing) return button == null ? SizedBox(width: width, height: _cellHeight) : liveTile(button, width);
     return DragTarget<_ButtonDrag>(
       onWillAcceptWithDetails: (details) => details.data.section == section.id,
       onAcceptWithDetails: (details) => onEdit(grid.replace(section.placeButton(details.data.id, cell))),
       builder: (context, hovered, _) => Container(
         key: ValueKey('cell-${section.id}-${cell.row}-${cell.col}'),
         width: width,
-        height: 48,
+        height: _cellHeight,
         decoration: BoxDecoration(
           border: Border.all(color: hovered.isEmpty ? Sx.line2 : Sx.accent),
           borderRadius: BorderRadius.circular(5),
@@ -332,7 +374,7 @@ class LabGridCanvas extends StatelessWidget {
             ? null
             : Row(
                 children: [
-                  Expanded(child: _dragButton(section.id, button.sec, button.title)),
+                  Expanded(child: _dragButton(section.id, button.sec, button.title, tile: button)),
                   if (button.custom && width >= 64)
                     IconButton(
                       tooltip: 'Remove ${button.title}',
@@ -348,16 +390,28 @@ class LabGridCanvas extends StatelessWidget {
   }
 }
 
-Widget _dragButton(String section, String id, String title) => _drag<_ButtonDrag>(
-  data: (section: section, id: id),
-  feedback: _label(title),
-  child: MouseRegion(cursor: SystemMouseCursors.grab, child: _label(title)),
-);
+Widget _dragButton(String section, String id, String title, {LabTile? tile}) {
+  final stripe = tile == null ? null : buttonStripe(tile.color, tile.title, tile.file) ?? Sx.line2;
+  return _drag<_ButtonDrag>(
+    data: (section: section, id: id),
+    feedback: _label(title, stripe: stripe),
+    child: MouseRegion(
+      cursor: SystemMouseCursors.grab,
+      child: _label(title, stripe: stripe),
+    ),
+  );
+}
 
-Widget _label(String text) => Material(
+Widget _label(String text, {Color? stripe}) => Material(
   color: Sx.panel,
   borderRadius: BorderRadius.circular(4),
-  child: Padding(
+  clipBehavior: Clip.antiAlias,
+  child: Container(
+    decoration: stripe == null
+        ? null
+        : BoxDecoration(
+            border: Border(left: BorderSide(color: stripe, width: 4)),
+          ),
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
     child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: Sx.sub),
   ),
@@ -395,11 +449,11 @@ class _ResizeHandleState extends State<_ResizeHandle> {
   Offset _delta = Offset.zero;
   @override
   Widget build(BuildContext context) => Align(
-    alignment: Alignment.bottomRight,
+    alignment: Alignment.topRight,
     child: Tooltip(
       message: 'Resize ${widget.title}',
       child: MouseRegion(
-        cursor: SystemMouseCursors.resizeDownRight,
+        cursor: SystemMouseCursors.resizeUpRight,
         child: GestureDetector(
           onPanStart: (_) => _delta = Offset.zero,
           onPanUpdate: (details) => _delta += details.delta,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sx_studio/screens/lab/hand_later.dart';
+import 'package:sx_studio/screens/lab/lab_grid.dart';
 import 'package:sx_studio/screens/lab/lab_live.dart';
 import 'package:sx_studio/screens/lab/lab_screen.dart';
 
@@ -592,6 +593,119 @@ void main() {
     expect(s.layout['phone'], isNull);
     expect(find.text('SETUP'), findsNothing);
     expect(find.text('First dance'), findsOneWidget);
+    await h.end();
+  });
+
+  testWidgets('edit layout gives Tempo, Faders and Hotkeys compact guides', (t) async {
+    final h = await pumpLab(t, Script());
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+
+    for (final (id, guide) in [
+      ('widget_tempo', 'Tap tempo and BPM. Shows while the player runs.'),
+      ('widget_faders', 'Speed and dimmer faders. Shows while the player runs.'),
+      ('widget_hotkeys', 'Shortcuts for looks and cue lists.'),
+    ]) {
+      final section = find.byKey(ValueKey(id));
+      final description = find.descendant(of: section, matching: find.text(guide));
+      expect(description, findsOneWidget);
+      expect(t.getSize(section).height, lessThan(62));
+      expect(t.getRect(section).contains(t.getRect(description).bottomLeft), isTrue);
+    }
+    expect(t.takeException(), isNull);
+    await h.end();
+  });
+
+  testWidgets('converted page fits its rows and the row controls refit the section', (t) async {
+    final h = await pumpLab(t, Script());
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final section = find.byKey(const ValueKey('1'));
+    final cell = find.byKey(const ValueKey('cell-1-0-0'));
+    final original = t.getSize(section).height;
+    double bottomSpace(Finder lastRow) => t.getRect(section).bottom - t.getRect(lastRow).bottom;
+    expect(bottomSpace(cell), inInclusiveRange(0, 31));
+    final stripe = find.descendant(
+      of: cell,
+      matching: find.byWidgetPredicate((widget) {
+        final decoration = widget is Container ? widget.decoration : null;
+        return decoration is BoxDecoration && decoration.border is Border && (decoration.border! as Border).left.color == const Color(0xffff0000);
+      }),
+    );
+    expect(stripe, findsOneWidget);
+
+    await t.tap(find.descendant(of: section, matching: find.text('More rows')));
+    await t.pumpAndSettle();
+    final lastRow = find.byKey(const ValueKey('cell-1-1-0'));
+    expect(t.getSize(section).height, original + 62);
+    expect(bottomSpace(lastRow), inInclusiveRange(0, 31));
+    expect(t.getRect(section).bottom, lessThan(t.getRect(find.byKey(const ValueKey('2'))).top));
+
+    await t.tap(find.descendant(of: section, matching: find.text('Fewer rows')));
+    await t.pumpAndSettle();
+    expect(lastRow, findsNothing);
+    expect(t.getSize(section).height, original);
+    expect(bottomSpace(cell), inInclusiveRange(0, 31));
+    await h.end();
+  });
+
+  testWidgets('Delete page comes after the grid controls and confirms the page by name', (t) async {
+    final s = Script()
+      ..layout = {
+        'custom': [
+          {'id': 'x1', 'name': 'First dance'},
+        ],
+      };
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final section = find.byKey(const ValueKey('x1'));
+    final delete = find.descendant(of: section, matching: find.text('Delete page'));
+    final moreRows = find.descendant(of: section, matching: find.text('More rows'));
+    await t.ensureVisible(moreRows);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(delete).dx, greaterThan(t.getTopRight(moreRows).dx));
+
+    await t.tap(delete);
+    await t.pumpAndSettle();
+    expect(find.text('Delete First dance?'), findsOneWidget);
+    expect(s.posts.where((post) => post.$1 == '/api/settings/set'), isEmpty);
+    await t.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Cancel')));
+    await t.pumpAndSettle();
+    expect(section, findsOneWidget);
+    expect(s.posts.where((post) => post.$1 == '/api/settings/set'), isEmpty);
+
+    await t.tap(delete);
+    await t.pumpAndSettle();
+    await confirm(t, 'Delete the page');
+    await t.pumpAndSettle();
+    expect(s.layout['custom'], isEmpty);
+    expect(section, findsNothing);
+    await h.end();
+  });
+
+  testWidgets('phone edit at 390 by 844 uses one section column and keeps live controls reachable', (t) async {
+    final s = Script()
+      ..phone = true
+      ..running = true
+      ..status = playerStatus();
+    final h = await pumpLab(t, s, width: 390, height: 844);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final grid = t.widget<LabGridCanvas>(find.byType(LabGridCanvas)).grid;
+    expect(grid.gridCols, 1);
+    expect(grid.sections.every((section) => section.x == 0 && section.w == 1), isTrue);
+    final blackout = find.text('Blackout').hitTestable(), master = find.text('Master').hitTestable();
+    expect(blackout, findsOneWidget);
+    expect(master, findsOneWidget);
+    final masterPosition = t.getTopLeft(master);
+    final scroll = find.descendant(of: find.byType(CustomScrollView).first, matching: find.byType(Scrollable)).first;
+    final state = t.state<ScrollableState>(scroll);
+    state.position.jumpTo(state.position.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(master), masterPosition);
+    expect(blackout, findsOneWidget);
+    expect(t.takeException(), isNull);
     await h.end();
   });
 

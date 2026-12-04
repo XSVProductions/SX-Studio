@@ -200,8 +200,8 @@ class _DropCardState extends State<DropCard> {
         Text(label, style: Sx.sub),
         const SizedBox(height: 4),
         _TileGrid(
-          maxColumns: 3,
-          widthPerTile: 110,
+          maxColumns: 2,
+          widthPerTile: 140,
           children: [
             for (final preset in choices) _tile(preset.name, preset.id == selected, () => _patch({key: preset.id}), swatch: preset.hex),
             if (selected.isEmpty || !choices.any((preset) => preset.id == selected))
@@ -215,7 +215,7 @@ class _DropCardState extends State<DropCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Seg<String>(value: settings.palette, options: dropPalettes, onChanged: (palette) => _patch({'palette': palette})),
+          Seg<String>(value: settings.palette, options: _paletteShort, onChanged: (palette) => _patch({'palette': palette})),
           const SizedBox(height: 9),
           colours('Primary colour', 'colour1', settings.colour1),
           if (settings.palette == 'couple') ...[const SizedBox(height: 9), colours('Second colour', 'colour2', settings.colour2)],
@@ -336,6 +336,9 @@ class _DropCardState extends State<DropCard> {
     );
   }
 }
+
+/// [dropPalettes] in words short enough for one row of the palette panel.
+const _paletteShort = {'single': 'One colour', 'accent': 'With white', 'couple': 'Two colours'};
 
 class _DropPanel extends StatelessWidget {
   const _DropPanel({required this.title, required this.child});

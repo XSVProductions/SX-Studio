@@ -510,7 +510,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
                 primary: true,
                 onPressed: !_busy && draft.name.isNotEmpty && draft != _saved && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue)) ? _save : null,
               ),
-              if (_saved != null) MiniButton('Delete preset', danger: true, onPressed: _busy ? null : () => _delete(_saved!)),
+              if (_saved != null && !_saved!.builtIn) MiniButton('Delete preset', danger: true, onPressed: _busy ? null : () => _delete(_saved!)),
             ],
           ),
         ],

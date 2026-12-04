@@ -102,6 +102,7 @@ void main() {
     expect(find.text('First dance cue 1'), findsOneWidget);
     await tester.tap(find.text('White'));
     await tester.pumpAndSettle();
+    expect(find.text('Delete preset'), findsNothing, reason: 'built in presets stay');
     await tester.tap(find.text('Live preview'));
     await tester.pumpAndSettle();
     expect(previews.single.obj('preset').str('id'), 'white');

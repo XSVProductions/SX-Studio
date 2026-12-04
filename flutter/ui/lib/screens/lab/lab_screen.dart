@@ -1163,7 +1163,8 @@ class _LabScreenState extends State<LabScreen> {
             MiniButton('Release all', onPressed: _releaseAll),
             ValueListenableBuilder(
               valueListenable: _live.bo,
-              builder: (context, bo, _) => MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, onPressed: _blackout),
+              builder: (context, bo, _) =>
+                  MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout),
             ),
           ],
         ),
@@ -1195,7 +1196,7 @@ class _LabScreenState extends State<LabScreen> {
               message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
               child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
             ),
-            FilledButton.icon(onPressed: _stop, icon: const Icon(Icons.stop, size: 18), label: const Text('Stop the player')),
+            MiniButton('Stop the player', icon: Icons.stop, danger: true, onPressed: _stop),
           ],
         ),
       ],

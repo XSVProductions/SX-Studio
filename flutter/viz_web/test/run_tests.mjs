@@ -2485,6 +2485,20 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
   assert.equal(fx2.root.position.x, 2);
 });
 
+runTest('A10 phone overlays: Keys panel collapses by default on narrow viewports and mobile CSS guards exist', () => {
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 390), true);
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 620), true);
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), false);
+  assert.equal(configMod.shouldCollapseKeysByDefault('0', 390), false);
+  assert.equal(configMod.shouldCollapseKeysByDefault('1', 1280), true);
+
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+  assert.ok(html.includes('body.viz-calibrating #viz-haze-bar'), 'Calibration hides haze bar on narrow screens');
+  assert.ok(html.includes('#viz-keys-panel {\n        top: 44px;'), 'Keys panel clears top media bar on narrow screens');
+  assert.ok(html.includes('#viz-calibration-overlay {\n        top: auto;'), 'Calibration docks cleanly to bottom on narrow screens');
+  assert.ok(html.includes('body.host-dock #viz-keys-panel'), 'Dock mode suppresses Keys panel');
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

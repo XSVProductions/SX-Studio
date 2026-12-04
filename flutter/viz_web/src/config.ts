@@ -1,5 +1,21 @@
 import type { HostMode, RequestedTier } from './protocol';
 
+export const NARROW_VIEWPORT_MAX_PX = 620;
+
+/**
+ * Determines whether the Setup Keys help panel should start collapsed.
+ * Honors an explicit saved user preference ('1' or '0'), otherwise collapses
+ * automatically on phone/narrow viewports (<= 620 px) so it never blocks the 3D view.
+ */
+export function shouldCollapseKeysByDefault(
+  storedPreference: string | null | undefined,
+  viewportWidth: number
+): boolean {
+  if (storedPreference === '1') return true;
+  if (storedPreference === '0') return false;
+  return viewportWidth <= NARROW_VIEWPORT_MAX_PX;
+}
+
 export interface VizQueryConfig {
   mock: boolean;
   requestedTier: RequestedTier;

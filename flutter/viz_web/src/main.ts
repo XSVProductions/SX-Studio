@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { VizBridge } from './bridge';
-import { parseVizQueryConfig, stripTicketFromUrl } from './config';
+import {
+  parseVizQueryConfig,
+  shouldCollapseKeysByDefault,
+  stripTicketFromUrl,
+} from './config';
 import { AtmosphereEffects, type AtmospherePatch } from './lighting/AtmosphereEffects';
 import { FloorReflector } from './lighting/FloorReflector';
 import {
@@ -347,10 +351,16 @@ class VizApp {
     this.statusPillEl = document.getElementById('viz-status-pill');
 
     try {
-      this.keysPanelCollapsed =
-        window.localStorage?.getItem('sx_viz_keys_collapsed') === '1';
+      const savedKeys = window.localStorage?.getItem('sx_viz_keys_collapsed');
+      this.keysPanelCollapsed = shouldCollapseKeysByDefault(
+        savedKeys,
+        window.innerWidth || 1280
+      );
     } catch {
-      this.keysPanelCollapsed = false;
+      this.keysPanelCollapsed = shouldCollapseKeysByDefault(
+        null,
+        window.innerWidth || 1280
+      );
     }
     this.mediaBarEl = document.getElementById('viz-media-bar');
     this.pathPopoverEl = document.getElementById('viz-path-popover');
@@ -1827,6 +1837,7 @@ class VizApp {
     };
 
     const sp1 = document.createElement('div');
+    sp1.className = 'calib-spacer';
     const upBtn = makePadBtn('Up', 'ArrowUp');
     const fineBtn = makePadBtn('Fine');
     fineBtn.dataset.calibFine = '1';
@@ -1872,6 +1883,7 @@ class VizApp {
       !this.presentationMode &&
       !this.contextLost;
     el.style.display = show ? 'flex' : 'none';
+    document.body.classList.toggle('viz-calibrating', show);
     if (!show) return;
 
     const meta = el.querySelector<HTMLElement>('[data-calib-meta="1"]');

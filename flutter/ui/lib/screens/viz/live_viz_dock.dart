@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../widgets/sx_widgets.dart';
@@ -9,10 +9,11 @@ import 'viz_stream.dart';
 
 /// Hosts the compact 3D view next to the Live board while the tab is visible.
 class LiveVizDock extends StatefulWidget {
-  const LiveVizDock({super.key, required this.client, this.venueId, this.rigId});
+  const LiveVizDock({super.key, required this.client, this.venueId, this.rigId, this.onPopOut});
 
   final SxClient client;
   final String? venueId, rigId;
+  final ValueChanged<String>? onPopOut;
 
   @override
   State<LiveVizDock> createState() => _LiveVizDockState();
@@ -24,6 +25,8 @@ class _LiveVizDockState extends State<LiveVizDock> {
   late final StreamSubscription<Json> _messages;
   late final AppLifecycleListener _life;
   var _active = true;
+  var _paused = false;
+  var _tier = 'auto';
   var _error = '';
 
   @override
@@ -45,8 +48,7 @@ class _LiveVizDockState extends State<LiveVizDock> {
     _life = AppLifecycleListener(
       onStateChange: (state) {
         _active = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
-        _ticketer.setActive(_active);
-        _host.setActive(_active);
+        _syncActive();
       },
     );
   }
@@ -54,7 +56,8 @@ class _LiveVizDockState extends State<LiveVizDock> {
   void _onPage(Json message) {
     switch (message['type']) {
       case 'ready':
-        _host.setActive(_active);
+        _host.send({'type': 'view.options', 'tier': _tier});
+        _syncActive();
         _ticketer.reset();
         _ticketer.request();
       case 'stream.ticketNeeded':
@@ -64,6 +67,12 @@ class _LiveVizDockState extends State<LiveVizDock> {
       case 'error':
         if (mounted) setState(() => _error = message.strOrNull('message') ?? 'The 3D view could not start.');
     }
+  }
+
+  void _syncActive() {
+    final active = _active && !_paused;
+    _ticketer.setActive(active);
+    _host.setActive(active);
   }
 
   @override
@@ -78,11 +87,41 @@ class _LiveVizDockState extends State<LiveVizDock> {
 
   @override
   Widget build(BuildContext context) => SxCard(
+    padding: const EdgeInsets.all(8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SxHeader('3D view'),
-        const SizedBox(height: 10),
+        Wrap(
+          spacing: 6,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text('3D view'),
+            if (widget.onPopOut case final pop?) MiniButton('Pop out', onPressed: () => pop(_tier)),
+            DropdownButton<String>(
+              isDense: true,
+              value: _tier,
+              items: const [
+                DropdownMenuItem(value: 'auto', child: Text('Quality Auto')),
+                DropdownMenuItem(value: 'lite', child: Text('Quality Lite')),
+                DropdownMenuItem(value: 'balanced', child: Text('Quality Balanced')),
+              ],
+              onChanged: (tier) {
+                if (tier == null || tier == _tier) return;
+                setState(() => _tier = tier);
+                _host.send({'type': 'view.options', 'tier': tier});
+              },
+            ),
+            MiniButton(
+              _paused ? 'Resume' : 'Pause',
+              onPressed: () {
+                setState(() => _paused = !_paused);
+                _syncActive();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
         Expanded(
           child: VizHostView(
             url: widget.client.base.replace(path: '/viz/index.html', queryParameters: const {'host': 'dock', 'tier': 'auto'}),

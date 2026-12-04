@@ -57,6 +57,22 @@ void main() {
     expect(t.sx.log, isEmpty);
   });
 
+  test('an unavailable ShowXpress board does not make a saved Drop setting fail', () async {
+    final info = await client.drop(presets: true);
+    final red = info.sxButtons.singleWhere((b) => b.title == 'RED');
+    await client.dropSave({
+      'sx': {
+        'colour1': {red.page: red.title},
+      },
+    });
+    File('${t.root}/Live/live.ini').deleteSync();
+    final saved = await client.dropSave({'on': true});
+    expect(saved.settings.on, isTrue);
+    expect(saved.settings.sx.colour1, {red.page: red.title});
+    expect(saved.sxError, contains('remote'));
+    expect(t.sx.log, isEmpty);
+  });
+
   test('ShowXpress Drop reads the live board and merges page mappings without changing ShowXpress files', () async {
     final before = File('${t.root}/Live/live.ini').readAsBytesSync();
     final info = await client.drop(presets: true);

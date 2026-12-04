@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show FileSystemException;
 
 import 'package:sx_api/sx_api.dart';
 
@@ -80,6 +81,7 @@ class DropControl {
   }
 
   DropSxSettings _allowedSx(DropSxSettings sx) {
+    if (!sx.configured) return sx;
     final reserved = _musicTitles();
     bool allowed(String title) => !reserved.contains(title.toLowerCase());
     return DropSxSettings(
@@ -96,12 +98,22 @@ class DropControl {
     );
   }
 
+  bool _remoteReady(ShowEnv show) {
+    try {
+      return RemoteConfig.read(show).ready;
+    } on ToolError {
+      return false;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   void _syncSx(ShowEnv show, DropSettings settings) {
     if (!_sxOwnsDmx) return;
     if (_sxRoot != show.root) unawaited(_stopSx());
     if (_stopping != null) return;
     final sx = _allowedSx(settings.sx);
-    if (!sx.configured || !RemoteConfig.read(show).ready) {
+    if (!sx.configured || !_remoteReady(show)) {
       _sxError = sx.configured ? 'Turn on the ShowXpress remote to use these buttons.' : 'Choose buttons in On ShowXpress to use the Drop engine.';
       unawaited(_stopSx());
       return;

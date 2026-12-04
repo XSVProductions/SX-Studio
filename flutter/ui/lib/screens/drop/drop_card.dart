@@ -177,6 +177,8 @@ class _DropCardState extends State<DropCard> {
         ? 'Turn on the Drop engine to arm or fire.'
         : info.showXpress && info.sxError.isNotEmpty
         ? info.sxError
+        : !info.playing && info.settings.sx.configured
+        ? 'Start the SX Player or ShowXpress to arm or fire a drop.'
         : !info.playing
         ? 'Start the SX Player to arm or fire a drop.'
         : !info.settings.on

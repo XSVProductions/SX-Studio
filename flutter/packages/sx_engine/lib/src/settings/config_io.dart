@@ -300,6 +300,8 @@ Future<Json> importConfig(Engine e, Apc40Part apc40, Object? d, {DateTime? now})
   }
 
   final sxOpen = e.sx.running;
+  // The pad and speed edits belong to one confirmed import of live.ini.
+  final importBatch = Object();
   // Saves through the tab's own route: queued while ShowXpress is open.
   Future<void> toShow(String path, List<Json> items, String what) async {
     if (items.isEmpty) {
@@ -309,7 +311,7 @@ Future<Json> importConfig(Engine e, Apc40Part apc40, Object? d, {DateTime? now})
     final route = e.api.find(path)!;
     final body = <String, Object?>{'changes': items};
     if (sxOpen) {
-      e.queue.add(route, body);
+      e.queue.add(route, body, batch: importBatch);
       done.add('$what (saved as soon as ShowXpress is closed)');
       return;
     }

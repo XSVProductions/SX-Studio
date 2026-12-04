@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type {
+  FixtureKey,
   GizmoTransformPayload,
   MountKind,
   PreviewGhostItem,
@@ -423,6 +424,54 @@ export function snapObjectPosition(
   return { position: [x, y, z], snapped, snapLabel };
 }
 
+export interface AttachedTargetRef {
+  kind: 'fixture' | 'structure' | 'object';
+  fixtureKey?: FixtureKey;
+  structureId?: string;
+  objectId?: string;
+}
+
+/**
+ * Decides whether pressing on another pickable item's 3D body should win over
+ * the currently selected item's Move/Rotate gizmo handle.
+ *
+ * - When nothing else is under the pointer (`otherDist === null`), the gizmo
+ *   always wins so arrows and rings stay easy to grab.
+ * - When another item is under the pointer, it wins if it is closer than (or
+ *   within `overlapBiasM` of) the gizmo handle hit, preventing a truss's move
+ *   arrow along the truss from hijacking presses on heads hung on that truss.
+ */
+export function shouldOtherItemBeatGizmo(
+  otherDist: number | null,
+  gizmoDist: number | null,
+  overlapBiasM = 0.25
+): boolean {
+  if (otherDist === null || !Number.isFinite(otherDist)) return false;
+  if (gizmoDist === null || !Number.isFinite(gizmoDist)) return true;
+  return otherDist <= gizmoDist + overlapBiasM;
+}
+
+/**
+ * Decides whether another pickable item under the press should win over the
+ * currently selected item's body.
+ *
+ * When a truss/structure is selected, heads hung along its centerline often sit
+ * slightly behind the truss's front chord (by ~half the truss width, ~0.15 m).
+ * Allowing a small overlap margin for structures matches FixturePicker's
+ * fixture-first priority so pressing a hung head picks and drags the head.
+ */
+export function shouldOtherItemBeatAttachedBody(
+  attachedKind: AttachedTargetRef['kind'],
+  otherDist: number | null,
+  bodyDist: number | null,
+  trussOverlapBiasM = 0.3
+): boolean {
+  if (otherDist === null || !Number.isFinite(otherDist)) return false;
+  if (bodyDist === null || !Number.isFinite(bodyDist)) return true;
+  const bias = attachedKind === 'structure' ? trussOverlapBiasM : -0.01;
+  return otherDist <= bodyDist + bias;
+}
+
 export interface SetupToolsCallbacks {
   onDraggingChanged(dragging: boolean): void;
   onDrag(payload: GizmoTransformPayload): void;
@@ -436,6 +485,22 @@ export interface SetupToolsCallbacks {
    * under it now, so one press-and-drag picks an item up and moves it.
    */
   onPressUnselected?(clientX: number, clientY: number): void;
+  /**
+   * Hit-tests the currently attached fixture (needed when procedural fixtures
+   * are rendered in shared InstancedMesh batches rather than child meshes of fx.root).
+   */
+  hitTestAttachedFixture?(
+    raycaster: THREE.Raycaster,
+    fixtureKey: FixtureKey
+  ): number | null;
+  /**
+   * Returns the nearest ray hit distance to any pickable item OTHER than the
+   * currently attached target (fixtures, structures, venue objects), or null.
+   */
+  hitTestOtherPickable?(
+    raycaster: THREE.Raycaster,
+    attached: AttachedTargetRef
+  ): number | null;
 }
 
 type AttachedTarget =
@@ -476,13 +541,12 @@ export class SetupTools {
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly bodyRaycaster = new THREE.Raycaster();
   private readonly bodyNdc = new THREE.Vector2();
-  private readonly dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private readonly dragHit = new THREE.Vector3();
   private bodyDrag: {
     pointerId: number;
     startX: number;
     startY: number;
-    planeY: number;
+    plane: THREE.Plane;
     offsetX: number;
     offsetZ: number;
     active: boolean;
@@ -597,6 +661,16 @@ export class SetupTools {
     const moveKeep = new Set(['X', 'Y', 'Z']);
     filterGroup(g.gizmo?.translate, moveKeep, true);
     filterGroup(g.picker?.translate, moveKeep, true);
+    // Slim the invisible move-arrow hit cones so they hug the visible arrows
+    // without engulfing heads hung nearby on a selected truss.
+    if (g.picker?.translate) {
+      for (const child of g.picker.translate.children) {
+        if (child.name === 'X' || child.name === 'Y' || child.name === 'Z') {
+          child.scale.x *= 0.68;
+          child.scale.z *= 0.68;
+        }
+      }
+    }
     g.helper?.translate?.clear();
 
     const rotKeep = new Set(['X', 'Y']);
@@ -657,11 +731,81 @@ export class SetupTools {
     const obj = this.getAttachedObject3D();
     if (!obj) return;
     const ray = this.getPointerRay({ clientX, clientY });
-    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -drag.planeY);
-    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
+    if (!ray.intersectPlane(drag.plane, this.dragHit)) return;
     obj.position.x = this.dragHit.x + drag.offsetX;
     obj.position.z = this.dragHit.z + drag.offsetZ;
     this.emitCurrentTransform(false, true);
+  }
+
+  private getAttachedTargetRef(): AttachedTargetRef | null {
+    if (!this.attached) return null;
+    if (this.attached.kind === 'fixture') {
+      return {
+        kind: 'fixture',
+        fixtureKey: {
+          fixtureId: this.attached.fixture.spec.fixtureId,
+          member: this.attached.fixture.spec.member,
+        },
+      };
+    }
+    if (this.attached.kind === 'structure') {
+      return { kind: 'structure', structureId: this.attached.structureId };
+    }
+    return { kind: 'object', objectId: this.attached.objectId };
+  }
+
+  private hitTestAttachedBody(): number | null {
+    if (!this.attached) return null;
+    if (this.attached.kind === 'fixture') {
+      const fxKey: FixtureKey = {
+        fixtureId: this.attached.fixture.spec.fixtureId,
+        member: this.attached.fixture.spec.member,
+      };
+      if (this.callbacks.hitTestAttachedFixture) {
+        return this.callbacks.hitTestAttachedFixture(this.bodyRaycaster, fxKey);
+      }
+      const hits = this.bodyRaycaster.intersectObject(
+        this.attached.fixture.root,
+        true
+      );
+      for (const hit of hits) {
+        if (hit.object instanceof THREE.Mesh && hit.object.visible) {
+          return hit.distance;
+        }
+      }
+      return null;
+    }
+    const hits = this.bodyRaycaster.intersectObject(this.attached.group, true);
+    for (const hit of hits) {
+      if (hit.object instanceof THREE.Mesh && hit.object.visible) {
+        return hit.distance;
+      }
+    }
+    return null;
+  }
+
+  private getGizmoHandleHitDistance(axis: string): number | null {
+    const tc = this.transformControls as unknown as {
+      _gizmo?: {
+        gizmo?: Record<string, THREE.Object3D>;
+        picker?: Record<string, THREE.Object3D>;
+      };
+    };
+    const modeKey = this.tool === 'rotate' ? 'rotate' : 'translate';
+    const visualGroup = tc._gizmo?.gizmo?.[modeKey];
+    const pickerGroup = tc._gizmo?.picker?.[modeKey];
+
+    const nearestIn = (group: THREE.Object3D | undefined): number | null => {
+      if (!group) return null;
+      const targets = group.children.filter(
+        (c) => c.name === axis && c.visible
+      );
+      if (targets.length === 0) return null;
+      const hits = this.bodyRaycaster.intersectObjects(targets, true);
+      return hits.length > 0 ? hits[0].distance : null;
+    };
+
+    return nearestIn(visualGroup) ?? nearestIn(pickerGroup);
   }
 
   private handleBodyPointerDown(ev: PointerEvent): void {
@@ -676,30 +820,71 @@ export class SetupTools {
     ) {
       return;
     }
-    // Let gizmo handles win whenever pointer is over an arrow or ring. Check
-    // afresh: the hover state is only as new as the last frame and mouse move,
-    // so right after a selection change it can point at the old gizmo.
+    // Check gizmo hover afresh; hover state is only as new as the last frame/move.
     if (this.attached) this.refreshGizmoHover(ev);
-    if (this.attached && this.transformControls.axis !== null) return;
+    let ray = this.getPointerRay(ev);
+    let gizmoYieldedToOther = false;
+    if (this.attached && this.transformControls.axis !== null) {
+      const ref = this.getAttachedTargetRef();
+      const otherDist =
+        ref && this.callbacks.hitTestOtherPickable
+          ? this.callbacks.hitTestOtherPickable(this.bodyRaycaster, ref)
+          : null;
+      const gizmoDist = this.getGizmoHandleHitDistance(
+        this.transformControls.axis
+      );
+      if (!shouldOtherItemBeatGizmo(otherDist, gizmoDist)) {
+        return;
+      }
+      // Another item's body (e.g., a head hung on the selected truss) wins over the arrow.
+      gizmoYieldedToOther = true;
+      this.transformControls.axis = null;
+    }
 
     let obj = this.getAttachedObject3D();
-    let ray = this.getPointerRay(ev);
-    let hits = obj ? this.bodyRaycaster.intersectObject(obj, true) : [];
-    if (hits.length === 0) {
-      // Missed the selected item (or none selected): pick up what is under the press.
+    let hitDist =
+      !gizmoYieldedToOther && obj ? this.hitTestAttachedBody() : null;
+    if (hitDist !== null && !gizmoYieldedToOther) {
+      const ref = this.getAttachedTargetRef();
+      const otherDist =
+        ref && this.callbacks.hitTestOtherPickable
+          ? this.callbacks.hitTestOtherPickable(this.bodyRaycaster, ref)
+          : null;
+      if (ref && shouldOtherItemBeatAttachedBody(ref.kind, otherDist, hitDist)) {
+        hitDist = null;
+      }
+    }
+    if (hitDist === null) {
+      // Missed the selected item (or another item beat its gizmo): pick up what is under the press.
       if (!this.callbacks.onPressUnselected) return;
       this.callbacks.onPressUnselected(ev.clientX, ev.clientY);
       obj = this.getAttachedObject3D();
       if (!obj) return;
       ray = this.getPointerRay(ev);
-      hits = this.bodyRaycaster.intersectObject(obj, true);
-      if (hits.length === 0) return;
+      hitDist = this.hitTestAttachedBody();
+      if (hitDist === null) return;
     }
     if (!obj) return;
 
-    const planeY = obj.position.y;
-    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -planeY);
-    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -obj.position.y);
+    const useHorizontalPlane =
+      Math.abs(obj.position.y - ray.origin.y) >= 0.25 &&
+      ray.intersectPlane(plane, this.dragHit) !== null &&
+      this.dragHit.distanceTo(ray.origin) < 80;
+    if (!useHorizontalPlane) {
+      // When the camera sits at nearly the same height as the dragged truss or
+      // hung head, the horizontal plane y = obj.y is edge-on. Slide across a
+      // camera-facing vertical plane through the item so dragging stays smooth.
+      const camFwd = new THREE.Vector3();
+      this.camera.getWorldDirection(camFwd);
+      camFwd.y = 0;
+      if (camFwd.lengthSq() < 1e-4) camFwd.set(0, 0, 1);
+      else camFwd.normalize();
+      plane.setFromNormalAndCoplanarPoint(camFwd, obj.position);
+      if (!ray.intersectPlane(plane, this.dragHit)) {
+        ray.at(hitDist, this.dragHit);
+      }
+    }
 
     // Prevent OrbitControls from hijacking a direct floor-slide drag on the selected body
     ev.stopImmediatePropagation();
@@ -713,7 +898,7 @@ export class SetupTools {
       pointerId: ev.pointerId,
       startX: ev.clientX,
       startY: ev.clientY,
-      planeY,
+      plane,
       offsetX: obj.position.x - this.dragHit.x,
       offsetZ: obj.position.z - this.dragHit.z,
       active: false,

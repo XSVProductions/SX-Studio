@@ -7,6 +7,7 @@ export interface VizKeyState {
   aimMode: boolean;
   aimInteractionMode: AimInteractionMode;
   presentationMode: boolean;
+  planView?: boolean;
   renderRunning: boolean;
   renderModalOpen: boolean;
   hasSetupSelection: boolean;
@@ -27,6 +28,7 @@ export type VizKeyAction =
   | { type: 'closeRenderModal' }
   | { type: 'cancelCalibration' }
   | { type: 'exitPresentation' }
+  | { type: 'exitPlanView' }
   | { type: 'aimNudge'; key: AimNudgeKey }
   | { type: 'wasdMove'; key: 'w' | 'a' | 's' | 'd' }
   | { type: 'frameSelected' }
@@ -65,6 +67,7 @@ export function routeVizKeyDown(
       return { type: 'cancelCalibration' };
     }
     if (state.presentationMode) return { type: 'exitPresentation' };
+    if (state.planView) return { type: 'exitPlanView' };
     return { type: 'none' };
   }
 

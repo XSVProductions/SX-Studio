@@ -2832,6 +2832,151 @@ runTest('Setup placing: left-drag grabs the floor and slides the view without tu
   }
 });
 
+runTest('Setup ease 2: instanced head raycast/drag (hybrid_8), truss arrow vs hung head priority, and Plan view toggle', () => {
+  // 1. Instanced procedural head (hybrid_8) is hit by FixtureRig.raycastFixture & raycastOtherFixture
+  const mockSpec = mockMod.createMockVenueSpec();
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures(mockSpec.fixtures);
+  const h8 = rig.byKey.get('hybrid_8:0');
+  assert.ok(h8, 'hybrid_8 exists in mock rig');
+  const aimPoint = h8.root.position.clone().add(new THREE.Vector3(0, -0.44, 0));
+  const origin = aimPoint.clone().add(new THREE.Vector3(0, 1.4, -3.2));
+  const rc = new THREE.Raycaster(origin, aimPoint.clone().sub(origin).normalize());
+  const h8Dist = rig.raycastFixture(rc, { fixtureId: 'hybrid_8', member: 0 });
+  assert.ok(h8Dist !== null && h8Dist > 2.5 && h8Dist < 4.2, `Expected hybrid_8 ray hit, got ${h8Dist}`);
+  assert.equal(rig.raycastOtherFixture(rc, { fixtureId: 'hybrid_8', member: 0 }), null);
+  const anyOther = rig.raycastOtherFixture(rc, { fixtureId: 'hybrid_1', member: 0 });
+  assert.ok(anyOther !== null && Math.abs(anyOther - h8Dist) < 1e-4);
+
+  // Moving hybrid_8 far across the room invalidates batch bounds so it remains pickable & draggable
+  h8.root.position.set(-8.2, 3.35, 9.5);
+  rig.syncTransformImmediate();
+  const movedAim = h8.root.position.clone().add(new THREE.Vector3(0, -0.44, 0));
+  const movedOrigin = movedAim.clone().add(new THREE.Vector3(0, 1.4, -3.2));
+  const movedRc = new THREE.Raycaster(movedOrigin, movedAim.clone().sub(movedOrigin).normalize());
+  const movedDist = rig.raycastFixture(movedRc, { fixtureId: 'hybrid_8', member: 0 });
+  assert.ok(movedDist !== null && movedDist > 2.5 && movedDist < 4.2, `Expected moved hybrid_8 ray hit, got ${movedDist}`);
+  rig.dispose();
+
+  // 2. Truss move arrow & truss body yield to hung head / closer item, while open-air arrow stays easy to grab
+  assert.equal(setup.shouldOtherItemBeatGizmo(null, 8.0), false);
+  assert.equal(setup.shouldOtherItemBeatGizmo(7.9, 8.0), true);
+  assert.equal(setup.shouldOtherItemBeatGizmo(8.15, 8.0), true);
+  assert.equal(setup.shouldOtherItemBeatGizmo(14.0, 7.0), false);
+  assert.equal(setup.shouldOtherItemBeatGizmo(6.0, null), true);
+  assert.equal(setup.shouldOtherItemBeatAttachedBody('structure', 8.61, 8.45), true);
+  assert.equal(setup.shouldOtherItemBeatAttachedBody('structure', 14.5, 8.45), false);
+  assert.equal(setup.shouldOtherItemBeatAttachedBody('fixture', 8.61, 8.45), false);
+  assert.equal(setup.shouldOtherItemBeatAttachedBody('fixture', 8.30, 8.45), true);
+
+  // 3. Plan view: straight down, left-drag slides without turning, scroll glides down/up, Esc restores previous pose
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const planPose = cameraRigMod.computePlanViewPose(bounds, 16 / 10, 50);
+  const planDir = new THREE.Vector3(...planPose.target).sub(new THREE.Vector3(...planPose.position)).normalize();
+  assert.ok(planDir.y < -0.999, `Plan view must look straight down, got y=${planDir.y}`);
+
+  const listeners = new Map();
+  const on = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const off = (map) => (type, fn) => {
+    const list = map.get(type) || [];
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  };
+  const winListeners = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = { addEventListener: on(winListeners), removeEventListener: off(winListeners) };
+  const doc = { addEventListener() {}, removeEventListener() {} };
+  const canvas = {
+    style: {},
+    ownerDocument: doc,
+    addEventListener: on(listeners),
+    removeEventListener: off(listeners),
+    getRootNode: () => doc,
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    hasPointerCapture: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 }),
+    clientWidth: 1000,
+    clientHeight: 600,
+  };
+  try {
+    const camRig = new cameraRigMod.CameraRig(canvas, 1000 / 600);
+    camRig.setRoomBounds(bounds, true);
+    camRig.setPoseImmediate([-4, 3.0, -8], [1, 1.4, 2]);
+    camRig.setPlacingControls(true, () => true);
+    const savedPose = camRig.getPose();
+
+    camRig.enterPlanView(false);
+    assert.equal(camRig.isPlanView(), true);
+    assert.equal(camRig.controls.enableRotate, false);
+    assert.equal(camRig.controls.mouseButtons.LEFT, -1);
+    assert.equal(camRig.controls.mouseButtons.RIGHT, -1);
+
+    const p0 = camRig.getPose();
+    const d0 = new THREE.Vector3(...p0.target).sub(new THREE.Vector3(...p0.position)).normalize();
+    assert.ok(d0.y < -0.999);
+
+    // Left-drag slides the map without tilting or changing height
+    const fire = (map, type, ev) => {
+      for (const fn of [...(map.get(type) || [])]) fn(ev);
+    };
+    const ev = (x, y) => ({
+      button: 0, pointerId: 9, pointerType: 'mouse', clientX: x, clientY: y,
+      shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+      preventDefault() {}, stopPropagation() {},
+    });
+    fire(listeners, 'pointerdown', ev(500, 300));
+    for (let i = 1; i <= 8; i++) fire(winListeners, 'pointermove', ev(500 - i * 15, 300 - i * 10));
+    fire(winListeners, 'pointerup', ev(380, 220));
+    const p1 = camRig.getPose();
+    const d1 = new THREE.Vector3(...p1.target).sub(new THREE.Vector3(...p1.position)).normalize();
+    assert.ok(Math.hypot(p1.position[0] - p0.position[0], p1.position[2] - p0.position[2]) > 0.5, 'Plan left-drag slides');
+    assert.ok(Math.abs(p1.position[1] - p0.position[1]) < 1e-6, 'Plan left-drag keeps height');
+    assert.ok(d0.dot(d1) > 0.99999, 'Plan left-drag never turns or tilts');
+
+    // Scroll glides straight down without turning
+    camRig.zoomThrough(-300, 0.2, -0.2);
+    for (let i = 0; i < 40; i++) camRig.update(0.03);
+    const p2 = camRig.getPose();
+    const d2 = new THREE.Vector3(...p2.target).sub(new THREE.Vector3(...p2.position)).normalize();
+    assert.ok(p2.position[1] < p1.position[1] - 1.0, 'Plan scroll in glides down');
+    assert.ok(d1.dot(d2) > 0.99999, 'Plan scroll never turns or tilts');
+
+    // Esc routes to exitPlanView
+    const escAction = keyRouterMod.routeVizKeyDown(
+      'Escape',
+      { shift: false, alt: false, ctrl: false, meta: false },
+      {
+        mode: 'setup',
+        aimMode: false,
+        aimInteractionMode: 'live',
+        presentationMode: false,
+        planView: true,
+        renderRunning: false,
+        renderModalOpen: false,
+        hasSetupSelection: false,
+        isTypingTarget: false,
+        defaultPrevented: false,
+      }
+    );
+    assert.deepEqual(escAction, { type: 'exitPlanView' });
+
+    // Exiting Plan view restores exact prior 3D pose and re-enables turning
+    camRig.exitPlanView(false);
+    assert.equal(camRig.isPlanView(), false);
+    assert.equal(camRig.controls.enableRotate, true);
+    assert.equal(camRig.controls.mouseButtons.RIGHT, THREE.MOUSE.ROTATE);
+    const restored = camRig.getPose();
+    assert.ok(Math.hypot(restored.position[0] - savedPose.position[0], restored.position[1] - savedPose.position[1], restored.position[2] - savedPose.position[2]) < 1e-4);
+    camRig.dispose();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

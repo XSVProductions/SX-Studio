@@ -93,6 +93,7 @@ declare global {
         mods?: { shift?: boolean; alt?: boolean }
       ) => unknown;
       frameSelected?: () => boolean;
+      scrollZoom?: (deltaY: number, ndcX?: number, ndcY?: number) => unknown;
       getTransformReadout?: () => string;
       setKeysPanelCollapsed?: (collapsed: boolean) => void;
     };

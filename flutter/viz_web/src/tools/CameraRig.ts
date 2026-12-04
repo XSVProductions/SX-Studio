@@ -13,14 +13,160 @@ interface CameraTransition {
 }
 
 /**
- * Room-bounded orbit camera with smooth preset transitions (Home, Top, Front, Side, Fit).
- * Keeps target strictly inside the room and clamps camera distance so a drag can never
- * lose the venue in space.
+ * Returns true only when room dimensions actually changed beyond tolerance.
+ * Prevents scene.load refreshes (truss/object/fixture edits) from snapping the camera home.
+ */
+export function didRoomBoundsChange(
+  prev: RoomBounds,
+  next: RoomBounds,
+  eps = 0.01
+): boolean {
+  return (
+    Math.abs(prev.minX - next.minX) > eps ||
+    Math.abs(prev.maxX - next.maxX) > eps ||
+    Math.abs(prev.minY - next.minY) > eps ||
+    Math.abs(prev.maxY - next.maxY) > eps ||
+    Math.abs(prev.minZ - next.minZ) > eps ||
+    Math.abs(prev.maxZ - next.maxZ) > eps
+  );
+}
+
+/**
+ * Pure Blender/Unreal-style walk-dolly ("zoom through") step.
+ * When scrolling IN, moves the camera forward along the view/cursor ray and,
+ * once close to the orbit target, pushes BOTH camera and target forward along the ray
+ * (clamped inside room walls) so scrolling alone reaches within < 1 m of the far wall
+ * and far trusses. Scrolling OUT retraces back along the view ray.
+ */
+export function computeZoomThroughStep(
+  cameraPos: Vec3,
+  target: Vec3,
+  rayDir: Vec3,
+  scrollIn: boolean,
+  stepScale: number,
+  bounds: RoomBounds
+): { position: Vec3; target: Vec3 } {
+  const dirLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2]);
+  const dx = dirLen > 1e-5 ? rayDir[0] / dirLen : 0;
+  const dy = dirLen > 1e-5 ? rayDir[1] / dirLen : 0;
+  const dz = dirLen > 1e-5 ? rayDir[2] / dirLen : 1;
+
+  const toTx = target[0] - cameraPos[0];
+  const toTy = target[1] - cameraPos[1];
+  const toTz = target[2] - cameraPos[2];
+  const dist = Math.hypot(toTx, toTy, toTz);
+
+  const clampedScale = Math.max(0.2, Math.min(3.0, stepScale));
+  const stepM = Math.max(0.6, Math.min(2.4, dist * 0.22)) * clampedScale;
+
+  const wallMargin = 0.28;
+  const targetMargin = 0.2;
+  const minAhead = 1.6;
+
+  let px = cameraPos[0];
+  let py = cameraPos[1];
+  let pz = cameraPos[2];
+  let tx = target[0];
+  let ty = target[1];
+  let tz = target[2];
+
+  if (scrollIn) {
+    // Move camera forward along the cursor/view ray
+    px += dx * stepM;
+    py += dy * stepM;
+    pz += dz * stepM;
+
+    // Clamp camera strictly inside room envelope when zooming in so it reaches < 0.3 m of far wall/truss
+    px = THREE.MathUtils.clamp(px, bounds.minX + wallMargin, bounds.maxX - wallMargin);
+    py = THREE.MathUtils.clamp(py, bounds.minY + 0.4, bounds.maxY - 0.25);
+    pz = THREE.MathUtils.clamp(pz, bounds.minZ + wallMargin, bounds.maxZ - wallMargin);
+
+    // Project target ahead along the cursor ray: if we approached or passed target, push target through!
+    const remX = tx - px;
+    const remY = ty - py;
+    const remZ = tz - pz;
+    const forwardAhead = remX * dx + remY * dy + remZ * dz;
+
+    if (forwardAhead < minAhead) {
+      // Zoom-through: carry target ahead of camera along the ray
+      const pushDist = Math.max(minAhead, 2.2);
+      tx = px + dx * pushDist;
+      ty = py + dy * pushDist;
+      tz = pz + dz * pushDist;
+    } else {
+      // Gently align target toward cursor ray (zoom-to-cursor feel) while dollying closer
+      const rayPtX = px + dx * forwardAhead;
+      const rayPtY = py + dy * forwardAhead;
+      const rayPtZ = pz + dz * forwardAhead;
+      const blend = 0.32;
+      tx += (rayPtX - tx) * blend;
+      ty += (rayPtY - ty) * blend;
+      tz += (rayPtZ - tz) * blend;
+    }
+  } else {
+    // Scroll OUT: back camera away along the view ray; if deep in the room, pull target back too
+    const fwdLen = dist > 1e-4 ? dist : 1;
+    const fx = dist > 1e-4 ? toTx / fwdLen : dx;
+    const fy = dist > 1e-4 ? toTy / fwdLen : dy;
+    const fz = dist > 1e-4 ? toTz / fwdLen : dz;
+
+    px -= fx * stepM;
+    py -= fy * stepM;
+    pz -= fz * stepM;
+
+    if (dist < 4.5) {
+      // Pull target slightly back as well so scrolling out reverses walk-dolly cleanly
+      tx -= fx * (stepM * 0.45);
+      ty -= fy * (stepM * 0.2);
+      tz -= fz * (stepM * 0.45);
+    }
+
+    const padX = (bounds.maxX - bounds.minX) * 0.35;
+    const padZ = (bounds.maxZ - bounds.minZ) * 0.35;
+    px = THREE.MathUtils.clamp(px, bounds.minX - padX, bounds.maxX + padX);
+    py = THREE.MathUtils.clamp(py, bounds.minY + 0.35, Math.max(24, bounds.maxY * 5));
+    pz = THREE.MathUtils.clamp(pz, bounds.minZ - padZ, bounds.maxZ + padZ);
+  }
+
+  tx = THREE.MathUtils.clamp(tx, bounds.minX + targetMargin, bounds.maxX - targetMargin);
+  ty = THREE.MathUtils.clamp(ty, bounds.minY + 0.08, bounds.maxY - 0.2);
+  tz = THREE.MathUtils.clamp(tz, bounds.minZ + targetMargin, bounds.maxZ - targetMargin);
+
+  // Guard against degenerate camera == target (e.g. right against far wall)
+  const finalDist = Math.hypot(tx - px, ty - py, tz - pz);
+  if (finalDist < 0.35) {
+    px = THREE.MathUtils.clamp(
+      tx - dx * 0.45,
+      bounds.minX + wallMargin,
+      bounds.maxX - wallMargin
+    );
+    py = THREE.MathUtils.clamp(
+      ty - dy * 0.45,
+      bounds.minY + 0.4,
+      bounds.maxY - 0.25
+    );
+    pz = THREE.MathUtils.clamp(
+      tz - dz * 0.45,
+      bounds.minZ + wallMargin,
+      bounds.maxZ - wallMargin
+    );
+  }
+
+  return {
+    position: [px, py, pz],
+    target: [tx, ty, tz],
+  };
+}
+
+/**
+ * Room-bounded orbit camera with smooth preset transitions (Home, Top, Front, Side, Fit),
+ * walk-dolly scroll zoom-through, double-click focus, F framing, and WASD floor slide.
  */
 export class CameraRig {
   public readonly camera: THREE.PerspectiveCamera;
   public readonly controls: OrbitControls;
 
+  private readonly canvas: HTMLCanvasElement;
   private bounds: RoomBounds = {
     minX: -9,
     maxX: 9,
@@ -29,6 +175,7 @@ export class CameraRig {
     minZ: -12,
     maxZ: 12,
   };
+  private hasInitializedBounds = false;
   private transition: CameraTransition | null = null;
   private namedCameras: ProtocolCameraSpec[] = [];
   private readonly userInteractListeners = new Set<() => void>();
@@ -36,8 +183,12 @@ export class CameraRig {
   private readonly tmpCenter = new THREE.Vector3();
   private readonly tmpSize = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
+  private readonly onWheelBound: (ev: WheelEvent) => void;
 
   constructor(canvas: HTMLCanvasElement, aspect: number) {
+    this.canvas = canvas;
     this.camera = new THREE.PerspectiveCamera(50, Math.max(0.1, aspect), 0.12, 85);
     this.camera.position.set(0, 3.2, -10.5);
 
@@ -46,12 +197,11 @@ export class CameraRig {
     this.controls.dampingFactor = 0.1;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
-    // Zoom directly toward cursor/pinch point so user can reach any corner or far wall cleanly
     this.controls.zoomToCursor = true;
     this.controls.rotateSpeed = 0.72;
     this.controls.panSpeed = 0.85;
     this.controls.zoomSpeed = 1.05;
-    this.controls.minDistance = 0.6;
+    this.controls.minDistance = 0.35;
     this.controls.maxDistance = 30.0;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.minPolarAngle = 0.04;
@@ -65,17 +215,82 @@ export class CameraRig {
       }
     });
 
+    // Capture wheel before OrbitControls so scroll glides seamlessly through the room ("zoom through")
+    this.onWheelBound = (ev: WheelEvent) => {
+      if (!this.controls.enabled) return;
+      if (Math.abs(ev.deltaY) < 0.01) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+
+      const rect = this.canvas.getBoundingClientRect();
+      const ndcX =
+        rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0;
+      const ndcY =
+        rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+      this.zoomThrough(ev.deltaY, ndcX, ndcY);
+    };
+    this.canvas.addEventListener('wheel', this.onWheelBound, {
+      passive: false,
+      capture: true,
+    });
+
     this.controls.update();
   }
 
-  public setRoomBounds(bounds: RoomBounds): void {
+  /**
+   * Moves the camera smoothly along the cursor/view ray, pushing the orbit target forward
+   * when approaching it so scrolling alone reaches the far wall and far trusses.
+   */
+  public zoomThrough(deltaY: number, ndcX = 0, ndcY = 0): void {
+    if (Math.abs(deltaY) < 0.01) return;
+    this.transition = null;
+    for (const cb of this.userInteractListeners) {
+      cb();
+    }
+
+    const scrollIn = deltaY < 0;
+    const stepScale = Math.max(0.35, Math.min(2.5, Math.abs(deltaY) / 100));
+
+    this.ndc.set(
+      THREE.MathUtils.clamp(ndcX, -1, 1),
+      THREE.MathUtils.clamp(ndcY, -1, 1)
+    );
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const ray = this.raycaster.ray.direction;
+
+    const next = computeZoomThroughStep(
+      [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+      [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+      [ray.x, ray.y, ray.z],
+      scrollIn,
+      stepScale,
+      this.bounds
+    );
+
+    this.camera.position.set(next.position[0], next.position[1], next.position[2]);
+    this.controls.target.set(next.target[0], next.target[1], next.target[2]);
+    this.controls.update();
+  }
+
+  public setRoomBounds(bounds: RoomBounds, forceHome = false): void {
+    const roomChanged =
+      !this.hasInitializedBounds ||
+      forceHome ||
+      didRoomBoundsChange(this.bounds, bounds);
     this.bounds = { ...bounds };
     const diag = Math.hypot(
       bounds.maxX - bounds.minX,
       bounds.maxZ - bounds.minZ
     );
     this.controls.maxDistance = Math.max(16, diag * 1.15);
-    this.applyPreset('home', false);
+    if (roomChanged) {
+      this.hasInitializedBounds = true;
+      this.applyPreset('home', false);
+    } else {
+      this.clampBounds();
+      this.controls.update();
+    }
   }
 
   public resize(width: number, height: number): void {
@@ -351,6 +566,9 @@ export class CameraRig {
   }
 
   public dispose(): void {
+    this.canvas.removeEventListener('wheel', this.onWheelBound, {
+      capture: true,
+    });
     this.controls.dispose();
   }
 

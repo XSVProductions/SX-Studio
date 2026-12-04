@@ -257,6 +257,7 @@ class VizApp {
   private selectedObjectId: string | null = null;
   private keysPanelCollapsed = false;
   private transformLabelTimer: number | null = null;
+  private shadowRefreshTimer: number | null = null;
   private lastTransformReadoutText = '';
   private readonly pressedMoveKeys = new Set<string>();
   private shiftHeld = false;
@@ -602,6 +603,10 @@ class VizApp {
       nudgeSelected: (key: NudgeKey, mods?: { shift?: boolean; alt?: boolean }) =>
         this.setupTools?.nudgeSelected(key, mods) ?? null,
       frameSelected: () => this.frameSelectedItem(),
+      scrollZoom: (deltaY: number, ndcX = 0, ndcY = 0) => {
+        this.cameraRig?.zoomThrough(deltaY, ndcX, ndcY);
+        return this.cameraRig?.getPose() ?? null;
+      },
       getTransformReadout: () => this.lastTransformReadoutText,
       setKeysPanelCollapsed: (collapsed: boolean) => {
         this.setKeysPanelCollapsed(collapsed);
@@ -616,59 +621,14 @@ class VizApp {
       this.buildStandaloneHud();
     }
 
-    window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') {
-        if (this.offlineTracer?.isRunning()) {
-          ev.preventDefault();
-          this.cancelOfflineRender();
-          return;
-        }
-        if (this.renderModalEl?.style.display === 'flex') {
-          ev.preventDefault();
-          this.hideRenderModal();
-          return;
-        }
-        if (this.aimMode && this.aimInteractionMode === 'calibrate') {
-          this.emitCalibrationAction('cancel');
-          this.setAimMode(false);
-          return;
-        }
-        if (this.presentationMode) {
-          this.setPresentationMode(false);
-          return;
-        }
-      }
-      if (
-        this.aimMode &&
-        (this.aimInteractionMode === 'point' ||
-          this.aimInteractionMode === 'calibrate')
-      ) {
-        const target = ev.target;
-        if (
-          target instanceof HTMLElement &&
-          (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.isContentEditable)
-        ) {
-          return;
-        }
-        if (
-          ev.key === 'ArrowUp' ||
-          ev.key === 'ArrowDown' ||
-          ev.key === 'ArrowLeft' ||
-          ev.key === 'ArrowRight' ||
-          ev.key === 'PageUp' ||
-          ev.key === 'PageDown'
-        ) {
-          ev.preventDefault();
-          this.aimTool?.nudgeTarget(
-            ev.key as AimNudgeKey,
-            ev.shiftKey || this.calibrationFine,
-            this.venue?.getRoomBounds()
-          );
-        }
-      }
-    });
+    // Ensure clicking the 3D canvas always gives it keyboard focus (WebView2 + popped-out window)
+    this.canvas3d.addEventListener(
+      'pointerdown',
+      () => {
+        this.focusCanvasForKeys();
+      },
+      { capture: true }
+    );
     this.bindSetupAndCameraShortcuts();
     this.canvas3d.addEventListener('dblclick', (ev) => {
       if (this.presentationMode) {
@@ -870,25 +830,37 @@ class VizApp {
         }
         this.picker?.setEnabled(!dragging && this.active && !this.contextLost);
       },
-      onDrag: (payload) => {
-        this.bridge.send({ type: 'gizmo.drag', ...payload });
+      onDrag: () => {
+        // Local-only smooth drag; no per-frame bridge spam (Flutter applies commit only)
       },
       onCommit: (payload) => {
         this.bridge.send({ type: 'gizmo.commit', ...payload });
+        this.scheduleShadowRefresh();
       },
       onStructureTransform: (payload) => {
         this.venue?.updateTrussPose(
           payload.structureId,
           payload.position,
+          payload.rotation,
+          false
+        );
+        this.rig?.applyStructureDelta(
+          payload.structureId,
+          payload.prevPosition,
+          payload.prevRotation,
+          payload.position,
           payload.rotation
         );
-        this.bridge.send({
-          type: 'structure.transform',
-          structureId: payload.structureId,
-          position: payload.position,
-          rotation: payload.rotation,
-          commit: payload.commit,
-        });
+        if (payload.commit) {
+          this.bridge.send({
+            type: 'structure.transform',
+            structureId: payload.structureId,
+            position: payload.position,
+            rotation: payload.rotation,
+            commit: true,
+          });
+          this.scheduleShadowRefresh();
+        }
       },
       onObjectTransform: (payload) => {
         this.venueObjects?.updateObjectPose(
@@ -896,14 +868,17 @@ class VizApp {
           payload.position,
           payload.rotation
         );
-        this.bridge.send({
-          type: 'object.transform',
-          objectId: payload.objectId,
-          position: payload.position,
-          rotation: payload.rotation,
-          scale: payload.scale,
-          commit: payload.commit,
-        });
+        if (payload.commit) {
+          this.bridge.send({
+            type: 'object.transform',
+            objectId: payload.objectId,
+            position: payload.position,
+            rotation: payload.rotation,
+            scale: payload.scale,
+            commit: true,
+          });
+          this.scheduleShadowRefresh();
+        }
       },
       onTransformReadout: (info) => {
         this.showTransformReadout(info);
@@ -1225,6 +1200,9 @@ class VizApp {
         if (msg.ids.length > 0) {
           this.selectedStructureId = null;
           this.selectedObjectId = null;
+          if (this.mode === 'setup') {
+            this.focusCanvasForKeys();
+          }
         }
         this.rig?.setSelection(msg.ids);
         this.fallback2d.setSelection(msg.ids);
@@ -1397,6 +1375,27 @@ class VizApp {
     }
   }
 
+  private focusCanvasForKeys(): void {
+    try {
+      window.focus();
+      this.canvas3d.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors in sandboxed frames
+    }
+  }
+
+  private scheduleShadowRefresh(): void {
+    if (this.shadowRefreshTimer !== null) {
+      window.clearTimeout(this.shadowRefreshTimer);
+    }
+    this.shadowRefreshTimer = window.setTimeout(() => {
+      this.shadowRefreshTimer = null;
+      if (this.venue && !this.setupTools?.isDraggingGizmo()) {
+        this.venue.sceneVersion++;
+      }
+    }, 180);
+  }
+
   private syncVenuePeopleVisibility(): void {
     this.venue?.setShowPeople(
       shouldShowVenuePeople(this.crowdDensityPreset, this.showPeopleOption)
@@ -1419,6 +1418,9 @@ class VizApp {
       if (emitPick) {
         this.bridge.send({ type: 'structure.pick', structureId });
       }
+      if (this.mode === 'setup') {
+        this.focusCanvasForKeys();
+      }
     }
     this.syncSetupAttachment();
   }
@@ -1438,6 +1440,9 @@ class VizApp {
       }
       if (emitPick) {
         this.bridge.send({ type: 'object.pick', objectId });
+      }
+      if (this.mode === 'setup') {
+        this.focusCanvasForKeys();
       }
     }
     this.syncSetupAttachment();
@@ -1541,6 +1546,9 @@ class VizApp {
       additive,
     });
     this.lastPickedLabel = `${fixtureId}#${member}`;
+    if (this.mode === 'setup') {
+      this.focusCanvasForKeys();
+    }
 
     if (this.hostMode === 'standalone' || this.hostMode === 'window') {
       this.selectedStructureId = null;
@@ -3381,16 +3389,17 @@ class VizApp {
     };
 
     addSection('Selected Item');
-    addRow('Arrows / Rings', 'Move or Rotate', 'Drag colored Move arrows or Rotate rings on the selected item');
-    addRow('Arrow keys', 'Nudge 1 inch', 'Move the selected fixture, truss, or object by 1 inch on the floor');
-    addRow('Shift + Arrow', 'Nudge 1 ft', 'Move the selected item by 1 foot per press');
-    addRow('Alt + Arrow', 'Nudge 0.1 inch', 'Fine tune the selected item by 0.1 inch per press');
+    addRow('Drag body', 'Slide on floor', 'Drag the selected truss, object, or fixture body to slide it across the floor');
+    addRow('Arrows / Ring', 'Move or Turn', 'Drag colored Move arrows or Rotate ring on the selected item');
+    addRow('Arrow keys', 'Nudge 1 in (hold)', 'Move the selected item by 1 inch on the floor; hold key to repeat');
+    addRow('Shift + Arrow', 'Nudge 1 ft', 'Move the selected item by 1 foot per step');
+    addRow('Alt + Arrow', 'Nudge 0.1 in', 'Fine tune the selected item by 0.1 inch per step');
     addRow('Page Up / Down', 'Change height', 'Raise or lower the selected item (Shift 1 ft, Alt 0.1 inch)');
-    addRow('Q / E', 'Rotate 1 deg', 'Turn the selected item 1 degree left or right (Shift for 15 degrees)');
+    addRow('Q / E', 'Turn 1 deg', 'Rotate the selected item 1 degree left or right (Shift for 15 degrees)');
     addRow('Auto Snap', 'Floor, walls, ends', 'Dragging snaps to trusses, truss ends, walls, and floor');
 
     addSection('Camera Reach');
-    addRow('Scroll / Pinch', 'Zoom to cursor', 'Scroll wheel or trackpad pinch zooms directly where the pointer sits');
+    addRow('Scroll / Pinch', 'Zoom through room', 'Scroll wheel glides past the dance floor right up to the far wall and trusses');
     addRow('Double-click', 'Focus target', 'Double-click any spot or item in Setup Mode to fly the view there');
     addRow('F', 'Frame item', 'Fit the camera neatly around the selected fixture, truss, or object');
     addRow('W A S D', 'Slide over floor', 'Slide the camera over the floor to reach the far wall (Shift faster)');
@@ -3520,15 +3529,68 @@ class VizApp {
 
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Shift') this.shiftHeld = true;
-      if (ev.defaultPrevented || isTyping(ev.target) || this.renderModalEl?.style.display === 'flex') return;
 
-      if (ev.key === 'Escape' && this.presentationMode) {
-        this.setPresentationMode(false);
+      if (ev.key === 'Escape') {
+        if (this.offlineTracer?.isRunning()) {
+          ev.preventDefault();
+          this.cancelOfflineRender();
+          return;
+        }
+        if (this.renderModalEl?.style.display === 'flex') {
+          ev.preventDefault();
+          this.hideRenderModal();
+          return;
+        }
+        if (this.aimMode && this.aimInteractionMode === 'calibrate') {
+          ev.preventDefault();
+          this.emitCalibrationAction('cancel');
+          this.setAimMode(false);
+          return;
+        }
+        if (this.presentationMode) {
+          ev.preventDefault();
+          this.setPresentationMode(false);
+          return;
+        }
+      }
+
+      if (
+        ev.defaultPrevented ||
+        isTyping(ev.target) ||
+        this.renderModalEl?.style.display === 'flex' ||
+        this.offlineTracer?.isRunning()
+      ) {
         return;
       }
 
+      if (
+        this.aimMode &&
+        (this.aimInteractionMode === 'point' ||
+          this.aimInteractionMode === 'calibrate')
+      ) {
+        if (
+          ev.key === 'ArrowUp' ||
+          ev.key === 'ArrowDown' ||
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+        ) {
+          ev.preventDefault();
+          this.aimTool?.nudgeTarget(
+            ev.key as AimNudgeKey,
+            ev.shiftKey || this.calibrationFine,
+            this.venue?.getRoomBounds()
+          );
+          return;
+        }
+      }
+
       const lower = ev.key.toLowerCase();
-      if (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd') {
+      if (
+        !this.aimMode &&
+        (lower === 'w' || lower === 'a' || lower === 's' || lower === 'd')
+      ) {
         if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
           this.pressedMoveKeys.add(lower);
         }

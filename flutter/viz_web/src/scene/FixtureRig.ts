@@ -303,7 +303,7 @@ export class FixtureRig {
     this.clearFixtures();
     for (const spec of specs) {
       const instance = this.buildFixture(spec);
-      instance.frontArrow.visible = this.setupMode;
+      instance.frontArrow.visible = this.setupMode && this.selectedKeys.has(instance.key);
       instance.root.visible = !spec.hiddenByRig;
       this.fixtures.push(instance);
       this.byKey.set(instance.key, instance);
@@ -383,10 +383,48 @@ export class FixtureRig {
     }
   }
 
+  /**
+   * Moves and rotates every fixture hung on a moved truss/structure in place
+   * with zero scene rebuilds or shadow-atlas flushes during dragging.
+   */
+  public applyStructureDelta(
+    structureId: string,
+    prevPos: readonly [number, number, number],
+    prevRot: readonly [number, number, number, number],
+    nextPos: readonly [number, number, number],
+    nextRot: readonly [number, number, number, number]
+  ): number {
+    const qPrev = new THREE.Quaternion(prevRot[0], prevRot[1], prevRot[2], prevRot[3]).normalize();
+    const qNext = new THREE.Quaternion(nextRot[0], nextRot[1], nextRot[2], nextRot[3]).normalize();
+    const qDelta = qNext.clone().multiply(qPrev.clone().invert()).normalize();
+    const pPrev = new THREE.Vector3(prevPos[0], prevPos[1], prevPos[2]);
+    const pNext = new THREE.Vector3(nextPos[0], nextPos[1], nextPos[2]);
+    const offset = new THREE.Vector3();
+
+    let movedCount = 0;
+    for (const fx of this.fixtures) {
+      if (fx.spec.parentId !== structureId) continue;
+      offset.copy(fx.root.position).sub(pPrev).applyQuaternion(qDelta).add(pNext);
+      fx.root.position.copy(offset);
+      fx.root.quaternion.premultiply(qDelta).normalize();
+      fx.spec.position = [offset.x, offset.y, offset.z];
+      fx.spec.rotation = [
+        fx.root.quaternion.x,
+        fx.root.quaternion.y,
+        fx.root.quaternion.z,
+        fx.root.quaternion.w,
+      ];
+      fx.root.updateMatrixWorld(true);
+      this.syncWorldBasis(fx, true);
+      movedCount++;
+    }
+    return movedCount;
+  }
+
   public setSetupMode(enabled: boolean): void {
     this.setupMode = enabled;
     for (const fx of this.fixtures) {
-      fx.frontArrow.visible = enabled;
+      fx.frontArrow.visible = enabled && this.selectedKeys.has(fx.key);
     }
   }
 
@@ -398,6 +436,7 @@ export class FixtureRig {
     for (const fx of this.fixtures) {
       const sel = this.selectedKeys.has(fx.key);
       fx.selectionOutline.visible = sel;
+      fx.frontArrow.visible = this.setupMode && sel;
       if (fx.labelEl) {
         fx.labelEl.classList.toggle('selected', sel);
       }
@@ -422,8 +461,9 @@ export class FixtureRig {
 
   public setOverlaysVisibleForReflection(visible: boolean): void {
     for (const fx of this.fixtures) {
-      fx.selectionOutline.visible = visible && this.selectedKeys.has(fx.key);
-      fx.frontArrow.visible = visible && this.setupMode;
+      const sel = this.selectedKeys.has(fx.key);
+      fx.selectionOutline.visible = visible && sel;
+      fx.frontArrow.visible = visible && this.setupMode && sel;
     }
   }
 

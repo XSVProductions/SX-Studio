@@ -170,11 +170,16 @@ extension AimApi on SxClient {
 
   /// Apply tonight's aims at width [w] and depth [d] percent. [force] applies
   /// even when some aims look wrong.
-  Future<ToolResult> aimApply(AimMode mode, {required int w, required int d, bool force = false}) =>
-      run('/api/apply', {'w': w, 'd': d, 'force': force, 'mode': mode.name});
+  Future<ToolResult> aimApply(AimMode mode, {required int w, required int d, bool force = false, String? review, List<String>? scenes}) =>
+      run('/api/apply', {'w': w, 'd': d, 'force': force, 'mode': mode.name, 'review': ?review, 'scenes': ?scenes});
 
   /// Every correction off and size back to 100.
-  Future<ToolResult> aimHome(AimMode mode) => run('/api/home', {'mode': mode.name});
+  Future<ToolResult> aimHome(AimMode mode, {String? review, List<String>? scenes}) =>
+      run('/api/home', {'mode': mode.name, 'review': ?review, 'scenes': ?scenes});
+
+  /// Builds a read-only review of the exact Aim files and changed channels.
+  Future<Json> reviewAim(AimMode mode, {required int w, required int d, required bool home, required bool force, List<String>? scenes}) =>
+      post('/api/aim/review', {'mode': mode.name, 'w': w, 'd': d, 'home': home, 'force': force, 'scenes': ?scenes}, (j) => j);
 
   /// Puts ROOM AIM (ADJUST) and ROOM CHECK on the SETUP page.
   Future<ToolResult> aimInstall() => run('/api/aim/install');

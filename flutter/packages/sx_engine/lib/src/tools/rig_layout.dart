@@ -469,6 +469,8 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
   List<HeadPlace>? places,
   Map<String, VizVec> positionsFeet = const {},
   Set<String> roughHeads = const {},
+  Set<String>? selected,
+  Set<String> allMovers = const {},
   RigWrites? journal,
 }) {
   env.requireSxClosed();
@@ -540,6 +542,12 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
     state.scenes.forEach((f, v) => newScenes[f] = {'original': v.original, 'written': v.written});
   } else {
     final groups = RigGroups.of(placed);
+    final allGroups = allMovers.isEmpty
+        ? groups
+        : RigGroups.of([
+            for (final m in movers)
+              if (at[m.id] case (final x, final y)) (id: m.id, x: x, y: y),
+          ]);
     final modelOf = {for (final m in movers) m.id: m.model};
     final defs = FixtureDefs(env);
     final hungOrder = [
@@ -552,6 +560,12 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
       if (!File(path).existsSync()) continue;
       final cur = readText(path);
       final st = state.scenes[f], rs = rigState.scenes[f];
+      final sceneId = 'scenes/$f'.toLowerCase();
+      if (selected != null && !selected.contains(sceneId)) {
+        if (st != null) newScenes[f] = {'original': st.original, 'written': st.written};
+        handled.add(f);
+        continue;
+      }
       final String base;
       var note = '';
       if (st != null && psEq(textSha(cur), st.written)) {
@@ -562,7 +576,8 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
         base = cur;
         if (st != null) note = ' (changed in ShowXpress since last time - that version now counts as the full scene)';
       }
-      final fit = _fitScene(base, pattern, groups, hungOrder, modelOf, defs);
+      final useAll = allMovers.contains(sceneId);
+      final fit = _fitScene(base, pattern, useAll ? allGroups : groups, useAll ? [for (final m in movers) m.id] : hungOrder, modelOf, defs);
       final text = fit.text ?? cur;
       if (fit.text == null) {
         if (st != null) newScenes[f] = {'original': st.original, 'written': st.written};

@@ -9,6 +9,7 @@ import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
 import 'aim_point_editor.dart';
+import 'aim_scope_dialog.dart';
 import 'aim_widgets.dart';
 import 'live_aim_screen.dart';
 
@@ -248,20 +249,40 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       if (!go) return;
       force = true;
     }
-    final mode = _mode;
-    await _save('Applying to the show...', () => _client.aimApply(mode, w: _w, d: _d, force: force), (r) => _applied(r, home: false));
+    final mode = _mode, w = _w, d = _d;
+    final scope = await _review(mode, w: w, d: d, force: force, home: false);
+    if (scope == null || !mounted) return;
+    await _save(
+      'Applying to the show...',
+      () => _client.aimApply(mode, w: w, d: d, force: force, review: scope.revision, scenes: scope.scenes),
+      (r) => _applied(r, home: false),
+    );
+  }
+
+  Future<SceneReviewChoice?> _review(AimMode mode, {required int w, required int d, required bool force, required bool home}) async {
+    Future<Json> load(List<String>? scenes) => _client.reviewAim(mode, w: w, d: d, home: home, force: force, scenes: scenes);
+    try {
+      final initial = await load(null);
+      if (!mounted) return null;
+      return await showSceneScope(
+        context,
+        initial: initial,
+        load: (scenes, _) => load(scenes),
+        client: _client,
+        sxOpen: AppScope.read(context).sxOpen,
+        home: home,
+      );
+    } on ApiException catch (error) {
+      if (mounted) await showReport(context, 'Aim review', '', error: error.message);
+      return null;
+    }
   }
 
   Future<void> _home() async {
-    final go = await askUser(
-      context,
-      'Reset to normal?',
-      Text('All heads go back to the normal center, size 100%, and the ${_p!.aimTitle} scene is reset. Your shapes are kept.'),
-      'Reset',
-    );
-    if (!go) return;
     final mode = _mode;
-    await _save('Resetting...', () => _client.aimHome(mode), (r) {
+    final scope = await _review(mode, w: 100, d: 100, force: false, home: true);
+    if (scope == null || !mounted) return;
+    await _save('Resetting...', () => _client.aimHome(mode, review: scope.revision, scenes: scope.scenes), (r) {
       _sized.remove(mode);
       return _applied(r, home: true);
     });

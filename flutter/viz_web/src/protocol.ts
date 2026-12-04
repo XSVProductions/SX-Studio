@@ -961,16 +961,17 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       rangeM: model?.rangeM ?? 16,
       castsShadow: model?.castsShadow ?? true,
       throwsLight: model?.throwsLight ?? true,
-      hiddenByRig: !f.visible,
+      hiddenByRig: f.visible === false,
       pixelCount: model?.pixelCount ?? 1,
-      physical: model
-        ? {
-            widthM: model.size[0],
-            heightM: model.size[1],
-            depthM: model.size[2],
-            source: model.source,
-          }
-        : undefined,
+      physical:
+        model && Array.isArray(model.size) && model.size.length >= 3
+          ? {
+              widthM: model.size[0],
+              heightM: model.size[1],
+              depthM: model.size[2],
+              source: model.source,
+            }
+          : undefined,
       gdtfGeometry: model?.gdtf?.geometry ?? null,
     };
   });
@@ -1063,6 +1064,41 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     fixtures,
     modelsById,
     diagnostics: [...(s.diagnostics ?? [])],
+  };
+}
+
+/**
+ * Drops selection references to fixtures, structures, or venue objects that no
+ * longer exist in a freshly loaded scene (for example after Delete in Setup).
+ */
+export function pruneSelectionForScene(
+  selectedIds: readonly FixtureKey[],
+  selectedStructureId: string | null,
+  selectedObjectId: string | null,
+  spec: Pick<VenueSceneSpec, 'fixtures' | 'trusses' | 'objects'>
+): {
+  selectedIds: FixtureKey[];
+  selectedStructureId: string | null;
+  selectedObjectId: string | null;
+} {
+  const validFixtureKeys = new Set(spec.fixtures.map((f) => fixtureKeyString(f)));
+  const nextFixtureIds = selectedIds.filter((id) =>
+    validFixtureKeys.has(fixtureKeyString(id))
+  );
+  const nextStructureId =
+    selectedStructureId &&
+    spec.trusses.some((t) => t.id === selectedStructureId)
+      ? selectedStructureId
+      : null;
+  const nextObjectId =
+    selectedObjectId &&
+    (spec.objects ?? []).some((o) => o.id === selectedObjectId)
+      ? selectedObjectId
+      : null;
+  return {
+    selectedIds: nextFixtureIds,
+    selectedStructureId: nextStructureId,
+    selectedObjectId: nextObjectId,
   };
 }
 

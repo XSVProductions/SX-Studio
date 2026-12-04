@@ -8,6 +8,7 @@ export interface VizKeyState {
   aimInteractionMode: AimInteractionMode;
   presentationMode: boolean;
   planView?: boolean;
+  popoverOpen?: boolean;
   renderRunning: boolean;
   renderModalOpen: boolean;
   hasSetupSelection: boolean;
@@ -26,6 +27,7 @@ export type VizKeyAction =
   | { type: 'none' }
   | { type: 'cancelRender' }
   | { type: 'closeRenderModal' }
+  | { type: 'closePopovers' }
   | { type: 'cancelCalibration' }
   | { type: 'exitPresentation' }
   | { type: 'exitPlanView' }
@@ -63,6 +65,7 @@ export function routeVizKeyDown(
   if (key === 'Escape') {
     if (state.renderRunning) return { type: 'cancelRender' };
     if (state.renderModalOpen) return { type: 'closeRenderModal' };
+    if (state.popoverOpen) return { type: 'closePopovers' };
     if (state.aimMode && state.aimInteractionMode === 'calibrate') {
       return { type: 'cancelCalibration' };
     }

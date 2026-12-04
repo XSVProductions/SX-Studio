@@ -17,6 +17,7 @@ class FakeEngine {
   FakeEngine(this.gets);
 
   final Map<String, Json> gets;
+  final answers = <String, Json Function(Json)>{};
 
   /// ShowXpress open, for the status poll.
   var sxOpen = false;
@@ -35,7 +36,10 @@ class FakeEngine {
     token: 't',
     client: MockClient((r) async {
       if (r.method == 'POST') {
-        posts.add((path: r.url.path, body: (jsonDecode(r.body) as Map).cast<String, Object?>()));
+        final body = (jsonDecode(r.body) as Map).cast<String, Object?>();
+        final answer = answers[r.url.path];
+        if (answer != null) return _json(answer(body));
+        posts.add((path: r.url.path, body: body));
         return _json({'ok': true, 'out': '  saved', 'error': ''});
       }
       reads.update(r.url.path, (n) => n + 1, ifAbsent: () => 1);

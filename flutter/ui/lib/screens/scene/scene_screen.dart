@@ -8,9 +8,11 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'scene_grid.dart';
+import 'scene_impact.dart';
 import 'scene_parts.dart';
 import 'scene_preview.dart';
 import 'scene_work.dart';
+import 'show_history.dart';
 
 /// The Scene Editor: pick a scene, change its steps and values, see it on
 /// the lights, save only what changed. Port of the old page's `v-scene`
@@ -210,6 +212,23 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     if (w == null) return _loadList();
     if (w.dirty && !await sceneAsk(context, 'Reload the scene?', [('Your changes that are not saved yet will be lost.', false)], 'Reload')) return;
     await _open(w.scene.file, keep: true);
+  }
+
+  Future<void> _history() async {
+    final scene = _work?.scene.file;
+    final undone = await showDialog<bool>(
+      context: context,
+      builder: (_) => ShowHistoryPanel(_app.client, allowUndo: !(_work?.dirty ?? false), file: scene),
+    );
+    if (!mounted || undone != true) return;
+    _app.showEdited();
+    await _loadList();
+    if (scene == null || !mounted) return;
+    if (_list?.scenes.any((item) => item.file == scene) == true) {
+      await _open(scene, keep: true);
+    } else {
+      await _back();
+    }
   }
 
   /// Something in the working copy or the step on screen changed: redraw,
@@ -508,6 +527,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               actions: [
                 if (w != null && !phone) _stateTag(w),
                 if (w != null) OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All scenes')),
+                OutlinedButton(onPressed: _history, child: const Text('Change history')),
                 if (!phone || w == null) OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
               ],
             ),
@@ -515,6 +535,14 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
             if (w == null) ..._listView(phone) else ..._editor(w, phone),
           ],
         ),
+        if (w != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: () => showDialog<void>(context: context, builder: (_) => SceneImpactPanel(_app.client, w.scene.file)),
+              child: const Text('What touches this scene'),
+            ),
+          ),
         if (w != null && _backups.isNotEmpty) _backupsCard(app.sxOpen),
       ],
     );

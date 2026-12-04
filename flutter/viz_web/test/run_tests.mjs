@@ -44,9 +44,9 @@ const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
+const mockMod = await loadTsModule('src/mock.ts');
 const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
 const geoMergeMod = await loadTsModule('src/scene/geometryMerge.ts');
-const mockMod = await loadTsModule('src/mock.ts');
 import * as THREE from 'three';
 
 let passed = 0;
@@ -2725,6 +2725,100 @@ runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, 
       globalThis.document = prevDoc;
     }
   }
+});
+
+runTest('Room polish: ceiling stays cool and excludes uplight/gobo light, banquet tables use pleated linen cloth drape', () => {
+  // 1. Round and rect table drape geometries flare outward with pleated folds
+  const roundDrape = venueSceneMod.createRoundTableDrapeGeometry(0.84, 0.76);
+  const rPos = roundDrape.getAttribute('position');
+  assert.ok(rPos.count > 100);
+  assert.ok(roundDrape.getAttribute('normal').count === rPos.count);
+  assert.ok(roundDrape.getAttribute('uv').count === rPos.count);
+  let minHemR = Infinity;
+  let maxHemR = 0;
+  for (let i = 0; i < rPos.count; i++) {
+    if (rPos.getY(i) < 0.05) {
+      const r = Math.hypot(rPos.getX(i), rPos.getZ(i));
+      minHemR = Math.min(minHemR, r);
+      maxHemR = Math.max(maxHemR, r);
+    }
+  }
+  assert.ok(maxHemR > 0.87, `Expected flared hem > 0.87 m, got ${maxHemR}`);
+  assert.ok(maxHemR - minHemR > 0.03, `Expected visible pleats (>3 cm radius spread), got ${maxHemR - minHemR}`);
+  roundDrape.dispose();
+
+  const rectDrape = venueSceneMod.createRectTableDrapeGeometry(2.0, 0.78, 0.82);
+  assert.ok(rectDrape.getAttribute('position').count > 100);
+  assert.ok(rectDrape.getAttribute('normal').count === rectDrape.getAttribute('position').count);
+  rectDrape.dispose();
+
+  // 2. VenueScene excludes ceiling & ceiling rigging from stageMaterials and keeps ceiling bounce cool/low
+  const prevDoc = globalThis.document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+  };
+  try {
+    const venue = new venueSceneMod.VenueScene(mockMod.createMockVenueSpec(), 'balanced');
+    let ceilingMesh = null;
+    let girderMesh = null;
+    let drapedTableCount = 0;
+    let drapedVertexCount = 0;
+    venue.group.traverse((o) => {
+      if (o.name === 'Ceiling') ceilingMesh = o;
+      if (o.name === 'CeilingGirders') girderMesh = o;
+      if (o.name === 'TableClothDrape') {
+        drapedTableCount += Number(o.userData?.drapedTableCount ?? 1);
+        drapedVertexCount += o.geometry?.getAttribute('position')?.count ?? 0;
+      }
+    });
+    assert.ok(ceilingMesh && girderMesh);
+    assert.equal(
+      venue.stageMaterials.includes(ceilingMesh.material),
+      false,
+      'Ceiling material must not be patched with stage uplight/gobo lighting'
+    );
+    assert.equal(
+      venue.stageMaterials.includes(girderMesh.material),
+      false,
+      'Ceiling girders must not receive direct uplight/gobo projection'
+    );
+    assert.ok(drapedTableCount >= 4, `Expected >= 4 draped banquet tables, got ${drapedTableCount}`);
+    assert.ok(drapedVertexCount > 2000, `Expected merged pleated cloth geometry, got ${drapedVertexCount} verts`);
+
+    // Even under full bright orange/red floor energy, ceiling bounce stays restrained & non-warm
+    for (let i = 0; i < 60; i++) {
+      venue.applyFloorBounce(1.0, 0.4, 0.1, 1.0, 0.05);
+    }
+    const bounceLight = venue.group.children.find(
+      (c) => c.isDirectionalLight && c.position.y < 0
+    );
+    assert.ok(bounceLight);
+    assert.ok(bounceLight.intensity <= 0.30, `Expected restrained ceiling bounce <= 0.30, got ${bounceLight.intensity}`);
+    assert.ok(bounceLight.color.r <= bounceLight.color.b + 0.12, 'Ceiling bounce must not skew strongly warm/red');
+    venue.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDoc;
+    }
+  }
+
+  // 3. Stage shader also guards downward-facing ceilings directly
+  const patchSrc = fs.readFileSync(
+    path.join(rootDir, 'src/lighting/stageMaterialPatch.ts'),
+    'utf8'
+  );
+  assert.ok(patchSrc.includes('worldNormal.y < -0.75'));
 });
 
 runTest('Setup placing: left-drag grabs the floor and slides the view without turning; edge drag ramps', () => {

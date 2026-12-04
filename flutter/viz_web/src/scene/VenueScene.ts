@@ -50,6 +50,90 @@ export function shouldShowVenuePeople(
 const FEET_TO_M = 0.3048;
 
 /**
+ * Builds a draped banquet tablecloth skirt around a round table with organic
+ * vertical gravity folds and a subtle floor-grazing hem flare.
+ */
+export function createRoundTableDrapeGeometry(
+  radius: number,
+  height: number
+): THREE.BufferGeometry {
+  const skirtH = Math.max(0.12, height - 0.032);
+  const geo = new THREE.CylinderGeometry(radius * 0.99, radius * 0.99, skirtH, 56, 10, true);
+  geo.translate(0, skirtH * 0.5, 0);
+
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r < 1e-4) continue;
+
+    const hNorm = Math.max(0, Math.min(1, y / skirtH));
+    const drop = Math.max(0, Math.min(1, 1 - hNorm));
+    const theta = Math.atan2(z, x);
+
+    // Gentle outward flare toward the floor hem + multi-harmonic cloth pleats
+    const flare = 1.0 + 0.055 * Math.pow(drop, 1.35);
+    const pleat =
+      (Math.sin(theta * 16) * 0.024 +
+        Math.sin(theta * 27 + 0.85) * 0.011 +
+        Math.cos(theta * 9 - 0.4) * 0.008) *
+      Math.pow(drop, 1.42);
+    const hemRuffle = hNorm < 0.08 ? 0.012 * (1 - hNorm / 0.08) : 0;
+    const newR = radius * flare + pleat + hemRuffle;
+    const scale = newR / r;
+    pos.setXYZ(i, x * scale, y, z * scale);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a draped linen skirt for a rectangular banquet/sweetheart table with
+ * tailored box pleats and subtle gravity flare toward the floor.
+ */
+export function createRectTableDrapeGeometry(
+  width: number,
+  height: number,
+  depth: number
+): THREE.BufferGeometry {
+  const skirtH = Math.max(0.12, height - 0.032);
+  const geo = new THREE.BoxGeometry(width - 0.01, skirtH, depth - 0.01, 20, 8, 10);
+  geo.translate(0, skirtH * 0.5, 0);
+
+  const halfW = width * 0.5;
+  const halfD = depth * 0.5;
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    let z = pos.getZ(i);
+    const hNorm = Math.max(0, Math.min(1, y / skirtH));
+    const drop = Math.max(0, Math.min(1, 1 - hNorm));
+    const amp = Math.pow(drop, 1.4);
+
+    if (Math.abs(Math.abs(z) - halfD) < 0.02) {
+      const signZ = z >= 0 ? 1 : -1;
+      const wave =
+        Math.sin((x / Math.max(0.2, width)) * Math.PI * 10) * 0.016 +
+        Math.cos((x / Math.max(0.2, width)) * Math.PI * 18) * 0.006;
+      z += signZ * (0.024 * amp + wave * amp);
+    }
+    if (Math.abs(Math.abs(x) - halfW) < 0.02) {
+      const signX = x >= 0 ? 1 : -1;
+      const wave = Math.sin((z / Math.max(0.2, depth)) * Math.PI * 5) * 0.014;
+      x += signX * (0.022 * amp + wave * amp);
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Generates a lightweight offline procedural studio/venue IBL environment map
  * via PMREMGenerator so metallic aluminum trusses, steel clamps, anodized
  * fixture housings, and glossy floor trim catch realistic highlights even when
@@ -137,9 +221,9 @@ export class VenueScene {
     id: VenuePbrMaterialId;
     opts: PbrApplyOptions;
   }> = [];
-  private readonly baseBounceColor = new THREE.Color(0x3a4860);
+  private readonly baseBounceColor = new THREE.Color(0x263142);
   private readonly baseGroundColor = new THREE.Color(0x1f2532);
-  private readonly smoothBounceColor = new THREE.Color(0x3a4860);
+  private readonly smoothBounceColor = new THREE.Color(0x263142);
   private smoothBounceEnergy = 0;
   private readonly smoothLeftWallColor = new THREE.Color(0x283448);
   private readonly smoothRightWallColor = new THREE.Color(0x283448);
@@ -180,8 +264,8 @@ export class VenueScene {
     this.keyLight.position.set(-10, 14, -8);
     this.rimLight = new THREE.DirectionalLight(0x6b94cc, 0.30);
     this.rimLight.position.set(11, 10, 11);
-    // Upward dynamic floor-bounce light illuminates ceiling trusses & fixture undersides
-    this.ceilingBounceLight = new THREE.DirectionalLight(0x3a4860, 0.20);
+    // Subtle cool upward floor-bounce fill (keeps ceiling neutral dark without warm cast)
+    this.ceilingBounceLight = new THREE.DirectionalLight(0x263142, 0.11);
     this.ceilingBounceLight.position.set(2, -10, -2);
     // Multi-bounce diffuse wall & front stage drape radiosity lights (zero shadows, zero texture units)
     this.leftWallBounceLight = new THREE.DirectionalLight(0x283448, 0.0);
@@ -370,21 +454,25 @@ export class VenueScene {
     const targetE = Math.max(0, Math.min(1, energy));
     this.smoothBounceEnergy += (targetE - this.smoothBounceEnergy) * alpha;
 
-    const mixT = this.smoothBounceEnergy * 0.88;
-    const tr = this.baseBounceColor.r + (r - this.baseBounceColor.r) * mixT;
-    const tg = this.baseBounceColor.g + (g - this.baseBounceColor.g) * mixT;
-    const tb = this.baseBounceColor.b + (b - this.baseBounceColor.b) * mixT;
+    // Keep ceiling bounce subtle and cool-balanced so warm show beams never tint the ceiling orange/brown
+    const mixT = this.smoothBounceEnergy * 0.20;
+    const coolR = r * 0.72;
+    const coolG = g * 0.88;
+    const coolB = b * 1.0;
+    const tr = this.baseBounceColor.r + (coolR - this.baseBounceColor.r) * mixT;
+    const tg = this.baseBounceColor.g + (coolG - this.baseBounceColor.g) * mixT;
+    const tb = this.baseBounceColor.b + (coolB - this.baseBounceColor.b) * mixT;
     this.smoothBounceColor.r += (tr - this.smoothBounceColor.r) * alpha;
     this.smoothBounceColor.g += (tg - this.smoothBounceColor.g) * alpha;
     this.smoothBounceColor.b += (tb - this.smoothBounceColor.b) * alpha;
 
     this.ceilingBounceLight.color.copy(this.smoothBounceColor);
-    const baseCeil = 0.08 + this.ambientLevel * 0.16;
-    this.ceilingBounceLight.intensity = baseCeil + this.smoothBounceEnergy * 0.62;
+    const baseCeil = 0.05 + this.ambientLevel * 0.09;
+    this.ceilingBounceLight.intensity = baseCeil + this.smoothBounceEnergy * 0.14;
 
     this.ambientLight.groundColor
       .copy(this.baseGroundColor)
-      .lerp(this.smoothBounceColor, this.smoothBounceEnergy * 0.65);
+      .lerp(this.smoothBounceColor, this.smoothBounceEnergy * 0.35);
   }
 
   /**
@@ -433,7 +521,7 @@ export class VenueScene {
     this.keyLight.intensity = 0.20 + c * 0.44;
     this.rimLight.intensity = 0.07 + c * 0.14;
     this.ceilingBounceLight.intensity =
-      0.08 + c * 0.16 + this.smoothBounceEnergy * 0.62;
+      0.05 + c * 0.09 + this.smoothBounceEnergy * 0.14;
   }
 
   public dispose(): void {
@@ -1151,16 +1239,18 @@ export class VenueScene {
     pilasterGeo.dispose();
     plinthGeo.dispose();
 
-    // Architectural dark corrugated ceiling decking (single-sided so Top camera sees cleanly inside)
+    // Architectural dark corrugated ceiling decking (unpatched so uplights and gobos stay off the ceiling)
     const ceilTex = this.createCeilingTexture();
     ceilTex.repeat.set(Math.max(2, Math.round(width / 3.0)), Math.max(2, Math.round(length / 3.0)));
-    const ceilMat = this.createStageMaterial({
-      color: 0x181e28,
-      map: ceilTex,
-      roughness: 0.92,
-      metalness: 0.08,
-      envMapIntensity: 0.08,
-    });
+    const ceilMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x1b222e,
+        map: ceilTex,
+        roughness: 0.94,
+        metalness: 0.04,
+        envMapIntensity: 0.04,
+      })
+    );
     this.bindPbrMaterial(ceilMat, 'ceiling_corrugated', {
       repeatX: Math.max(3, width / 2.4),
       repeatY: Math.max(3, length / 2.4),
@@ -1184,16 +1274,22 @@ export class VenueScene {
     const { width, length, height } = room;
     if (height < 2.2) return;
 
-    const beamMat = this.createStageMaterial({
-      color: 0x343d4f,
-      roughness: 0.44,
-      metalness: 0.58,
-    });
-    const gridPipeMat = this.createStageMaterial({
-      color: 0x4c586d,
-      roughness: 0.34,
-      metalness: 0.74,
-    });
+    const beamMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x2a3342,
+        roughness: 0.48,
+        metalness: 0.52,
+        envMapIntensity: 0.18,
+      })
+    );
+    const gridPipeMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x3f4b5e,
+        roughness: 0.36,
+        metalness: 0.68,
+        envMapIntensity: 0.24,
+      })
+    );
 
     const dummy = new THREE.Object3D();
 
@@ -1914,27 +2010,25 @@ export class VenueScene {
     const g = new THREE.Group();
     if (round) {
       const r = width * 0.5;
-      const baseGeo = this.track(
-        new THREE.CylinderGeometry(r * 0.94, r * 1.0, height - 0.04, 22, 1)
-      );
-      const base = new THREE.Mesh(baseGeo, linenMat);
-      base.position.y = (height - 0.04) * 0.5;
+      const drapeGeo = this.track(createRoundTableDrapeGeometry(r, height));
+      const drape = new THREE.Mesh(drapeGeo, linenMat);
+      drape.name = 'TableClothDrape';
       const topGeo = this.track(
-        new THREE.CylinderGeometry(r, r * 0.98, 0.05, 22, 1)
+        new THREE.CylinderGeometry(r * 0.985, r * 1.005, 0.042, 40, 1)
       );
       const top = new THREE.Mesh(topGeo, topMat);
-      top.position.y = height - 0.025;
-      g.add(base, top);
+      top.position.y = height - 0.021;
+      top.name = 'TableClothTop';
+      g.add(drape, top);
     } else {
-      const baseGeo = this.track(
-        new THREE.BoxGeometry(width - 0.04, height - 0.04, depth - 0.04)
-      );
-      const base = new THREE.Mesh(baseGeo, linenMat);
-      base.position.y = (height - 0.04) * 0.5;
-      const topGeo = this.track(new THREE.BoxGeometry(width, 0.05, depth));
+      const drapeGeo = this.track(createRectTableDrapeGeometry(width, height, depth));
+      const drape = new THREE.Mesh(drapeGeo, linenMat);
+      drape.name = 'TableClothDrape';
+      const topGeo = this.track(new THREE.BoxGeometry(width + 0.01, 0.042, depth + 0.01));
       const top = new THREE.Mesh(topGeo, topMat);
-      top.position.y = height - 0.025;
-      g.add(base, top);
+      top.position.y = height - 0.021;
+      top.name = 'TableClothTop';
+      g.add(drape, top);
     }
     return g;
   }
@@ -1946,14 +2040,26 @@ export class VenueScene {
       metalness: 0.18,
     });
     const linenMat = this.createStageMaterial({
-      color: 0x4c5464,
-      roughness: 0.84,
-      metalness: 0.02,
+      color: 0x7a8290,
+      roughness: 0.90,
+      metalness: 0.01,
+      envMapIntensity: 0.18,
+    });
+    this.bindPbrMaterial(linenMat, 'fabric_linen_drape', {
+      repeatX: 4.5,
+      repeatY: 1.5,
+      normalScale: 0.62,
     });
     const linenTopMat = this.createStageMaterial({
-      color: 0x5c6578,
-      roughness: 0.72,
-      metalness: 0.04,
+      color: 0x8a92a0,
+      roughness: 0.84,
+      metalness: 0.01,
+      envMapIntensity: 0.20,
+    });
+    this.bindPbrMaterial(linenTopMat, 'fabric_linen_drape', {
+      repeatX: 2.2,
+      repeatY: 2.2,
+      normalScale: 0.48,
     });
 
     for (const prop of props) {
@@ -2169,26 +2275,28 @@ export class VenueScene {
     this.contentGroup.add(boothGroup);
     this.shadowCasters.push(boothGroup);
 
-    // Refined architectural side tables (deep slate woven CC0 linen blending cleanly with the hall)
+    // Draped banquet tables using the existing CC0 woven linen PBR set
     const linenMat = this.createStageMaterial({
-      color: 0x353d4d,
-      roughness: 0.86,
-      metalness: 0.02,
+      color: 0x7a8290,
+      roughness: 0.90,
+      metalness: 0.01,
+      envMapIntensity: 0.18,
     });
     this.bindPbrMaterial(linenMat, 'fabric_linen_drape', {
-      repeatX: 2.5,
+      repeatX: 4.5,
       repeatY: 1.5,
-      normalScale: 0.42,
+      normalScale: 0.62,
     });
     const linenTopMat = this.createStageMaterial({
-      color: 0x454f62,
-      roughness: 0.78,
-      metalness: 0.03,
+      color: 0x8a92a0,
+      roughness: 0.84,
+      metalness: 0.01,
+      envMapIntensity: 0.20,
     });
     this.bindPbrMaterial(linenTopMat, 'fabric_linen_drape', {
-      repeatX: 2.0,
-      repeatY: 2.0,
-      normalScale: 0.36,
+      repeatX: 2.2,
+      repeatY: 2.2,
+      normalScale: 0.48,
     });
     const sideX = Math.max(
       room.danceFloorWidth * 0.5 + 1.8,
@@ -2200,22 +2308,16 @@ export class VenueScene {
       [sideX, -4.5],
       [sideX, 1.5],
     ];
-    const tableBaseParts: StaticGeometryPart[] = [];
+    const tableDrapeParts: StaticGeometryPart[] = [];
     const tableTopParts: StaticGeometryPart[] = [];
     const roundR = 1.68 * 0.5;
     const roundH = 0.76;
-    const roundBaseGeo = new THREE.CylinderGeometry(
-      roundR * 0.94,
-      roundR * 1.0,
-      roundH - 0.04,
-      22,
-      1
-    );
+    const roundDrapeGeo = createRoundTableDrapeGeometry(roundR, roundH);
     const roundTopGeo = new THREE.CylinderGeometry(
-      roundR,
-      roundR * 0.98,
-      0.05,
-      22,
+      roundR * 0.985,
+      roundR * 1.005,
+      0.042,
+      40,
       1
     );
     for (const [tx, tz] of tablePositions) {
@@ -2225,14 +2327,14 @@ export class VenueScene {
       ) {
         continue;
       }
-      tableBaseParts.push({
-        geometry: roundBaseGeo,
-        matrix: makePartMatrix(tx, (roundH - 0.04) * 0.5, tz),
+      tableDrapeParts.push({
+        geometry: roundDrapeGeo,
+        matrix: makePartMatrix(tx, 0, tz),
         keepSource: true,
       });
       tableTopParts.push({
         geometry: roundTopGeo,
-        matrix: makePartMatrix(tx, roundH - 0.025, tz),
+        matrix: makePartMatrix(tx, roundH - 0.021, tz),
         keepSource: true,
       });
     }
@@ -2242,31 +2344,32 @@ export class VenueScene {
       const shH = 0.78;
       const shD = 0.82;
       const shZ = -Math.min(7.8, room.length * 0.35);
-      tableBaseParts.push({
-        geometry: new THREE.BoxGeometry(shW - 0.04, shH - 0.04, shD - 0.04),
-        matrix: makePartMatrix(0, (shH - 0.04) * 0.5, shZ),
+      tableDrapeParts.push({
+        geometry: createRectTableDrapeGeometry(shW, shH, shD),
+        matrix: makePartMatrix(0, 0, shZ),
       });
       tableTopParts.push({
-        geometry: new THREE.BoxGeometry(shW, 0.05, shD),
-        matrix: makePartMatrix(0, shH - 0.025, shZ),
+        geometry: new THREE.BoxGeometry(shW + 0.01, 0.042, shD + 0.01),
+        matrix: makePartMatrix(0, shH - 0.021, shZ),
       });
     }
 
-    if (tableBaseParts.length > 0) {
-      const mergedBase = new THREE.Mesh(
-        this.track(mergeStaticGeometries(tableBaseParts)),
+    if (tableDrapeParts.length > 0) {
+      const mergedDrape = new THREE.Mesh(
+        this.track(mergeStaticGeometries(tableDrapeParts)),
         linenMat
       );
-      mergedBase.name = 'DefaultTablesBase';
+      mergedDrape.name = 'TableClothDrape';
+      mergedDrape.userData.drapedTableCount = tableDrapeParts.length;
       const mergedTop = new THREE.Mesh(
         this.track(mergeStaticGeometries(tableTopParts)),
         linenTopMat
       );
-      mergedTop.name = 'DefaultTablesTop';
-      this.contentGroup.add(mergedBase, mergedTop);
-      this.shadowCasters.push(mergedBase, mergedTop);
+      mergedTop.name = 'TableClothTop';
+      this.contentGroup.add(mergedDrape, mergedTop);
+      this.shadowCasters.push(mergedDrape, mergedTop);
     }
-    roundBaseGeo.dispose();
+    roundDrapeGeo.dispose();
     roundTopGeo.dispose();
   }
 

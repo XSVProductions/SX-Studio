@@ -213,7 +213,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           title: Text(question, style: Sx.title),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+            SxYes(yes, onPressed: () => Navigator.pop(context, true)),
           ],
         ),
       ) ??
@@ -249,7 +249,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
   Widget build(BuildContext context) {
     final e = _e;
     final dirty = e?.dirty ?? false;
-    final stacked = MediaQuery.sizeOf(context).width <= 860;
+    final stacked = sxNarrow(context);
     return EscCatcher(
       onEsc: _deselect,
       child: ScreenBody(
@@ -694,6 +694,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
             if (e.layout.pages.length > 1)
               MiniButton(
                 'Delete this page',
+                danger: true,
                 onPressed: () async {
                   if (await _ask('Delete page ${i + 1} (${e.pg.name})?', 'Delete')) _edit((e) => e.deletePage());
                 },

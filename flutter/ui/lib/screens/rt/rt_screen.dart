@@ -267,7 +267,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   /// The truss plan, the old app's `.rtmap`: three towers over the spare
   /// heads, three under, and the DJ booth at the bottom.
   Widget _map(RtPreview d, Map<String, String> placed) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final gap = phone ? 6.0 : 12.0;
     Widget tower(String key) {
       final slots = d.slots.where((s) => s.tower == key).toList();
@@ -459,7 +459,7 @@ class _SlotTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final h = head;
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final body = Container(
       constraints: BoxConstraints(minHeight: phone ? 58 : 64),
       padding: phone ? const EdgeInsets.symmetric(horizontal: 2, vertical: 5) : const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
@@ -546,7 +546,7 @@ class _PickDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     Widget grid(bool flash) => Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: HeadGrid(

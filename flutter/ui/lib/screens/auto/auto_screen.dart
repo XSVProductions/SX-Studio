@@ -505,7 +505,7 @@ class _AutoScreenState extends State<AutoScreen> {
   /// The old `.auplay` box.
   Widget _play(AutoInfo i, AutoConfig c) {
     final s = _st, run = s != null && s.running;
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
@@ -817,7 +817,7 @@ class _LookRow extends StatelessWidget {
                 Tooltip(message: 'Move up', child: _IconMini(Icons.arrow_upward, i > 0 ? () => s._lookAction('up', i) : null)),
                 Tooltip(message: 'Move down', child: _IconMini(Icons.arrow_downward, i < count - 1 ? () => s._lookAction('down', i) : null)),
                 MiniButton('Copy', onPressed: () => s._lookAction('copy', i)),
-                MiniButton('Delete', onPressed: () => s._lookAction('del', i)),
+                MiniButton('Delete', danger: true, onPressed: () => s._lookAction('del', i)),
               ],
             ),
             if (clashes.isNotEmpty)

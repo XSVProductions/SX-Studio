@@ -8,7 +8,7 @@ import 'hover.dart';
 // Pieces shared by Tonight's Rig, Strobe and Rig Test.
 
 /// True below the old page's 760 px break, where head tiles go 4 across.
-bool rigNarrow(BuildContext context) => MediaQuery.sizeOf(context).width <= 760;
+bool rigNarrow(BuildContext context) => sxNarrow(context);
 
 /// One moving head as a tappable tile, the old app's `.hd`: its number, a
 /// word under it, and a blue dot when it differs from what is saved.
@@ -30,7 +30,7 @@ class HeadTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onColor = blue ? Sx.blue : Sx.accent;
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     return Semantics(
       button: onTap != null,
       selected: on,
@@ -109,7 +109,7 @@ class HeadGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cols = rigNarrow(context) ? narrowCols : wideCols;
-    final g = gap ?? (MediaQuery.sizeOf(context).width <= 640 ? 6.0 : 8.0);
+    final g = gap ?? (sxPhone(context) ? 6.0 : 8.0);
     return LayoutBuilder(
       builder: (context, c) {
         final w = (c.maxWidth - g * (cols - 1)) / cols;
@@ -200,7 +200,7 @@ class RigHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final text = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

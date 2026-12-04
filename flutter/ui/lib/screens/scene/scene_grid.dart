@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme.dart';
+import '../../widgets/sx_widgets.dart';
 import 'scene_work.dart';
 
 // The Scene Editor's two step views: the strip of steps, and the grid of
@@ -77,7 +78,7 @@ class SceneGrid extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width < 640 ? 96 : 170),
+            constraints: BoxConstraints(maxWidth: sxPhone(context) ? 96 : 170),
             child: names,
           ),
           Expanded(

@@ -426,7 +426,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         ? "ShowXpress is open. This is queued and done as soon as you save and close ShowXpress."
         : '${_mode == AimMode.room ? 'Writes to ${p.targets.where((t) => !t.contains('CHECK')).join(', ').ifEmpty('AROUND ROOM')}' : 'Writes to all dancefloor movement scenes'}'
               ' + CENTER SPOT (step 1 aims). Nothing is changed until you press Apply.';
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final body = ScreenBody(
       bar: SaveBar(
         hint: hint,
@@ -469,7 +469,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   }
 
   Widget _aimsCard(_Words words, AimPreview? p) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final how = [
       for (final (head, text) in words.how)
         Container(
@@ -614,7 +614,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   }
 
   List<Widget> _heads(AimPreview p) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     Widget group(String name, List<AimHeadFix> hs) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -667,7 +667,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   }
 
   Widget _sizeCard(_Words words) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     Widget slider(String label, int v, ValueChanged<num> set) => Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 16),
       child: Column(

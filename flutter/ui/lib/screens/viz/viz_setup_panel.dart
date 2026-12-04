@@ -74,7 +74,7 @@ extension _SetupPanel on _VizScreenState {
             const SizedBox(height: 22),
             Align(
               alignment: Alignment.centerLeft,
-              child: MiniButton('Delete venue', icon: Icons.delete_outline, onPressed: () => unawaited(_deleteVenue())),
+              child: MiniButton('Delete venue', icon: Icons.delete_outline, danger: true, onPressed: () => unawaited(_deleteVenue())),
             ),
           ],
         ],
@@ -236,6 +236,7 @@ extension _SetupPanel on _VizScreenState {
                 alignment: Alignment.centerLeft,
                 child: MiniButton(
                   'Remove truss',
+                  danger: true,
                   onPressed: () {
                     _edit((v) => vizRemoveStructure(v, t.id));
                     _set(() {

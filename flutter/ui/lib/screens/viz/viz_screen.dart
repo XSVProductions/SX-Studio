@@ -743,7 +743,7 @@ class _VizScreenState extends State<VizScreen> {
         content: Text('The venue goes to the venue trash on this laptop. Your show and its lights are not changed.', style: Sx.sub),
         actions: [
           MiniButton('Cancel', onPressed: () => Navigator.of(c).pop(false)),
-          MiniButton('Delete', primary: true, onPressed: () => Navigator.of(c).pop(true)),
+          MiniButton('Delete', danger: true, onPressed: () => Navigator.of(c).pop(true)),
         ],
       ),
     );
@@ -812,7 +812,7 @@ class _VizScreenState extends State<VizScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width > 900;
+    final wide = !sxNarrow(context);
     final gutter = sxGutter(context);
     final view = _view();
     final side = _setup ? _setupPanel() : _inspector();

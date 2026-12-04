@@ -901,6 +901,10 @@ class VizApp {
       onTransformReadout: (info) => {
         this.showTransformReadout(info);
       },
+      onPressUnselected: (clientX, clientY) => {
+        if (this.mode !== 'setup' || this.aimMode || this.presentationMode) return;
+        this.picker?.pickAtClientCoords(clientX, clientY, false);
+      },
       onAxisTooltip: (text) => {
         this.showGizmoAxisTooltip(text);
       },
@@ -1253,6 +1257,7 @@ class VizApp {
         this.venue?.setSetupMode(isSetup);
         this.rig?.setSetupMode(isSetup);
         this.setupTools?.setMode(this.mode);
+        this.syncPlacingControls();
         this.syncSetupAttachment();
         this.updateHudActiveButtons();
         break;
@@ -1581,7 +1586,8 @@ class VizApp {
       this.focusCanvasForKeys();
     }
 
-    if (this.hostMode === 'standalone' || this.hostMode === 'window') {
+    // Setup selects at once (the app confirms it), so a press can pick a head up and drag it.
+    if (this.hostMode === 'standalone' || this.hostMode === 'window' || (this.mode === 'setup' && !additive)) {
       this.selectedStructureId = null;
       this.selectedObjectId = null;
       const clickedKey = `${fixtureId}:${member}`;
@@ -1684,12 +1690,29 @@ class VizApp {
     return [];
   }
 
+  /**
+   * Setup without aiming uses the placing controls: left-drag on empty space
+   * slides the view over the floor, right-drag turns. Everywhere else the
+   * left button orbits as before.
+   */
+  private syncPlacingControls(): void {
+    const on = this.mode === 'setup' && !this.aimMode;
+    this.cameraRig?.setPlacingControls(on, () =>
+      this.mode === 'setup' &&
+      !this.aimMode &&
+      !this.presentationMode &&
+      !this.flythrough.isPlaying() &&
+      !(this.setupTools?.isPointerBusy() ?? false)
+    );
+  }
+
   private setAimMode(enabled: boolean): void {
     this.aimMode = enabled;
     if (enabled) {
       this.pressedMoveKeys.clear();
     }
     this.aimTool?.setEnabled(enabled);
+    this.syncPlacingControls();
     if (!enabled) {
       this.aimPreviewOverrides.clear();
       this.lastAimSolved = [];
@@ -2121,6 +2144,12 @@ class VizApp {
           this.cameraRig.slideOnFloor(fwd, right, dt, this.shiftHeld);
         }
       }
+      // Dragging an item to the edge of the view carries the view along.
+      const edge = this.setupTools?.edgePanInput();
+      if (edge) {
+        this.cameraRig.slideOnFloor(edge.forward, edge.right, dt, false);
+        this.setupTools?.refreshBodyDrag();
+      }
       if (this.flythrough.isPlaying()) {
         const wasPlaying = true;
         const pose = this.flythrough.step(dt);
@@ -2157,6 +2186,7 @@ class VizApp {
         this.beams.group,
         this.rig.group,
         this.venue.getSetupGuidesGroup(),
+        ...this.venue.getNonShadowObjects(),
       ];
       if (this.floorReflector) {
         hideDuringShadow.push(this.floorReflector.mesh);
@@ -3466,6 +3496,7 @@ class VizApp {
 
     addSection('Selected Item');
     addRow('Drag body', 'Slide on floor', 'Drag the selected truss, object, or fixture body to slide it across the floor');
+    addRow('Drag to edge', 'Carry it across', 'Hold a dragged item near the edge of the view and the view follows it across the room');
     addRow('Arrows / Ring', 'Move or Turn', 'Drag colored Move arrows or Rotate ring on the selected item');
     addRow('Arrow keys', 'Nudge 1 in (hold)', 'Move the selected item by 1 inch on the floor; hold key to repeat');
     addRow('Shift + Arrow', 'Nudge 1 ft', 'Move the selected item by 1 foot per step');
@@ -3476,10 +3507,12 @@ class VizApp {
 
     addSection('Camera Reach');
     addRow('Scroll / Pinch', 'Zoom through room', 'Scroll wheel glides past the dance floor right up to the far wall and trusses');
-    addRow('Double-click', 'Focus target', 'Double-click any spot or item in Setup Mode to fly the view there');
+    addRow('Left drag', 'Slide the view', 'In Setup, drag empty floor to slide the room under you like a map. The view never turns');
+    addRow('Right drag', 'Turn the view', 'Right-drag to look around');
+    addRow('Double-click', 'Go there', 'Double-click any spot or item to glide up close to it');
     addRow('F', 'Frame item', 'Fit the camera neatly around the selected fixture, truss, or object');
     addRow('W A S D', 'Slide over floor', 'Slide the camera over the floor to reach the far wall (Shift faster)');
-    addRow('Right / Shift drag', 'Pan view', 'Right-drag, Shift-drag, or two-finger drag to orbit and slide');
+    addRow('Two fingers', 'Touch', 'On a touch screen, one finger turns and two fingers slide and zoom');
 
     panel.appendChild(body);
     panel.classList.toggle('collapsed', this.keysPanelCollapsed);

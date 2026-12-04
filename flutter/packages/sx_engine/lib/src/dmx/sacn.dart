@@ -146,18 +146,22 @@ class SacnDmx implements DmxOutput {
   final _seq = <int, int>{};
   bool _closed = false;
 
-  void _send(int u, {bool terminated = false}) {
+  /// Sends universe [u]'s latest look. False when the socket took nothing:
+  /// Windows refuses a send without an error when its buffer is full.
+  bool _send(int u, {bool terminated = false}) {
     final from = u * 512;
     final seq = _seq[u] = ((_seq[u] ?? -1) + 1) & 0xFF;
     final universe = first + u;
     try {
-      _sock.send(
-        sacnPacket(Uint8List.sublistView(_sent, from, from + 512), universe: universe, cid: _cid, sequence: seq, terminated: terminated),
-        _to ?? sacnMulticast(universe),
-        _port,
-      );
+      return _sock.send(
+            sacnPacket(Uint8List.sublistView(_sent, from, from + 512), universe: universe, cid: _cid, sequence: seq, terminated: terminated),
+            _to ?? sacnMulticast(universe),
+            _port,
+          ) >
+          0;
     } on SocketException {
       // no network right now: the next frame tries again
+      return false;
     }
   }
 
@@ -187,10 +191,16 @@ class SacnDmx implements DmxOutput {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    // Three rounds, as E1.31 asks. A burst of them can fill the socket's
+    // buffer, so a refused packet is tried again, and the rounds are spaced.
     for (var i = 0; i < 3; i++) {
       for (var u = 0; u < count; u++) {
-        if (_lastAt.containsKey(u)) _send(u, terminated: true);
+        if (!_lastAt.containsKey(u)) continue;
+        for (var tries = 0; tries < 5 && !_send(u, terminated: true); tries++) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
       }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     // let the last packets leave before the socket goes
     await Future<void>.delayed(const Duration(milliseconds: 20));

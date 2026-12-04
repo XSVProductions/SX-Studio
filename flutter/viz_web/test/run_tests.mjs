@@ -45,6 +45,9 @@ const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
 const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
+const geoMergeMod = await loadTsModule('src/scene/geometryMerge.ts');
+const mockMod = await loadTsModule('src/mock.ts');
+import * as THREE from 'three';
 
 let passed = 0;
 let failed = 0;
@@ -2378,6 +2381,40 @@ runTest('G13 aim-point mode and floor calibration: bridge aim.set validation and
   );
 });
 
+runTest('Zoom never turns the view: scroll in and out keep the exact view direction, from anywhere in the room', () => {
+  const b = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const dir = (p, t) => {
+    const d = [t[0] - p[0], t[1] - p[1], t[2] - p[2]];
+    const l = Math.hypot(...d);
+    return d.map((v) => v / l);
+  };
+  for (let n = 0; n < 200; n++) {
+    let pos = [-8 + rnd() * 16, 0.5 + rnd() * 6, -14 + rnd() * 28];
+    let target = [-8 + rnd() * 16, 0.2 + rnd() * 4, -11 + rnd() * 22];
+    const start = dir(pos, target);
+    // a cursor off to the side must not steer the view
+    const cursorRay = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5];
+    for (let i = 0; i < 40; i++) {
+      const scrollIn = i < 25;
+      const scale = [0.03, 0.4, 1, 2.5][i % 4];
+      const step = cameraRigMod.computeZoomThroughStep(pos, target, cursorRay, scrollIn, scale, b);
+      pos = step.position;
+      target = step.target;
+      const now = dir(pos, target);
+      const dot = now[0] * start[0] + now[1] * start[1] + now[2] * start[2];
+      assert.ok(dot > 0.99999, `view turned on step ${i} of pose ${n}: dot ${dot}`);
+      assert.ok(Math.hypot(target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]) >= 0.34, 'never on top of the target');
+    }
+  }
+  // a trackpad's tiny delta gives a tiny step, not a full notch
+  const p0 = [0, 3, -10];
+  const t0 = [0, 1.5, 2];
+  const tiny = cameraRigMod.computeZoomThroughStep(p0, t0, [0, 0, 1], true, 0.03, b);
+  assert.ok(Math.hypot(tiny.position[0] - p0[0], tiny.position[1] - p0[1], tiny.position[2] - p0[2]) < 0.1);
+});
+
 runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, minimal rotate ring, and hung fixture delta', () => {
   const b1 = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
   const bSame = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
@@ -2489,7 +2526,8 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
 runTest('A10 phone overlays: Keys panel collapses by default on narrow viewports and mobile CSS guards exist', () => {
   assert.equal(configMod.shouldCollapseKeysByDefault(null, 390), true);
   assert.equal(configMod.shouldCollapseKeysByDefault(null, 620), true);
-  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), false);
+  // Folded on a laptop too until opened: open, it covers items on the right of the room.
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), true);
   assert.equal(configMod.shouldCollapseKeysByDefault('0', 390), false);
   assert.equal(configMod.shouldCollapseKeysByDefault('1', 1280), true);
 
@@ -2602,6 +2640,196 @@ runTest('A9/A12 bridge: haze boolean defaults to Medium, hideWebControls validat
     calibrationActions: 'bogus',
   });
   assert.equal(aimInvalid.calibrationActions, undefined);
+});
+
+runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, and VenueScene static mesh budget', () => {
+  // 1. mergeStaticGeometries preserves UVs, normals, and applies transforms
+  const boxA = new THREE.BoxGeometry(1, 2, 3);
+  const cylB = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+  const merged = geoMergeMod.mergeStaticGeometries([
+    { geometry: boxA, matrix: geoMergeMod.makePartMatrix(2, 0, 0) },
+    { geometry: cylB, matrix: geoMergeMod.makePartMatrix(-2, 1, 0) },
+  ]);
+  assert.ok(merged.getAttribute('position').count > 0);
+  assert.ok(merged.getAttribute('normal').count === merged.getAttribute('position').count);
+  assert.ok(merged.getAttribute('uv').count === merged.getAttribute('position').count);
+  merged.computeBoundingBox();
+  assert.ok(merged.boundingBox.min.x <= -2.19 && merged.boundingBox.max.x >= 2.49);
+  merged.dispose();
+
+  // 2. FixtureRig batches the 25-fixture mock rig into <= 35 InstancedMesh draw calls
+  const mockSpec = mockMod.createMockVenueSpec();
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures(mockSpec.fixtures);
+  const pickables = rig.getPickableObjects();
+  assert.equal(rig.fixtures.length, mockSpec.fixtures.length);
+  assert.ok(pickables.length > 0 && pickables.length <= 35, `Expected <=35 instanced fixture batches, got ${pickables.length}`);
+  assert.ok(
+    pickables.every((obj) => obj.isInstancedMesh && Array.isArray(obj.userData.instanceFixtureKeys)),
+    'Every procedural fixture pickable must carry instanceFixtureKeys for FixturePicker'
+  );
+
+  // Hiding a fixture zeros its instance matrix without rebuilding batches
+  rig.applyPosePatches([{ fixtureId: 'hybrid_1', member: 0, hiddenByRig: true }]);
+  const hybridBatch = pickables.find((obj) =>
+    obj.userData.instanceFixtureKeys.some((k) => k.fixtureId === 'hybrid_1')
+  );
+  assert.ok(hybridBatch);
+  const hIdx = hybridBatch.userData.instanceFixtureKeys.findIndex((k) => k.fixtureId === 'hybrid_1');
+  const m = new THREE.Matrix4();
+  hybridBatch.getMatrixAt(hIdx, m);
+  assert.equal(m.elements[0], 0);
+  assert.equal(m.elements[5], 0);
+  assert.equal(m.elements[10], 0);
+  rig.dispose();
+
+  // 3. VenueScene merges static architecture & trusses into <= 42 meshes while keeping structure picking/hoists
+  const prevDoc = globalThis.document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+  };
+  try {
+    const venue = new venueSceneMod.VenueScene(mockSpec, 'lite');
+    let meshCount = 0;
+    let visibleContentMeshes = 0;
+    venue.group.traverse((o) => {
+      if (o.isMesh) meshCount++;
+    });
+    venue.group.children.forEach((child) => {
+      if (child.name === 'VenueContent' || child.name === 'VenueCeilingRigging') {
+        child.traverse((o) => {
+          if (o.isMesh) visibleContentMeshes++;
+        });
+      }
+    });
+    assert.ok(meshCount <= 45, `Expected VenueScene <= 45 total meshes after merging, got ${meshCount}`);
+    assert.ok(visibleContentMeshes <= 40, `Expected VenueScene <= 40 visible room/truss meshes, got ${visibleContentMeshes}`);
+    assert.equal(venue.getPickableStructures().length, mockSpec.trusses.length);
+    assert.ok(venue.getNonShadowObjects().length >= 6);
+    const front = venue.getStructureTarget('truss_front');
+    assert.ok(front && front.group.userData.hoistGroup);
+    venue.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDoc;
+    }
+  }
+});
+
+runTest('Setup placing: left-drag grabs the floor and slides the view without turning; edge drag ramps', () => {
+  // Edge ramp: nothing in the middle, full speed at and past the edge.
+  assert.equal(setup.edgePanFromPointer(500, 300, 1000, 600), null);
+  const r = setup.edgePanFromPointer(999, 300, 1000, 600);
+  assert.ok(r.right > 0.95 && Math.abs(r.forward) < 1e-6);
+  const tl = setup.edgePanFromPointer(-40, -40, 1000, 600);
+  assert.equal(tl.right, -1);
+  assert.equal(tl.forward, 1);
+  const bottom = setup.edgePanFromPointer(500, 590, 1000, 600);
+  assert.ok(bottom.forward < 0 && bottom.right === 0);
+
+  const listeners = new Map();
+  const on = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const off = (map) => (type, fn) => {
+    const list = map.get(type) || [];
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  };
+  const winListeners = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = { addEventListener: on(winListeners), removeEventListener: off(winListeners) };
+  const doc = { addEventListener() {}, removeEventListener() {} };
+  const canvas = {
+    style: {},
+    ownerDocument: doc,
+    addEventListener: on(listeners),
+    removeEventListener: off(listeners),
+    getRootNode: () => doc,
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    hasPointerCapture: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 }),
+    clientWidth: 1000,
+    clientHeight: 600,
+  };
+  try {
+    const rig = new cameraRigMod.CameraRig(canvas, 1000 / 600);
+    rig.setRoomBounds({ minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 }, true);
+    rig.camera.position.set(0, 3.2, -6);
+    rig.controls.target.set(0, 1.2, 0);
+    rig.controls.update();
+    rig.setPlacingControls(true, () => true);
+    assert.equal(rig.controls.mouseButtons.LEFT, -1);
+    assert.equal(rig.controls.mouseButtons.RIGHT, THREE.MOUSE.ROTATE);
+
+    const fire = (map, type, ev) => {
+      for (const fn of [...(map.get(type) || [])]) fn(ev);
+    };
+    const ev = (x, y) => ({
+      button: 0, pointerId: 7, pointerType: 'mouse', clientX: x, clientY: y,
+      shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+      preventDefault() {}, stopPropagation() {},
+    });
+    const dir0 = rig.controls.target.clone().sub(rig.camera.position).normalize();
+    const y0 = rig.camera.position.y;
+    const floorAt = (x, y) => {
+      const ray = new THREE.Raycaster();
+      rig.camera.updateMatrixWorld();
+      ray.setFromCamera(new THREE.Vector2((x / 1000) * 2 - 1, -(y / 600) * 2 + 1), rig.camera);
+      const hit = new THREE.Vector3();
+      ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit);
+      return hit;
+    };
+    const anchor = floorAt(500, 450);
+    fire(listeners, 'pointerdown', ev(500, 450));
+    for (let i = 1; i <= 10; i++) fire(winListeners, 'pointermove', ev(500 - i * 12, 450 - i * 6));
+    fire(winListeners, 'pointerup', ev(380, 390));
+
+    const moved = rig.camera.position.clone();
+    assert.ok(Math.hypot(moved.x, moved.z + 6) > 0.3, 'the view slid');
+    assert.ok(Math.abs(moved.y - y0) < 1e-9, 'height kept');
+    const dir1 = rig.controls.target.clone().sub(rig.camera.position).normalize();
+    assert.ok(dir0.dot(dir1) > 0.99999, 'view never turns');
+    const under = floorAt(380, 390);
+    assert.ok(under.distanceTo(anchor) < 0.02, `grabbed spot stays under the cursor (${under.distanceTo(anchor)})`);
+
+    // A click without moving does not slide.
+    const before = rig.camera.position.clone();
+    fire(listeners, 'pointerdown', ev(400, 400));
+    fire(winListeners, 'pointermove', ev(402, 401));
+    fire(winListeners, 'pointerup', ev(402, 401));
+    assert.ok(rig.camera.position.distanceTo(before) < 1e-9);
+
+    // Leaving Setup gives the left button back to orbit and stops grabbing.
+    rig.setPlacingControls(false);
+    assert.equal(rig.controls.mouseButtons.LEFT, THREE.MOUSE.ROTATE);
+    fire(listeners, 'pointerdown', ev(500, 450));
+    fire(winListeners, 'pointermove', ev(300, 450));
+    assert.equal(rig.isGrabbingFloor(), false);
+
+    // Double-click fly-to comes in close (about 3 m) and keeps the heading.
+    rig.camera.position.set(0, 3.2, -10);
+    rig.controls.target.set(0, 1.2, 0);
+    rig.flyTargetTo([4, 0, 6], false);
+    const d = rig.camera.position.distanceTo(rig.controls.target);
+    assert.ok(d <= 3.21 && d >= 1.79, `close up (${d})`);
+    rig.dispose();
+  } finally {
+    globalThis.window = prevWindow;
+  }
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

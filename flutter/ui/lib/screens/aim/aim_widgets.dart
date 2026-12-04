@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme.dart';
+import '../../widgets/sx_widgets.dart';
 
 /// The old page's `ask()`: a yes / no dialog. True when [yes] was pressed.
 Future<bool> askUser(BuildContext context, String title, Widget body, String yes) async =>
@@ -17,7 +18,7 @@ Future<bool> askUser(BuildContext context, String title, Widget body, String yes
         ),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+          SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     ) ??

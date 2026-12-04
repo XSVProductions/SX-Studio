@@ -9,8 +9,23 @@ import 'result_card.dart';
 export 'result_card.dart';
 export 'sx_menu.dart';
 
+/// The app's two screen-size breakpoints. Every screen asks these instead of
+/// picking its own width, so all tabs switch layout at the same sizes.
+/// A phone held upright: up to 640 wide.
+const sxPhoneWidth = 640.0;
+
+/// A small tablet, a phone on its side or a laptop window snapped to half the
+/// screen: up to 860 wide. Side-by-side panels stack below this.
+const sxNarrowWidth = 860.0;
+
+/// The window is phone sized ([sxPhoneWidth]).
+bool sxPhone(BuildContext context) => MediaQuery.sizeOf(context).width <= sxPhoneWidth;
+
+/// The window is too narrow for panels side by side ([sxNarrowWidth]).
+bool sxNarrow(BuildContext context) => MediaQuery.sizeOf(context).width <= sxNarrowWidth;
+
 /// Space left and right of a screen's content: 22 on a laptop, 10 on a phone.
-double sxGutter(BuildContext context) => MediaQuery.sizeOf(context).width <= 640 ? 10 : 22;
+double sxGutter(BuildContext context) => sxPhone(context) ? 10 : 22;
 
 /// The gap [ScreenBody] leaves on each side of its cards: the gutter, or more
 /// in a window wider than [Sx.contentWidth], where the cards sit in the middle.
@@ -24,18 +39,21 @@ BoxDecoration _cardBox() => BoxDecoration(
   boxShadow: Sx.isLight ? const [BoxShadow(color: Color(0x0F141821), blurRadius: 3, offset: Offset(0, 1))] : null,
 );
 
-const _cardPadding = EdgeInsets.fromLTRB(20, 18, 20, 18);
+/// A card's inside padding: tighter on a phone, where every pixel of width counts.
+EdgeInsets _cardPadding(BuildContext context) => sxPhone(context) ? const EdgeInsets.fromLTRB(14, 14, 14, 14) : const EdgeInsets.fromLTRB(20, 18, 20, 18);
 
 /// A bordered section of a screen, the old app's `.card`. Most screens are
 /// one or two of these. A card with a long list in it is an [SxListCard].
 class SxCard extends StatelessWidget {
-  const SxCard({super.key, required this.child, this.padding = _cardPadding});
+  const SxCard({super.key, required this.child, this.padding});
 
   final Widget child;
-  final EdgeInsets padding;
+
+  /// Null uses the standard card padding for the screen size.
+  final EdgeInsets? padding;
 
   @override
-  Widget build(BuildContext context) => Container(padding: padding, decoration: _cardBox(), child: child);
+  Widget build(BuildContext context) => Container(padding: padding ?? _cardPadding(context), decoration: _cardBox(), child: child);
 }
 
 /// An [SxCard] for a long list. Only the [children] on screen (and a little
@@ -47,10 +65,12 @@ class SxCard extends StatelessWidget {
 /// when [stretch] is set. A child that scrolls away loses the State of its
 /// widgets, so keep what the user edits in the screen's State.
 class SxListCard extends StatelessWidget {
-  const SxListCard({super.key, required this.children, this.padding = _cardPadding, this.stretch = false});
+  const SxListCard({super.key, required this.children, this.padding, this.stretch = false});
 
   final List<Widget> children;
-  final EdgeInsets padding;
+
+  /// Null uses the standard card padding for the screen size.
+  final EdgeInsets? padding;
 
   /// The children fill the card's width (`CrossAxisAlignment.stretch`).
   /// Otherwise each keeps its own width (`CrossAxisAlignment.start`).
@@ -60,7 +80,7 @@ class SxListCard extends StatelessWidget {
   Widget build(BuildContext context) => DecoratedSliver(
     decoration: _cardBox(),
     sliver: SliverPadding(
-      padding: padding,
+      padding: padding ?? _cardPadding(context),
       sliver: SliverList(
         delegate: SliverChildListDelegate(stretch ? children : [for (final c in children) Align(alignment: Alignment.centerLeft, child: c)]),
       ),
@@ -155,7 +175,7 @@ class SaveBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final phone = MediaQuery.sizeOf(context).width <= 640;
+    final phone = sxPhone(context);
     final text = Text(
       hint,
       style: TextStyle(color: failed ? Sx.red : Sx.dim, fontSize: phone ? 12 : 13),
@@ -250,6 +270,37 @@ class GroupLabel extends StatelessWidget {
 /// It is drawn with plain boxes, a dozen widgets where Material's
 /// `OutlinedButton` is about 45. Lists hold several per row, so that was a
 /// large share of what those screens cost to build.
+/// The one button rule across tabs (B7):
+/// - main action: [FilledButton] (lime), one per card or dialog;
+/// - everything else: [OutlinedButton] or [MiniButton];
+/// - anything that deletes or removes, and Stop or Blackout on the Player: red,
+///   through [sxDangerStyle] or `MiniButton(danger: true)`. Never lime.
+bool sxDangerous(String label) => RegExp(r'^(delete|remove|erase|forget|unpair)\b', caseSensitive: false).hasMatch(label.trim());
+
+/// A [FilledButton] style for a red action, matching `MiniButton(danger: true)`.
+ButtonStyle sxDangerStyle() => FilledButton.styleFrom(
+  foregroundColor: Sx.redText,
+  backgroundBuilder: (context, states, child) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Sx.red.withValues(alpha: states.contains(WidgetState.hovered) ? .26 : .16),
+      border: Border.all(color: Sx.red),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: child,
+  ),
+);
+
+/// The yes button of a confirm box. A yes that deletes or removes is red.
+class SxYes extends StatelessWidget {
+  const SxYes(this.text, {super.key, required this.onPressed});
+
+  final String text;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => FilledButton(style: sxDangerous(text) ? sxDangerStyle() : null, onPressed: onPressed, child: Text(text));
+}
+
 class MiniButton extends StatefulWidget {
   const MiniButton(this.text, {super.key, required this.onPressed, this.icon, this.primary = false, this.on = false, this.danger = false});
 

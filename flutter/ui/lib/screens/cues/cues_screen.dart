@@ -352,7 +352,7 @@ class _RunCard extends StatelessWidget {
     final next = nextN >= 0 && list.cues.isNotEmpty ? list.cues[nextN] : null;
     final can = info.playing && list.cues.isNotEmpty;
     String name(int k) => list.cues[k].name.isEmpty ? 'Cue ${k + 1}' : list.cues[k].name;
-    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final narrow = sxPhone(context);
 
     final state = now == null
         ? 'Not playing'
@@ -577,7 +577,7 @@ Widget _iconBtn(IconData icon, String tip, VoidCallback? onTap) => IconButton(
   tooltip: tip,
   onPressed: onTap,
   constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-  color: Sx.text2,
+  color: sxDangerous(tip) ? Sx.redText : Sx.text2,
   disabledColor: Sx.mute,
 );
 
@@ -634,7 +634,7 @@ class _EditListCard extends StatelessWidget {
                   },
                 ),
               ),
-              MiniButton('Delete list', icon: Icons.delete_outline, onPressed: onDelete),
+              MiniButton('Delete list', icon: Icons.delete_outline, danger: true, onPressed: onDelete),
             ],
           ),
           if (list.name.trim().isEmpty)

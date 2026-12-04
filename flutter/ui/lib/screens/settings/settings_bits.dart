@@ -32,7 +32,7 @@ Future<bool> confirm(BuildContext context, String title, String text, String yes
         content: Text(text, style: TextStyle(color: Sx.text2, fontSize: 13.5, height: 1.45)),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+          SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     ) ??
@@ -271,7 +271,7 @@ Future<bool> settingsAsk(BuildContext context, String title, String text, String
         ),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+          SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     ) ??

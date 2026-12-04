@@ -277,14 +277,26 @@ export class VenueScene {
   public updateTrussPose(
     structureId: string,
     position: Vec3,
-    rotation: [number, number, number, number]
-  ): void {
+    rotation: [number, number, number, number],
+    bumpSceneVersion = false
+  ): { prevPosition: Vec3; prevRotation: [number, number, number, number] } | null {
     const spec = this.structureSpecs.get(structureId);
+    const group = this.structureGroups.get(structureId);
+    if (!spec && !group) return null;
+
+    const prevPosition: Vec3 = spec
+      ? ([spec.position[0], spec.position[1], spec.position[2]] as Vec3)
+      : ([group!.position.x, group!.position.y, group!.position.z] as Vec3);
+    const prevRotation: [number, number, number, number] = spec?.rotation
+      ? [spec.rotation[0], spec.rotation[1], spec.rotation[2], spec.rotation[3]]
+      : group
+        ? [group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]
+        : [0, 0, 0, 1];
+
     if (spec) {
       spec.position = [...position] as Vec3;
       spec.rotation = [...rotation] as [number, number, number, number];
     }
-    const group = this.structureGroups.get(structureId);
     if (group) {
       group.position.set(position[0], position[1], position[2]);
       group.quaternion.set(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
@@ -293,7 +305,10 @@ export class VenueScene {
         hoistGroup.quaternion.copy(group.quaternion).invert();
       }
     }
-    this.sceneVersion++;
+    if (bumpSceneVersion) {
+      this.sceneVersion++;
+    }
+    return { prevPosition, prevRotation };
   }
 
   public getSetupGuidesGroup(): THREE.Group {
@@ -2032,7 +2047,7 @@ export class VenueScene {
 
   private buildSetupGuides(
     room: RoomSpec,
-    trusses: TrussSpec[],
+    _trusses: TrussSpec[],
     focusPoints: FocusPointSpec[]
   ): void {
     // Crisp 1 ft / 5 ft Setup coordinate grid overlay
@@ -2054,41 +2069,6 @@ export class VenueScene {
     const head = new THREE.Mesh(headGeo, arrowMat);
     head.position.set(0, 0.026, 1.85);
     this.setupGuidesGroup.add(shaft, head);
-
-    // Highlighted truss snap rails (respecting truss rotation)
-    const railMat = this.track(
-      new THREE.LineBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.8,
-      })
-    );
-    for (const t of trusses) {
-      if (t.orientation === 'vertical') continue;
-      const halfL = t.length * 0.5;
-      const axis =
-        t.orientation === 'x'
-          ? new THREE.Vector3(halfL, 0, 0)
-          : new THREE.Vector3(0, 0, halfL);
-      if (t.rotation) {
-        axis.applyQuaternion(
-          new THREE.Quaternion(
-            t.rotation[0],
-            t.rotation[1],
-            t.rotation[2],
-            t.rotation[3]
-          )
-        );
-      }
-      const center = new THREE.Vector3(
-        t.position[0],
-        t.position[1] - t.size * 0.5,
-        t.position[2]
-      );
-      const pts = [center.clone().sub(axis), center.clone().add(axis)];
-      const railGeo = this.track(new THREE.BufferGeometry().setFromPoints(pts));
-      this.setupGuidesGroup.add(new THREE.Line(railGeo, railMat));
-    }
 
     // Named focus point crosshairs
     if (focusPoints.length > 0) {

@@ -130,7 +130,7 @@ extension _VizObjects on _VizScreenState {
     _pickObject(id);
   }
 
-  void _changeObject(String id, Json fields) {
+  void _changeObject(String id, Json fields, {bool preview = true}) {
     _edit(
       (venue) => vizCopy(
         venue,
@@ -138,20 +138,17 @@ extension _VizObjects on _VizScreenState {
           for (final object in venue.objects) object.id == id ? VizObject.fromJson({...object.toJson(), ...fields}) : object,
         ],
       ),
+      preview: preview,
     );
   }
 
   void _objectTransform(Json message) {
     final id = message['objectId'];
     if (!_setup || id is! String || message['commit'] == false || _draft?.objects.any((object) => object.id == id) != true) return;
-    try {
-      _changeObject(id, {
-        for (final key in ['position', 'rotation', 'scale'])
-          if (message.containsKey(key)) key: message[key],
-      });
-    } on FormatException {
-      // Ignore an incomplete or invalid object drag.
-    }
+    _changeObject(id, {
+      for (final key in ['position', 'rotation', 'scale'])
+        if (message.containsKey(key)) key: message[key],
+    }, preview: false);
   }
 
   List<Widget> _objectFields(VizObject object, VizRoom room) {

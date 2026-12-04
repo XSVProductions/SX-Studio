@@ -251,7 +251,7 @@ class GroupLabel extends StatelessWidget {
 /// `OutlinedButton` is about 45. Lists hold several per row, so that was a
 /// large share of what those screens cost to build.
 class MiniButton extends StatefulWidget {
-  const MiniButton(this.text, {super.key, required this.onPressed, this.icon, this.primary = false, this.on = false});
+  const MiniButton(this.text, {super.key, required this.onPressed, this.icon, this.primary = false, this.on = false, this.danger = false});
 
   final String text;
   final IconData? icon;
@@ -260,6 +260,9 @@ class MiniButton extends StatefulWidget {
   final VoidCallback? onPressed;
   final bool primary;
   final bool on;
+
+  /// Red, for Stop, Blackout and Delete: never the lime of a main button.
+  final bool danger;
 
   @override
   State<MiniButton> createState() => _MiniButtonState();
@@ -277,6 +280,8 @@ class _MiniButtonState extends State<MiniButton> {
         ? Sx.mute
         : w.primary
         ? Sx.onPrimary
+        : w.danger
+        ? Sx.redText
         : w.on
         ? Sx.green
         : Sx.text;
@@ -284,6 +289,8 @@ class _MiniButtonState extends State<MiniButton> {
         ? Colors.transparent
         : w.primary
         ? Sx.primaryBottom
+        : w.danger
+        ? Sx.red.withValues(alpha: w.on ? .22 : .08)
         : w.on
         ? Sx.green.withValues(alpha: .1)
         : Sx.hover;
@@ -309,7 +316,17 @@ class _MiniButtonState extends State<MiniButton> {
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 color: tint == null ? fill : Color.alphaBlend(tint, fill),
-                shape: StadiumBorder(side: w.primary ? BorderSide.none : BorderSide(color: w.on ? Sx.green : Sx.line)),
+                shape: StadiumBorder(
+                  side: w.primary
+                      ? BorderSide.none
+                      : BorderSide(
+                          color: w.danger && enabled
+                              ? Sx.red
+                              : w.on
+                              ? Sx.green
+                              : Sx.line,
+                        ),
+                ),
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 11 + math.max(0, dense.dx), vertical: math.max(0, 3 + dense.dy)),

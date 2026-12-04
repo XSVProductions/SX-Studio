@@ -369,7 +369,7 @@ class _VizScreenState extends State<VizScreen> {
         if (up) _ticketer.connected();
         if (state == _streamState && message == _streamMessage && (!up || _streamNote.isEmpty)) return;
         // a (re)connected stream loads the saved scene over the unsaved preview: put it back
-        if (up && _dirty && state != _streamState) _previewSoon(const Duration(milliseconds: 400));
+        if (state == 'connected' && _dirty && state != _streamState) _previewSoon(const Duration(milliseconds: 400));
         setState(() {
           _streamState = state;
           _streamMessage = message;
@@ -445,7 +445,7 @@ class _VizScreenState extends State<VizScreen> {
     if (truss == null || !truss.isTruss) return;
     try {
       final pose = VizPose.fromJson(message);
-      _edit((v) => vizPutTruss(v, vizTrussAt(v, truss, pose)));
+      _edit((v) => vizPutTruss(v, vizTrussAt(v, truss, pose)), preview: false);
     } on FormatException {
       // An incomplete drag does not replace the draft.
     }
@@ -504,8 +504,8 @@ class _VizScreenState extends State<VizScreen> {
 
   // ---------------------------------------------------------------- edits
 
-  /// Changes the venue being edited and shows it in the view.
-  void _edit(VizVenue Function(VizVenue v) change) {
+  /// Changes the draft. A pose the page already applied needs no preview.
+  void _edit(VizVenue Function(VizVenue v) change, {bool preview = true}) {
     final v = _draft;
     if (v == null) return;
     final VizVenue next;
@@ -520,7 +520,7 @@ class _VizScreenState extends State<VizScreen> {
       _error = '';
       _markDirty(true);
     });
-    _previewSoon();
+    if (preview) _previewSoon();
   }
 
   /// Changes the rig of the venue being edited.
@@ -533,17 +533,20 @@ class _VizScreenState extends State<VizScreen> {
   void _markDirty(bool d) {
     if (_dirty == d) return;
     _dirty = d;
+    if (!d) _previewTimer?.cancel();
     AppScope.read(context).setDirty(_tab, d);
   }
 
   void _previewSoon([Duration wait = const Duration(milliseconds: 120)]) {
     _previewTimer?.cancel();
-    _previewTimer = Timer(wait, _sendPreview);
+    if (_ready != null) _previewTimer = Timer(wait, _sendPreview);
   }
 
   void _sendPreview() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
     final v = _draft, s = _scene;
-    if (v == null || s == null) return;
+    if (_ready == null || v == null || s == null) return;
     _host.send({'type': 'scene.load', 'envelope': vizPreviewEnvelope(s.envelope, v, _rigFor(v))});
     _sendSelection();
     if (_setup) _sendSetupSelection();

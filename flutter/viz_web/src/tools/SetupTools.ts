@@ -44,6 +44,8 @@ export interface StructureTransformPayload {
   structureId: string;
   position: Vec3;
   rotation: Quaternion;
+  prevPosition: Vec3;
+  prevRotation: Quaternion;
   commit: boolean;
 }
 
@@ -53,6 +55,23 @@ export interface ObjectTransformPayload {
   rotation: Quaternion;
   scale: Vec3;
   commit: boolean;
+}
+
+/**
+ * Returns true when a truss is upright or noticeably tilted (needs tilt ring in Rotate mode).
+ * Straight horizontal trusses show only the single yaw ring in Rotate mode.
+ */
+export function isTiltedOrUprightStructure(spec: TrussSpec): boolean {
+  if (spec.orientation === 'vertical') return true;
+  if (!spec.rotation) return false;
+  const q = new THREE.Quaternion(
+    spec.rotation[0],
+    spec.rotation[1],
+    spec.rotation[2],
+    spec.rotation[3]
+  ).normalize();
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  return up.y < 0.9994; // > ~2 degrees tilt from vertical
 }
 
 export interface LiveTransformReadout {
@@ -106,17 +125,13 @@ export function describeGizmoAxisTooltip(
 ): string | null {
   if (!axis) return null;
   if (tool === 'rotate') {
-    if (axis === 'X') return 'Drag red ring to tilt front and back';
+    if (axis === 'X') return 'Drag red ring to tilt truss';
     if (axis === 'Y') return 'Drag green ring to turn left and right';
-    if (axis === 'Z') return 'Drag blue ring to roll side to side';
     return 'Drag ring to rotate item';
   }
   if (axis === 'X') return 'Drag red arrow to move Left and Right';
   if (axis === 'Y') return 'Drag green arrow to raise or lower height';
   if (axis === 'Z') return 'Drag blue arrow to move Front and Back';
-  if (axis === 'XZ') return 'Drag square to slide across the floor';
-  if (axis === 'XY') return 'Drag square to slide Left, Right, Up, or Down';
-  if (axis === 'YZ') return 'Drag square to slide Front, Back, Up, or Down';
   return 'Drag handle to move item';
 }
 
@@ -432,6 +447,7 @@ export class SetupTools {
   public readonly group = new THREE.Group();
 
   private readonly camera: THREE.Camera;
+  private readonly domElement: HTMLElement;
   private readonly transformControls: TransformControls;
   private readonly transformHelper: THREE.Object3D;
   private readonly ghostGroup = new THREE.Group();
@@ -451,9 +467,24 @@ export class SetupTools {
     danceFloorWidth: 8.5,
     danceFloorLength: 8.5,
   };
-  private lastDragEmitMs = 0;
   private isDragging = false;
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly bodyRaycaster = new THREE.Raycaster();
+  private readonly bodyNdc = new THREE.Vector2();
+  private readonly dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly dragHit = new THREE.Vector3();
+  private bodyDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    planeY: number;
+    offsetX: number;
+    offsetZ: number;
+    active: boolean;
+  } | null = null;
+  private readonly onBodyDownBound: (ev: PointerEvent) => void;
+  private readonly onBodyMoveBound: (ev: PointerEvent) => void;
+  private readonly onBodyUpBound: (ev: PointerEvent) => void;
 
   constructor(
     camera: THREE.Camera,
@@ -461,12 +492,14 @@ export class SetupTools {
     callbacks: SetupToolsCallbacks
   ) {
     this.camera = camera;
+    this.domElement = domElement;
     this.callbacks = callbacks;
     this.group.name = 'SetupTools';
 
     this.transformControls = new TransformControls(camera, domElement);
-    this.transformControls.setSize(0.75);
+    this.transformControls.setSize(0.48);
     this.transformControls.enabled = false;
+    this.simplifyGizmo();
     this.transformHelper = this.transformControls.getHelper();
     this.transformHelper.visible = false;
     this.group.add(this.transformHelper);
@@ -504,11 +537,162 @@ export class SetupTools {
 
     this.transformControls.addEventListener('objectChange', () => {
       if (!this.attached) return;
-      const now = performance.now();
-      if (now - this.lastDragEmitMs < 50) return;
-      this.lastDragEmitMs = now;
+      // Local-only update every change (no bridge spam during drag; commit fires on release)
       this.emitCurrentTransform(false, true);
     });
+
+    this.onBodyDownBound = (ev) => this.handleBodyPointerDown(ev);
+    this.onBodyMoveBound = (ev) => this.handleBodyPointerMove(ev);
+    this.onBodyUpBound = (ev) => this.handleBodyPointerUp(ev);
+    this.domElement.addEventListener('pointerdown', this.onBodyDownBound, {
+      capture: true,
+    });
+    window.addEventListener('pointermove', this.onBodyMoveBound);
+    window.addEventListener('pointerup', this.onBodyUpBound);
+    window.addEventListener('pointercancel', this.onBodyUpBound);
+  }
+
+  /**
+   * Strips clutter from Three.js TransformControls:
+   * - Move: keeps only X/Z floor arrows and a single +Y height arrow (no plane squares, no center octahedron).
+   * - Rotate: keeps only Y yaw ring (and X tilt ring when enabled for tilted/upright trusses; no Z/E/XYZE rings).
+   * - Helpers: removes all infinite axis/start/end/delta guide lines.
+   */
+  private simplifyGizmo(): void {
+    const tc = this.transformControls as unknown as {
+      _gizmo?: {
+        gizmo?: Record<string, THREE.Object3D>;
+        picker?: Record<string, THREE.Object3D>;
+        helper?: Record<string, THREE.Object3D>;
+      };
+    };
+    const g = tc._gizmo;
+    if (!g) return;
+
+    const filterGroup = (
+      group: THREE.Object3D | undefined,
+      keepNames: Set<string>,
+      dropDownY = false
+    ) => {
+      if (!group) return;
+      for (let i = group.children.length - 1; i >= 0; i--) {
+        const child = group.children[i];
+        if (!keepNames.has(child.name)) {
+          group.remove(child);
+          continue;
+        }
+        if (dropDownY && child.name === 'Y' && child.position.y < -0.1) {
+          group.remove(child);
+        }
+      }
+    };
+
+    const moveKeep = new Set(['X', 'Y', 'Z']);
+    filterGroup(g.gizmo?.translate, moveKeep, true);
+    filterGroup(g.picker?.translate, moveKeep, true);
+    g.helper?.translate?.clear();
+
+    const rotKeep = new Set(['X', 'Y']);
+    filterGroup(g.gizmo?.rotate, rotKeep, false);
+    filterGroup(g.picker?.rotate, rotKeep, false);
+    g.helper?.rotate?.clear();
+  }
+
+  private getPointerRay(ev: PointerEvent): THREE.Ray {
+    const rect = this.domElement.getBoundingClientRect();
+    this.bodyNdc.x =
+      rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0;
+    this.bodyNdc.y =
+      rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+    this.bodyRaycaster.setFromCamera(this.bodyNdc, this.camera);
+    return this.bodyRaycaster.ray;
+  }
+
+  private handleBodyPointerDown(ev: PointerEvent): void {
+    if (
+      this.mode !== 'setup' ||
+      !this.attached ||
+      ev.button !== 0 ||
+      ev.shiftKey ||
+      ev.ctrlKey ||
+      ev.altKey ||
+      ev.metaKey ||
+      this.isDragging
+    ) {
+      return;
+    }
+    // Let gizmo handles win whenever pointer is over an arrow or ring
+    if (this.transformControls.axis !== null) return;
+
+    const obj = this.getAttachedObject3D();
+    if (!obj) return;
+
+    const ray = this.getPointerRay(ev);
+    const hits = this.bodyRaycaster.intersectObject(obj, true);
+    if (hits.length === 0) return;
+
+    const planeY = obj.position.y;
+    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -planeY);
+    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
+
+    // Prevent OrbitControls from hijacking a direct floor-slide drag on the selected body
+    ev.stopImmediatePropagation();
+    try {
+      this.domElement.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors in restricted frames
+    }
+
+    this.bodyDrag = {
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      planeY,
+      offsetX: obj.position.x - this.dragHit.x,
+      offsetZ: obj.position.z - this.dragHit.z,
+      active: false,
+    };
+  }
+
+  private handleBodyPointerMove(ev: PointerEvent): void {
+    const drag = this.bodyDrag;
+    if (!drag || ev.pointerId !== drag.pointerId || !this.attached) return;
+
+    if (!drag.active) {
+      if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < 4) {
+        return;
+      }
+      drag.active = true;
+      this.isDragging = true;
+      this.transformControls.enabled = false;
+      this.domElement.style.cursor = 'grabbing';
+      this.callbacks.onDraggingChanged(true);
+    }
+
+    const obj = this.getAttachedObject3D();
+    if (!obj) return;
+
+    const ray = this.getPointerRay(ev);
+    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -drag.planeY);
+    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
+
+    obj.position.x = this.dragHit.x + drag.offsetX;
+    obj.position.z = this.dragHit.z + drag.offsetZ;
+    this.emitCurrentTransform(false, true);
+  }
+
+  private handleBodyPointerUp(ev: PointerEvent): void {
+    const drag = this.bodyDrag;
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    this.bodyDrag = null;
+    if (!drag.active) return;
+
+    this.isDragging = false;
+    this.domElement.style.cursor = '';
+    this.syncGizmoState();
+    this.emitCurrentTransform(true, true);
+    this.callbacks.onTransformReadout?.(null);
+    this.callbacks.onDraggingChanged(false);
   }
 
   public setVenueContext(room: RoomSpec, trusses: TrussSpec[]): void {
@@ -672,6 +856,12 @@ export class SetupTools {
   }
 
   public dispose(): void {
+    this.domElement.removeEventListener('pointerdown', this.onBodyDownBound, {
+      capture: true,
+    });
+    window.removeEventListener('pointermove', this.onBodyMoveBound);
+    window.removeEventListener('pointerup', this.onBodyUpBound);
+    window.removeEventListener('pointercancel', this.onBodyUpBound);
     this.transformControls.detach();
     this.transformControls.dispose();
     this.ghostGroup.clear();
@@ -689,6 +879,18 @@ export class SetupTools {
     if (active && this.attached) {
       const obj = this.getAttachedObject3D()!;
       this.transformControls.attach(obj);
+      if (this.tool === 'rotate') {
+        const allowTilt =
+          this.attached.kind === 'structure' &&
+          isTiltedOrUprightStructure(this.attached.spec);
+        this.transformControls.showX = allowTilt;
+        this.transformControls.showY = true;
+        this.transformControls.showZ = false;
+      } else {
+        this.transformControls.showX = true;
+        this.transformControls.showY = true;
+        this.transformControls.showZ = true;
+      }
       this.transformHelper.visible = true;
       this.transformControls.enabled = true;
     } else {
@@ -761,6 +963,14 @@ export class SetupTools {
 
     if (this.attached.kind === 'structure') {
       const { group, spec, structureId } = this.attached;
+      const prevPosition: Vec3 = [
+        spec.position[0],
+        spec.position[1],
+        spec.position[2],
+      ];
+      const prevRotation: Quaternion = spec.rotation
+        ? [spec.rotation[0], spec.rotation[1], spec.rotation[2], spec.rotation[3]]
+        : [0, 0, 0, 1];
       const p = group.position;
       let position: Vec3 = [p.x, p.y, p.z];
       let snapLabel: string | undefined;
@@ -799,6 +1009,8 @@ export class SetupTools {
         structureId,
         position,
         rotation: rot,
+        prevPosition,
+        prevRotation,
         commit,
       });
 

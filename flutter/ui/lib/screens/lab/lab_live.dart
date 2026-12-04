@@ -174,7 +174,7 @@ class _TileViewState extends State<TileView> {
         ? Sx.accent
         : Sx.line;
     // The button's own color from live.ini: show data, the same in both themes.
-    final own = t.color < 0 ? null : Color(0xFF000000 | (t.color & 0xFFFFFF));
+    final own = buttonStripe(t.color, t.title, t.file);
     Widget box = Container(
       width: widget.width,
       decoration: BoxDecoration(
@@ -590,4 +590,15 @@ class FadersCard extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A Player button's own stripe colour from live.ini, or null for the plain
+/// stripe. ShowXpress writes pure white for a button nobody coloured, so pure
+/// white only counts on a white scene (WHITE, BLINDER WHITE...); every other
+/// plain button gets the same stripe as SX Studio's own buttons.
+Color? buttonStripe(int color, String title, String file) {
+  if (color < 0) return null;
+  final rgb = color & 0xFFFFFF;
+  if (rgb == 0xFFFFFF && !'$title $file'.toUpperCase().contains('WHITE')) return null;
+  return Color(0xFF000000 | rgb);
 }

@@ -27,6 +27,7 @@ import 'show_file.dart';
 import 'fixture_list.dart';
 import 'cues.dart';
 import 'effects.dart';
+import 'presets.dart';
 import 'fixture_library.dart';
 import 'viz.dart';
 import 'viz_window.dart';
@@ -61,6 +62,7 @@ void registerRoutes(Engine e) {
   registerShowFileRoutes(e);
   registerFixtureListRoutes(e);
   registerEffectsRoutes(e);
+  registerPresetRoutes(e);
   registerCuesRoutes(e);
   registerFixtureLibraryRoutes(e);
   registerVizRoutes(e);

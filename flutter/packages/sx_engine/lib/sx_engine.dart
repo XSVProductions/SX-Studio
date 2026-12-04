@@ -46,6 +46,7 @@ export 'src/tools/color.dart';
 export 'src/tools/looks.dart';
 export 'src/tools/cues.dart';
 export 'src/tools/effects.dart';
+export 'src/tools/presets.dart';
 export 'src/tools/gdrive.dart';
 export 'src/system/laptop.dart';
 export 'src/tools/apc.dart';

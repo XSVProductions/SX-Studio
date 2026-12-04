@@ -1,5 +1,7 @@
 import 'package:sx_api/sx_api.dart';
 
+import '../../audio/music_runner.dart';
+import '../../player/player_links.dart';
 import '../../settings/open_on_computer.dart';
 import '../../settings/update_check.dart';
 import '../../settings/update_install.dart';
@@ -12,6 +14,7 @@ void registerUpdateRoutes(Engine e) {
   e.provide(UpdateChecker(current: e.config.appVersion));
   if (e.config.appExe case final exe?) e.provide(UpdateInstaller(appExe: exe));
   UpdateChecker checker() => e.find<UpdateChecker>()!;
+  var installing = false;
 
   e.api.get('/api/update', (req) => checker().check(fresh: req.query['fresh'] != null));
 
@@ -23,9 +26,23 @@ void registerUpdateRoutes(Engine e) {
     if (!u.ok || !u.newer || !u.asset.startsWith('https://github.com/')) return const ToolResult.failed('No newer version found on GitHub.');
     final installer = e.find<UpdateInstaller>();
     if (installer != null) {
-      await installer.download(u);
-      e.lifetime.quitFor(QuitReason.update);
-      return const ToolResult(ok: true, extra: {'restarting': true});
+      if (installing || e.lifetime.quit) return const ToolResult.failed('An update is already in progress.');
+      installing = true;
+      try {
+        await installer.download(u);
+        if (e.dmx.busy || e.liveHold.on || e.find<PlayerAutoShowLink>()?.running == true || e.find<MusicRunner>()?.running == true) {
+          installer.discard();
+          return const ToolResult.failed('Stop live output and Auto Show before installing the update.');
+        }
+        if (e.queue.hasWork) {
+          installer.discard();
+          return const ToolResult.failed('Finish or cancel the waiting ShowXpress saves before installing the update.');
+        }
+        e.lifetime.quitFor(QuitReason.update);
+        return const ToolResult(ok: true, extra: {'restarting': true});
+      } finally {
+        installing = false;
+      }
     }
     // The engine on its own (development) has no installed app to replace, so
     // the release page opens in the browser instead.

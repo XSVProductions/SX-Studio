@@ -493,10 +493,27 @@ void main() {
     sx.running = true;
     expect((await call('/api/show-file/put-back', {}))['error'], startsWith('ShowXpress is OPEN'));
     sx.running = false;
-    info = ShowFileInfo.fromJson(await call('/api/show-file/put-back', {}));
-    expect(info.message, 'Put the show file copy back into 1 file.');
+    final restore = await call('/api/show-file/put-back/preview');
+    final restored = {
+      'revision': restore['revision'],
+      'files': ['scenes/RED.scex'],
+    };
+    expect((await call('/api/show-file/put-back', {...restored, 'revision': 'stale'}))['ok'], isFalse);
+    info = ShowFileInfo.fromJson(await call('/api/show-file/put-back', restored));
+    expect(info.message, 'Put the show file copy back into 1 file. scenes/RED.scex');
+    expect(info.canUndoRestore, isTrue);
     expect(red.readAsBytesSync(), redBytes);
     expect(info.pending, isEmpty);
+    final undo = await call('/api/show-file/undo-restore/preview');
+    final undone = ShowFileInfo.fromJson(
+      await call('/api/show-file/undo-restore', {
+        'revision': undo['revision'],
+        'files': ['scenes/RED.scex'],
+      }),
+    );
+    expect(red.readAsStringSync(), contains('value="90"'));
+    expect(undone.canUndoRestore, isFalse);
+    red.writeAsBytesSync(redBytes);
 
     // keep: the player plays the change within a few seconds
     red.writeAsStringSync(red.readAsStringSync().replaceFirst('value="255"', 'value="60"'));

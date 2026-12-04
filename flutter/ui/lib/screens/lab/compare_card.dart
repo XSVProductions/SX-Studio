@@ -82,7 +82,46 @@ class _CompareCardState extends State<CompareCard> {
 
   Future<void> _artNet(bool on) async {
     final client = AppScope.read(context).client;
-    await runSave(context, () => client.compareArtNet(on), busy: on ? 'Setting ShowXpress up.' : 'Putting ShowXpress back.', after: _load);
+    final CompareArtNetPreview preview;
+    try {
+      preview = await client.compareArtNetPreview(on);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+      return;
+    }
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: Sx.panel,
+        title: Text(on ? 'Enable ShowXpress Art-Net?' : 'Restore ShowXpress Art-Net settings?', style: Sx.title),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final file in preview.files) ...[
+              SelectableText(file.path, style: Sx.sub),
+              if (file.changed) ...[
+                Text('Before', style: Sx.label),
+                SelectableText(file.before.isEmpty ? 'No Art-Net settings' : file.before.join('\n')),
+                Text('After', style: Sx.label),
+                SelectableText(file.after.isEmpty ? 'No Art-Net settings' : file.after.join('\n')),
+              ] else
+                const Text('Already matches'),
+              const SizedBox(height: 12),
+            ],
+            const Text('ShowXpress must be closed. If it is open, this write waits for it to close.'),
+          ],
+        ),
+        actions: [
+          MiniButton('Cancel', onPressed: () => Navigator.pop(dialog, false)),
+          MiniButton('Write these files', primary: true, onPressed: () => Navigator.pop(dialog, true)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await runSave(context, () => client.compareArtNet(on, preview.revision), busy: on ? 'Setting ShowXpress up.' : 'Putting ShowXpress back.', after: _load);
     await _load(quiet: true);
   }
 

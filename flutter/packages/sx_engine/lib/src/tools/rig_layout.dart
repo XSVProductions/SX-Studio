@@ -462,11 +462,13 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
 ///
 /// With [places] (the Room layout grid), those heads are first moved to their
 /// spot in the 2D view and their height is kept for the 3D view.
+/// [roughHeads] clears linked measurements so those heads only join all-head steps.
 ({String out, Set<String> scenes}) rigLayoutApply(
   ShowEnv env,
   List<String> heads, {
   List<HeadPlace>? places,
   Map<String, VizVec> positionsFeet = const {},
+  Set<String> roughHeads = const {},
   RigWrites? journal,
 }) {
   env.requireSxClosed();
@@ -486,6 +488,10 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
   final twoPath = env.path('Editor/2DView/fixtures.ini');
   final two = File(twoPath).existsSync() ? _Ini.read(twoPath) : null;
   final heights = Map.of(state.heights);
+  for (final m in movers.where((m) => roughHeads.contains(m.id))) {
+    if (two?.get(m.name, 'Position') != null) two!.set(m.name, 'Position', null);
+    heights.remove(m.id);
+  }
   var placedNow = 0;
   if (places != null && places.isNotEmpty) {
     if (two == null) throw ToolError('The show has no 2D view yet (open the 2D view in ShowXpress once). NOTHING was changed.');
@@ -630,6 +636,13 @@ Set<String> layoutSceneFiles(ShowEnv env) => {
           ]);
         }
         back++;
+      }
+      if (roughHeads.contains(m.id)) {
+        if (three.get(m.id, 'Position') != null) {
+          three.set(m.id, 'Position', null);
+          moved++;
+        }
+        continue;
       }
       final p = at[m.id];
       final feet = positionsFeet[m.id];

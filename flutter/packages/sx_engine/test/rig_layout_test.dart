@@ -358,6 +358,26 @@ void main() {
     expect(read('3DView/fixtures.ini'), contains('Position = 5.00,10.00,0.00'));
     expect((await client.rigPlaces()).first.positionFeet, (x: 5.0, y: 10.0, z: 0.0));
     expect(read('fixtures.ini'), fixtures);
+
+    final placed = VizVenue.fromJson((await client.vizVenue(venueId)).obj('venue'));
+    final measuredRig = placed.rigs.single;
+    final rough = VizVenue(
+      venueId,
+      placed.name,
+      placed.revision,
+      placed.room,
+      placed.structures,
+      [
+        VizRig(measuredRig.id, measuredRig.name, measuredRig.patchBinding, {...measuredRig.placements}..remove(first)),
+      ],
+      placed.focusPoints,
+      placed.cameras,
+    );
+    await client.saveVizVenue(rough, placed.revision);
+    final firstPlace = (await client.rigPlaces()).first;
+    expect((firstPlace.x, firstPlace.y, firstPlace.positionFeet), (null, null, null));
+    expect(_lit(read('scenes/BEAT LEFT RIGHT.scex')).expand((step) => step), isNot(contains(1)));
+    expect(read('fixtures.ini'), fixtures);
   });
 }
 

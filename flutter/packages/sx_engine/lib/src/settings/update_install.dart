@@ -99,6 +99,9 @@ class UpdateInstaller {
     _ready = (path: installer.path, args: entry.args);
   }
 
+  /// Disarms a verified download if the app cannot safely quit to install it.
+  void discard() => _ready = null;
+
   /// Starts the installer [download] saved, once. Call it after SX Studio
   /// has stopped. Does nothing when there is none.
   Future<void> launch() async {

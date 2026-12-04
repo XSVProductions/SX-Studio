@@ -2,8 +2,27 @@ import 'client.dart';
 import 'json.dart';
 import 'lab.dart';
 
-/// The tab ids the settings know, in the old app's default order.
-const settingsTabIds = ['rt', 'aim', 'color', 'pre', 'lab', 'auto', 'rig', 'skip', 'apc', 'apc40', 'speed', 'scene', 'move', 'look', 'health'];
+/// The tab ids the settings know, in the app's default order.
+const settingsTabIds = [
+  'rt',
+  'aim',
+  'color',
+  'pre',
+  'lab',
+  'auto',
+  'fx',
+  'cues',
+  'viz',
+  'rig',
+  'skip',
+  'apc',
+  'apc40',
+  'speed',
+  'scene',
+  'move',
+  'look',
+  'health',
+];
 
 /// SX Studio's own settings (`settings.json` in the settings folder). The
 /// laptop, phones and tablets share the tab layout.

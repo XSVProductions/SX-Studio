@@ -69,6 +69,8 @@ void main() {
       await tester.tap(find.text('Open editor'));
       await tester.pumpAndSettle();
       final confirm = find.widgetWithText(FilledButton, 'Confirm mark');
+      expect(confirm, findsOneWidget);
+      expect(find.byType(FilterChip), findsNothing);
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
       events.add({
         'type': 'aim.target',
@@ -92,6 +94,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(previews.last['target'], [0, 0, 2]);
       expect(previews.last['offsetM'], [.15, 0, 0]);
+      events.add({'type': 'aim.calibration', 'action': 'confirm'});
+      await tester.pumpAndSettle();
+      expect(confirm, findsOneWidget);
       await tester.tap(confirm);
       await tester.pumpAndSettle();
       expect(saves, isEmpty);

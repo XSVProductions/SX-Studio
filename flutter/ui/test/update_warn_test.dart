@@ -9,7 +9,7 @@ import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/settings/update_card.dart';
 import 'package:sx_studio/theme.dart';
 
-/// Updating closes SX Studio, which stops the SX Player: the confirm says so.
+/// An update waits until the show is idle.
 void main() {
   Future<AppState> pump(WidgetTester tester, {required bool play}) async {
     final client = SxClient(
@@ -48,12 +48,12 @@ void main() {
     return app;
   }
 
-  testWidgets('while the SX Player plays, Update warns the room goes dark', (tester) async {
+  testWidgets('while the SX Player plays, Update asks the operator to stop output', (tester) async {
     final app = await pump(tester, play: true);
-    expect(find.text('Update to version 2.1.0?'), findsOneWidget);
-    expect(find.textContaining('Updating closes SX Studio for a moment, which stops it, and the room goes dark'), findsOneWidget);
-    expect(find.text('Update anyway'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('Update to version 2.1.0?'), findsNothing);
+    expect(find.text('Stop live output and Auto Show before installing the update.'), findsOneWidget);
+    expect(find.text('Update anyway'), findsNothing);
+    await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
     app.dispose();

@@ -2,6 +2,7 @@ import '../../audio/music_runner.dart';
 import '../../compare/compare_runner.dart';
 import '../../compare/sx_artnet.dart';
 import '../../player/player_links.dart';
+import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
 import '../../sx/sx_remote.dart';
 import '../api.dart';
@@ -32,10 +33,18 @@ void registerCompareRoutes(Engine e) {
 
   e.api.get('/api/compare', (req) => runner.info().toJson());
 
+  e.api.get('/api/compare/artnet/preview', (req) {
+    final plan = sxArtNetPlan(e.show(), e.settingsFolder, on: req.query['on'] == 'true');
+    return {'ok': true, 'revision': plan.revision, 'files': plan.files};
+  });
+
   e.api.post('/api/compare/artnet', queue: Queueable('ShowXpress Art-Net', detail: (b) => psTruthy(b['on']) ? 'on' : 'put back'), (req) {
     final env = e.show();
-    final report = psTruthy(req.body['on']) ? sxArtNetOn(env, e.settingsFolder) : sxArtNetPutBack(env, e.settingsFolder);
-    return {...runner.info().toJson(), 'out': report};
+    env.requireSxClosed();
+    final plan = sxArtNetPlan(env, e.settingsFolder, on: psTruthy(req.body['on']));
+    if (req.body['revision'] != plan.revision) throw ToolError('The Art-Net changes or show changed. Review both files again.');
+    applyFileEdits(plan.edits);
+    return {...runner.info().toJson(), 'out': plan.out};
   });
 
   e.api.post('/api/compare/start', (req) async {

@@ -135,12 +135,15 @@ void main() {
     ..remove('backup')
     ..remove('settings');
 
-  /// The settings an import answers, without the APC40 tab, which only the
-  /// old app has until that tab is merged.
+  /// Compare the legacy tab order. The Flutter-only tabs are checked by the
+  /// settings round-trip test, and this fixture carries no APC40 layout.
   Object? settingsOf(Json r) {
     final s = r['settings'];
     if (s is! Map) return null;
-    return {...s, 'tabOrder': (s['tabOrder'] as List).where((t) => t != 'apc40').toList()};
+    return {
+      ...s,
+      'tabOrder': (s['tabOrder'] as List).where((t) => !const {'apc40', 'fx', 'cues', 'viz'}.contains(t)).toList(),
+    };
   }
 
   test('a file the old app exports imports into the port with the same result', () async {

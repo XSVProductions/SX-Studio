@@ -271,6 +271,10 @@ export interface ViewOptionsPayload {
   lineMode?: boolean;
   showPeople?: boolean;
   crowdDensity?: CrowdDensityPreset | number;
+  hideWebControls?: {
+    haze?: boolean;
+    aim?: boolean;
+  };
 }
 
 export interface ViewOptionsMessage extends ViewOptionsPayload {
@@ -375,6 +379,7 @@ export interface AimSetMessage {
   mode?: AimInteractionMode;
   label?: string;
   nudgeStepM?: number;
+  calibrationActions?: 'web' | 'host';
 }
 
 export interface MediaSnapshotMessage {
@@ -646,6 +651,15 @@ export interface StructureTransformMessage {
   commit?: boolean;
 }
 
+export interface ViewStateMessage {
+  type: 'view.state';
+  hazePreset: HazePreset;
+  haze: number;
+  aimEnabled: boolean;
+  mode: VizMode;
+  tool: SetupToolKind;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -657,6 +671,7 @@ export type OutboundMessage =
   | StreamTicketNeededMessage
   | StreamStatusMessage
   | ViewHazeMessage
+  | ViewStateMessage
   | AimTargetMessage
   | AimCalibrationMessage
   | MediaExportMessage

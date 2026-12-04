@@ -2157,6 +2157,7 @@ class VizApp {
         this.beams.group,
         this.rig.group,
         this.venue.getSetupGuidesGroup(),
+        ...this.venue.getNonShadowObjects(),
       ];
       if (this.floorReflector) {
         hideDuringShadow.push(this.floorReflector.mesh);

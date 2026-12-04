@@ -8,10 +8,44 @@ import 'package:sx_engine/src/sx/sx_remote.dart';
 import 'package:test/test.dart';
 
 import '../fake_sx_remote.dart';
+import 'edm_track.dart';
+import 'music_detector_test.dart' show run;
 
 const _mapping = DropSxSettings(colour1: {'Colours': 'Rose', 'Washes': 'Rose wash'}, colour2: {'Colours': 'Blue'}, look: 'Fan', flash: 'White hit');
 
 void main() {
+  test('replays detector events recorded from the test track through both lighting paths', () async {
+    final track = EdmTrack.main();
+    final recorded = run(track.y, track.fs);
+    final session = _Session([
+      ButtonOnAir('Playing', 'Scenes', true),
+      ButtonOnAir('Rose', 'Colours', false),
+      ButtonOnAir('Fan', 'Looks', false),
+      ButtonOnAir('White hit', 'Flash', false),
+    ]);
+    var now = 0.0;
+    final output = ShowXpressDrop(connect: () async => (session: session, error: ''), canSend: () => true, now: () => now)
+      ..configure(
+        const DropSettings(
+          on: true,
+          sx: DropSxSettings(colour1: {'Colours': 'Rose'}, look: 'Fan', flash: 'White hit'),
+        ),
+      );
+    final legacy = MusicActions(const MusicSettings());
+    final legacyOutput = <String>[];
+    for (final event in recorded) {
+      now = event.t;
+      output.event(event);
+      legacyOutput.addAll(legacy.event(event, now));
+      await output.step();
+    }
+    expect(legacyOutput, contains(MusicActions.btnMsg('AUTO DROP', true)));
+    expect(session.sent.where((line) => line == 'BUTTON_PRESS|Fan'), hasLength(1));
+    expect(session.sent, containsAllInOrder(['BUTTON_PRESS|Fan', 'BUTTON_PRESS|White hit', 'BUTTON_RELEASE|White hit', 'BUTTON_RELEASE|Fan']));
+    await output.stop();
+    expect(session.list.where((b) => b.pressed).map((b) => b.title), ['Playing']);
+  });
+
   test('a detector trace plays palette, hit and hold without touching legacy titles or the running scene', () async {
     final remote = await FakeSxRemote.start(password: 'test');
     addTearDown(remote.close);
@@ -115,7 +149,13 @@ class _Session implements ButtonSession {
   bool closed = false;
 
   @override
-  Future<void> send(List<String> cmds) async => sent.addAll(cmds);
+  Future<void> send(List<String> cmds) async {
+    sent.addAll(cmds);
+    for (final cmd in cmds) {
+      final [command, title] = cmd.split('|');
+      list.firstWhere((b) => b.title == title).pressed = command == 'BUTTON_PRESS';
+    }
+  }
 
   @override
   Future<void> close() async => closed = true;

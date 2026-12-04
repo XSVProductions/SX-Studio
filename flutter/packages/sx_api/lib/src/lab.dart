@@ -1,5 +1,6 @@
 import 'client.dart';
 import 'json.dart';
+import 'player_grid.dart';
 import 'speed.dart';
 
 // SX Player (tab id `lab`). Shapes come from the old server, `src/df_aim_gui.ps1`:
@@ -590,7 +591,15 @@ class PlayerPage {
 /// Get-PlayerLayout). Page ids are the show's page numbers as text, or a
 /// player page's `x<n>`.
 class PlayerLayout {
-  const PlayerLayout({this.pages = const [], this.order = const {}, this.hidden = const [], this.collapsed = const [], this.custom = const []});
+  const PlayerLayout({
+    this.pages = const [],
+    this.order = const {},
+    this.hidden = const [],
+    this.collapsed = const [],
+    this.custom = const [],
+    this.desktop,
+    this.phone,
+  });
 
   factory PlayerLayout.fromJson(Json j) => PlayerLayout(
     pages: j.strList('pages'),
@@ -598,6 +607,8 @@ class PlayerLayout {
     hidden: j.strList('hidden'),
     collapsed: j.strList('collapsed'),
     custom: j.list('custom', PlayerPage.fromJson),
+    desktop: j.objOrNull('desktop') == null ? null : PlayerGrid.fromJson(j.obj('desktop'), phone: false),
+    phone: j.objOrNull('phone') == null ? null : PlayerGrid.fromJson(j.obj('phone'), phone: true),
   );
 
   /// Page order. Pages not in it follow, show pages by number, then player pages.
@@ -608,15 +619,25 @@ class PlayerLayout {
   final List<String> hidden;
   final List<String> collapsed;
   final List<PlayerPage> custom;
+  final PlayerGrid? desktop, phone;
 
-  PlayerLayout copyWith({List<String>? pages, Map<String, List<String>>? order, List<String>? hidden, List<String>? collapsed, List<PlayerPage>? custom}) =>
-      PlayerLayout(
-        pages: pages ?? this.pages,
-        order: order ?? this.order,
-        hidden: hidden ?? this.hidden,
-        collapsed: collapsed ?? this.collapsed,
-        custom: custom ?? this.custom,
-      );
+  PlayerLayout copyWith({
+    List<String>? pages,
+    Map<String, List<String>>? order,
+    List<String>? hidden,
+    List<String>? collapsed,
+    List<PlayerPage>? custom,
+    PlayerGrid? desktop,
+    PlayerGrid? phone,
+  }) => PlayerLayout(
+    pages: pages ?? this.pages,
+    order: order ?? this.order,
+    hidden: hidden ?? this.hidden,
+    collapsed: collapsed ?? this.collapsed,
+    custom: custom ?? this.custom,
+    desktop: desktop ?? this.desktop,
+    phone: phone ?? this.phone,
+  );
 
   Json toJson() => {
     'pages': pages,
@@ -624,10 +645,16 @@ class PlayerLayout {
     'hidden': hidden,
     'collapsed': collapsed,
     'custom': [for (final c in custom) c.toJson()],
+    if (desktop != null || phone != null) 'version': 2,
+    'desktop': ?desktop?.toJson(),
+    'phone': ?phone?.toJson(),
   };
 }
 
 extension LabApi on SxClient {
+  Future<PlayerLayout> savePlayerGrid(PlayerGrid grid, {required bool phone}) =>
+      post('/api/settings/player-grid', {'profile': phone ? 'phone' : 'desktop', 'grid': grid.toJson()}, (j) => PlayerLayout.fromJson(j.obj('layout')));
+
   /// The board. A show that can't be read throws with the reason.
   Future<LabBoard> lab() => get('/api/lab', LabBoard.fromJson);
 

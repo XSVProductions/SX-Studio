@@ -118,6 +118,9 @@ class Script {
           'ok': true,
           'settings': {'playerLayout': layout},
         };
+      case '/api/settings/player-grid':
+        layout = {...layout, 'version': 2, body['profile']! as String: body['grid']};
+        j = {'ok': true, 'layout': layout};
       case '/api/lab/status':
         j = {'ok': true, 'running': running, 'status': running ? status : null, 'event': event, if (handAt.isNotEmpty) 'handAt': handAt};
       case '/api/lab/handat':

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/screens/viz/live_viz_dock.dart';
 import 'package:sx_studio/screens/viz/viz_host.dart';
 
@@ -70,6 +71,29 @@ void main() {
     harness.app.setVizPoppedOut(false);
     await tester.pump();
     expect(dock, findsOneWidget);
+    await harness.end();
+  });
+
+  testWidgets('a grid places the dock in its section and exposes pause and quality', (tester) async {
+    const layout = PlayerLayout(
+      desktop: PlayerGrid(12, [
+        PlayerGridSection(id: '1', w: 8, h: 4, cells: {'page1_button1': (row: 0, col: 0)}),
+        PlayerGridSection(id: 'widget_3d', x: 8, w: 4, h: 6),
+      ]),
+    );
+    final harness = await pumpLab(tester, Script()..layout = layout.toJson());
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(dock).dy, closeTo(tester.getTopLeft(board).dy, 24));
+    expect(tester.getTopLeft(dock).dx, greaterThan(tester.getTopRight(board).dx));
+    expect(find.text('Quality Auto'), findsOneWidget);
+    await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.text('Resume'), findsOneWidget);
+    expect(dock, findsOneWidget);
+    harness.app.setVizPoppedOut(true);
+    await tester.pumpAndSettle();
+    expect(dock, findsNothing);
     await harness.end();
   });
 }

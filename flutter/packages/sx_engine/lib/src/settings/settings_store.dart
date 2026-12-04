@@ -158,6 +158,9 @@ Json cleanPlayerLayout(Object? v) {
     'hidden': pageList(_prop(v, 'hidden')),
     'collapsed': pageList(_prop(v, 'collapsed')),
     'custom': _firstPerId(custom),
+    if (_prop(v, 'desktop') is Json || _prop(v, 'phone') is Json) 'version': 2,
+    if (_prop(v, 'desktop') case final Json desktop) 'desktop': PlayerGrid.fromJson(desktop, phone: false).toJson(),
+    if (_prop(v, 'phone') case final Json phone) 'phone': PlayerGrid.fromJson(phone, phone: true).toJson(),
   };
 }
 
@@ -234,12 +237,22 @@ class SettingsStore {
 
   /// Applies a `/api/settings/set` body and saves. A phone may change the
   /// tabs and the player layout only. Answers the settings as saved.
-  SxSettings apply(Json body, {required bool fromPhone}) {
+  SxSettings apply(Json body, {required bool fromPhone, bool keepPlayerGrid = false}) {
     final st = readRaw();
     if (_prop(body, 'tabOrder') != null) st['tabOrder'] = _psList(_prop(body, 'tabOrder')).map(_psStr).toList();
     if (_prop(body, 'tabHidden') != null) st['tabHidden'] = _psList(_prop(body, 'tabHidden')).map(_psStr).toList();
     if (_prop(body, 'tabNames') != null) st['tabNames'] = cleanTabNames(_prop(body, 'tabNames'));
-    if (_prop(body, 'playerLayout') != null) st['playerLayout'] = cleanPlayerLayout(_prop(body, 'playerLayout'));
+    if (_prop(body, 'playerLayout') != null) {
+      final cleaned = cleanPlayerLayout(_prop(body, 'playerLayout'));
+      if (keepPlayerGrid) {
+        final current = st.obj('playerLayout');
+        for (final key in ['desktop', 'phone', 'version']) {
+          cleaned.remove(key);
+          if (current.containsKey(key)) cleaned[key] = current[key];
+        }
+      }
+      st['playerLayout'] = cleaned;
+    }
     if (!fromPhone) {
       if (_prop(body, 'reopen') != null) st['reopen'] = _psBool(_prop(body, 'reopen'));
       if (_prop(body, 'autoUpd') != null) st['autoUpd'] = _psBool(_prop(body, 'autoUpd'));

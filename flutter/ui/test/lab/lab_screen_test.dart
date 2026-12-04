@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sx_studio/screens/lab/hand_later.dart';
 import 'package:sx_studio/screens/lab/lab_live.dart';
 import 'package:sx_studio/screens/lab/lab_screen.dart';
-import 'package:sx_studio/widgets/sx_widgets.dart';
 
 import 'lab_fixture.dart';
 
@@ -501,6 +500,8 @@ void main() {
     final h = await pumpLab(t, s, width: 380);
     expect(t.takeException(), isNull);
     expect(find.textContaining('Show check: 1 problem in the show'), findsOneWidget);
+    expect(find.text('Master'), findsOneWidget);
+    expect(find.text('Blackout'), findsOneWidget);
     // Two tiles side by side.
     final a = t.getTopLeft(find.text('RED'));
     final b = t.getTopLeft(find.text('RAINBOW CHASE'));
@@ -534,7 +535,7 @@ void main() {
     expect(y('MOVEMENTS'), lessThan(y('COLORS')));
     expect(y('COLORS'), lessThan(y('FIRST DANCE')));
     expect(find.text('SETUP'), findsNothing);
-    expect(find.text('1 page is hidden. Press Arrange to show it again.'), findsOneWidget);
+    expect(find.text('1 page is hidden. Use Edit layout to show it again.'), findsOneWidget);
     expect(t.getTopLeft(find.text('RAINBOW CHASE')).dx, lessThan(t.getTopLeft(find.text('RED')).dx));
     expect(find.text('scene file missing'), findsNWidgets(2), reason: "a player page's button whose file is gone");
     await h.end();
@@ -559,115 +560,74 @@ void main() {
     await h.end();
   });
 
-  testWidgets('Arrange: hide a page, move a page, make a player page with copies', (t) async {
+  testWidgets('desktop edit layout hides a section and preserves custom page buttons on save', (t) async {
     final s = Script();
     final h = await pumpLab(t, s);
-    await t.tap(find.text('Arrange'));
-    await t.pump();
-
-    // Hide SETUP. It stays on screen, marked, while arranging.
-    await t.tap(find.widgetWithText(MiniButton, 'Hide').at(2));
-    await t.pump();
-    await t.pump();
-    expect(s.layout['hidden'], ['3']);
-    expect(find.text('HIDDEN'), findsOneWidget);
-
-    // MOVEMENTS up above COLORS.
-    await t.tap(find.byIcon(Icons.arrow_drop_up).at(1));
-    await t.pump();
-    await t.pump();
-    expect(s.layout['pages'], ['2', '1', '3']);
-    expect(s.layout['order'], {
-      '2': ['page2_button1', 'page2_button2'],
-      '1': ['page1_button1', 'page1_button2', 'page1_button3'],
-      '3': ['page3_button1'],
-    });
-
-    // A new page, with a show button and a file no button plays.
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final section = find.byKey(const ValueKey('3'));
+    await t.tap(find.descendant(of: section, matching: find.text('Hide')));
+    await t.pumpAndSettle();
+    expect(s.layout['desktop'], isNull);
     await t.tap(find.text('New page'));
-    await t.pump();
+    await t.pumpAndSettle();
     await t.enterText(find.byType(TextField).last, '  First <dance>  ');
     await confirm(t, 'Make the page');
-    await t.pump();
-    await t.pump();
-    expect(find.text('Add buttons to First dance'), findsOneWidget);
+    await t.pumpAndSettle();
     await t.tap(find.text('RAINBOW CHASE').last);
     await t.enterText(find.widgetWithText(TextField, 'Search'), 'spare');
     await t.pump();
-    expect(find.text('RED'), findsOneWidget, reason: 'only the board behind the dialog');
     await t.tap(find.text('SPARE BLUE'));
     await t.pump();
     await confirm(t, 'Add');
-    await t.pump();
-    await t.pump();
+    await t.pumpAndSettle();
     final custom = (s.layout['custom']! as List).single as Map;
     expect(custom['id'], 'x1');
     expect(custom['name'], 'First dance');
-    expect(custom['buttons'], [
-      {'id': 'x1_b1', 'title': 'RAINBOW CHASE', 'file': 'RAINBOW CHASE.scex', 'fader': 3, 'bpm': true, 'flash': true, 'beats': 0.25, 'color': -1},
-      {'id': 'x1_b2', 'title': 'SPARE BLUE', 'file': 'SPARE BLUE.scex', 'fader': 0, 'bpm': false, 'flash': false, 'beats': 1.0, 'color': -1},
-    ]);
-    expect(s.layout['pages'], ['2', '1', '3', 'x1']);
-
-    await t.tap(find.text('Done'));
-    await t.pump();
+    expect((custom['buttons']! as List).map((b) => b['id']), ['x1_b1', 'x1_b2']);
+    await t.tap(find.text('Save layout'));
+    await t.pumpAndSettle();
+    final desktop = s.layout['desktop']! as Map;
+    expect((desktop['sections']! as List).singleWhere((p) => p['id'] == '3')['hidden'], isTrue);
+    expect(s.layout['phone'], isNull);
     expect(find.text('SETUP'), findsNothing);
-    expect(find.text('FIRST DANCE'), findsOneWidget);
+    expect(find.text('First dance'), findsOneWidget);
     await h.end();
   });
 
-  testWidgets('Arrange: a button dragged into the next row of tiles lands there and is saved', (t) async {
-    final s = Script();
-    // Two tiles to a row, so COLORS is RED, RAINBOW CHASE, then GONE under RED.
-    final h = await pumpLab(t, s, width: 500);
-    await t.tap(find.text('Arrange'));
-    await t.pump();
-    final red = t.getCenter(find.text('RED'));
-    final gone = t.getRect(find.ancestor(of: find.text('GONE'), matching: find.byType(TileView)));
-    expect(gone.top, greaterThan(red.dy), reason: 'GONE is a row down');
-    final g = await t.startGesture(red, kind: PointerDeviceKind.mouse);
-    await t.pump();
-    // Onto GONE's right half: RED goes after it, into the second row.
-    await g.moveTo(Offset(red.dx, gone.center.dy));
-    await t.pump();
-    await g.moveTo(Offset(gone.center.dx + gone.width / 4, gone.center.dy));
-    await t.pump();
-    await g.up();
-    await t.pump();
-    await t.pump();
-    expect((s.layout['order']! as Map)['1'], ['page1_button2', 'page1_button3', 'page1_button1']);
-    expect(t.getTopLeft(find.text('RED')).dy, greaterThan(t.getTopLeft(find.text('GONE')).dy));
-    await h.end();
-  });
-
-  testWidgets('Arrange: a finger moves a tile after a long press, and scrolls the board without one', (t) async {
-    final s = Script();
-    // Two tiles to a row, so COLORS is RED, RAINBOW CHASE, then GONE under RED.
-    final h = await pumpLab(t, s, width: 500);
-    await t.tap(find.text('Arrange'));
-    await t.pump();
-    final red = t.getCenter(find.text('RED'));
-    final gone = t.getRect(find.ancestor(of: find.text('GONE'), matching: find.byType(TileView)));
-    expect(gone.top, greaterThan(red.dy), reason: 'GONE is a row down');
-    // a finger that moves straight away is a scroll, not a drag
-    final swipe = await t.startGesture(red);
-    await swipe.moveBy(const Offset(0, 30));
-    await t.pump();
-    await swipe.up();
-    await t.pump();
-    expect((s.layout['order'] as Map?)?['1'], isNull, reason: 'nothing moved');
-    final g = await t.startGesture(red);
-    await t.pump(kLongPressTimeout + const Duration(milliseconds: 50));
-    // Onto GONE's right half: RED goes after it, into the second row.
-    await g.moveTo(Offset(red.dx, gone.center.dy));
-    await t.pump();
-    await g.moveTo(Offset(gone.center.dx + gone.width / 4, gone.center.dy));
-    await t.pump();
-    await g.up();
-    await t.pump();
-    await t.pump();
-    expect((s.layout['order']! as Map)['1'], ['page1_button2', 'page1_button3', 'page1_button1']);
-    expect(t.getTopLeft(find.text('RED')).dy, greaterThan(t.getTopLeft(find.text('GONE')).dy));
-    await h.end();
-  });
+  for (final device in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
+    testWidgets('phone layout moves a button to an empty cell with $device and supports undo', (t) async {
+      final s = Script();
+      final h = await pumpLab(t, s, width: 390);
+      await t.tap(find.text('Edit layout'));
+      await t.pumpAndSettle();
+      final target = find.byKey(const ValueKey('cell-1-1-1'));
+      await t.ensureVisible(target);
+      await t.pumpAndSettle();
+      final from = t.getCenter(find.text('RED'));
+      final to = t.getCenter(target);
+      final drag = await t.startGesture(from, kind: device);
+      if (device == PointerDeviceKind.touch) await t.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+      await drag.moveTo(from + const Offset(12, 12));
+      await t.pump();
+      await drag.moveTo(to);
+      await t.pump();
+      await drag.up();
+      await t.pumpAndSettle();
+      expect(find.descendant(of: target, matching: find.text('RED')), findsOneWidget);
+      expect(s.posts.where((p) => p.$1 == '/api/lab/cmd'), isEmpty);
+      await t.tap(find.text('Undo'));
+      await t.pumpAndSettle();
+      expect(find.descendant(of: target, matching: find.text('RED')), findsNothing);
+      await t.tap(find.text('Redo'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Save layout'));
+      await t.pumpAndSettle();
+      final phone = s.layout['phone']! as Map;
+      final colors = (phone['sections']! as List).singleWhere((page) => page['id'] == '1');
+      expect(colors['cells']['page1_button1'], {'row': 1, 'col': 1});
+      expect(s.layout['desktop'], isNull);
+      await h.end();
+    });
+  }
 }

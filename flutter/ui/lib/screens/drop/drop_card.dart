@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
@@ -22,10 +21,12 @@ class _DropCardState extends State<DropCard> {
   late final _app = AppScope.read(context);
   DropInfo? _info;
   List<Preset> _presets = const [];
+  List<PressedOnAir> _sxButtons = const [];
   Timer? _poll;
   String _error = '';
   bool _busy = false, _loading = false;
   bool? _expanded;
+  bool _sxExpanded = false;
   int? _depth, _holdBars;
   int _request = 0;
 
@@ -56,10 +57,15 @@ class _DropCardState extends State<DropCard> {
           previous.state != next.state ||
           previous.playing != next.playing ||
           previous.blackout != next.blackout ||
-          !mapEquals(previous.settings.toJson(), next.settings.toJson())) {
+          previous.showXpress != next.showXpress ||
+          previous.sxError != next.sxError ||
+          previous.settings != next.settings) {
         setState(() {
           _info = next;
-          if (catalog) _presets = next.presets;
+          if (catalog) {
+            _presets = next.presets;
+            _sxButtons = next.sxButtons;
+          }
         });
       }
     } on ApiException {
@@ -145,6 +151,18 @@ class _DropCardState extends State<DropCard> {
                 const SizedBox(height: 10),
                 _look(info.settings),
               ],
+              const SizedBox(height: 9),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: MiniButton(
+                  _sxExpanded ? 'Hide ShowXpress buttons' : 'On ShowXpress',
+                  onPressed: () {
+                    setState(() => _sxExpanded = !_sxExpanded);
+                    if (_sxExpanded && !_busy) _load(catalog: true);
+                  },
+                ),
+              ),
+              if (_sxExpanded) ...[const SizedBox(height: 9), _showXpress(info.settings.sx)],
             ],
             ErrorBox(_error),
           ],
@@ -155,7 +173,11 @@ class _DropCardState extends State<DropCard> {
   }
 
   Widget _transport(DropInfo info, {required bool hero}) {
-    final reason = !info.playing
+    final reason = info.showXpress && !info.settings.on
+        ? 'Turn on the Drop engine to arm or fire.'
+        : info.showXpress && info.sxError.isNotEmpty
+        ? info.sxError
+        : !info.playing
         ? 'Start the SX Player to arm or fire a drop.'
         : !info.settings.on
         ? 'Turn on the Drop engine to arm or fire.'
@@ -189,6 +211,72 @@ class _DropCardState extends State<DropCard> {
             child: Text(reason, style: Sx.sub),
           ),
       ],
+    );
+  }
+
+  Widget _showXpress(DropSxSettings settings) {
+    final pages = <String, List<PressedOnAir>>{};
+    for (final b in _sxButtons) {
+      pages.putIfAbsent(b.page, () => []).add(b);
+    }
+    Future<void> save(Json choices) => _patch({'sx': choices});
+    Widget picker(String label, String value, Iterable<PressedOnAir> buttons, ValueChanged<String> onPick, {bool showPage = false}) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(label, style: Sx.sub),
+        const SizedBox(height: 3),
+        SxMenu<String>(
+          items: {'': 'No button', for (final b in buttons) b.title: showPage ? '${b.page}, ${b.title}' : b.title},
+          value: value,
+          hint: value.isEmpty ? 'No button' : '$value unavailable',
+          onPick: _busy ? null : onPick,
+        ),
+      ],
+    );
+    return _DropPanel(
+      title: 'On ShowXpress',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Pick buttons from the ShowXpress live board. Use separate pages for buttons that must play together.', style: Sx.sub),
+          if (pages.isEmpty) Text('No eligible live buttons found. Buttons need unique titles.', style: Sx.sub),
+          const SizedBox(height: 8),
+          picker('Drop look', settings.look, _sxButtons, (value) => save({'look': value}), showPage: true),
+          const SizedBox(height: 8),
+          picker('White flash', settings.flash, _sxButtons, (value) => save({'flash': value}), showPage: true),
+          for (final page in {...pages.keys, ...settings.colour1.keys, ...settings.colour2.keys}) ...[
+            const SizedBox(height: 10),
+            Text(page, style: Sx.title),
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: picker(
+                    'Colour 1',
+                    settings.colour1[page] ?? '',
+                    pages[page] ?? const [],
+                    (value) => save({
+                      'colour1': {page: value},
+                    }),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: picker(
+                    'Colour 2',
+                    settings.colour2[page] ?? '',
+                    pages[page] ?? const [],
+                    (value) => save({
+                      'colour2': {page: value},
+                    }),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 

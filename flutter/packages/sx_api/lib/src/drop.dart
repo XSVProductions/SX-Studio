@@ -1,6 +1,7 @@
 import 'client.dart';
 import 'json.dart';
 import 'presets.dart';
+import 'remote.dart';
 
 // THE ONE-COLOUR DROP ENGINE: the music detector's builds, gaps and drops,
 // played on the SX Player through presets. Builds tighten the zoom and lift
@@ -12,6 +13,39 @@ const dropPalettes = {'single': 'Single colour', 'accent': 'Colour and white', '
 
 /// The drop engine's phases, by key, with the name the status shows.
 const dropPhases = {'idle': 'Waiting', 'build': 'Build', 'gap': 'Gap', 'drop': 'Drop'};
+
+/// ShowXpress button titles for the two palette slots (keyed by live page),
+/// the held look, and the white hit. Empty mappings leave the board alone.
+class DropSxSettings {
+  const DropSxSettings({this.colour1 = const {}, this.colour2 = const {}, this.look = '', this.flash = ''});
+
+  factory DropSxSettings.fromJson(Json json) {
+    Map<String, String> colour(String key) => {
+      for (final MapEntry(:key, :value) in json.obj(key).entries)
+        if (key.trim().isNotEmpty && value is String && value.trim().isNotEmpty) key.trim(): value.trim(),
+    };
+    return DropSxSettings(colour1: colour('colour1'), colour2: colour('colour2'), look: json.str('look').trim(), flash: json.str('flash').trim());
+  }
+
+  final Map<String, String> colour1, colour2;
+  final String look, flash;
+
+  bool get configured => colour1.isNotEmpty || colour2.isNotEmpty || look.isNotEmpty || flash.isNotEmpty;
+
+  Json toJson() => {'colour1': colour1, 'colour2': colour2, 'look': look, 'flash': flash};
+
+  @override
+  bool operator ==(Object other) =>
+      other is DropSxSettings && _same(colour1, other.colour1) && _same(colour2, other.colour2) && look == other.look && flash == other.flash;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAllUnordered(colour1.entries.map((e) => Object.hash(e.key, e.value))),
+    Object.hashAllUnordered(colour2.entries.map((e) => Object.hash(e.key, e.value))),
+    look,
+    flash,
+  );
+}
 
 /// How the drop engine plays, for one show.
 class DropSettings {
@@ -26,6 +60,7 @@ class DropSettings {
     this.beam = '',
     this.depth = 75,
     this.holdBars = 8,
+    this.sx = const DropSxSettings(),
   });
 
   factory DropSettings.fromJson(Json j) {
@@ -42,6 +77,7 @@ class DropSettings {
       beam: s('beam', d.beam),
       depth: j.containsKey('depth') ? j.integer('depth').clamp(0, 100).toInt() : d.depth,
       holdBars: j.containsKey('holdBars') ? j.integer('holdBars').clamp(1, 64).toInt() : d.holdBars,
+      sx: DropSxSettings.fromJson(j.obj('sx')),
     );
   }
 
@@ -73,6 +109,9 @@ class DropSettings {
   /// How many bars the drop look holds before the scenes take over again.
   final int holdBars;
 
+  /// Optional ShowXpress mappings. The SX Player resolves the presets instead.
+  final DropSxSettings sx;
+
   DropSettings copyWith({
     bool? on,
     bool? auto,
@@ -84,6 +123,7 @@ class DropSettings {
     String? beam,
     int? depth,
     int? holdBars,
+    DropSxSettings? sx,
   }) => DropSettings(
     on: on ?? this.on,
     auto: auto ?? this.auto,
@@ -95,9 +135,10 @@ class DropSettings {
     beam: beam ?? this.beam,
     depth: depth ?? this.depth,
     holdBars: holdBars ?? this.holdBars,
+    sx: sx ?? this.sx,
   );
 
-  Json toJson() => {
+  Json _values() => {
     'on': on,
     'auto': auto,
     'hold': hold,
@@ -109,6 +150,14 @@ class DropSettings {
     'depth': depth,
     'holdBars': holdBars,
   };
+
+  Json toJson() => {..._values(), if (sx.configured) 'sx': sx.toJson()};
+
+  @override
+  bool operator ==(Object other) => other is DropSettings && sx == other.sx && _same(_values(), other._values());
+
+  @override
+  int get hashCode => Object.hash(on, auto, hold, palette, colour1, colour2, position, beam, depth, holdBars, sx);
 }
 
 /// What the drop engine wants on the rig now. The SX Player's preset layer
@@ -206,6 +255,9 @@ class DropInfo {
     this.playing = false,
     this.blackout = false,
     this.detectorSection = '',
+    this.showXpress = false,
+    this.sxError = '',
+    this.sxButtons = const [],
   });
   factory DropInfo.fromJson(Json j) => DropInfo(
     settings: DropSettings.fromJson(j.obj('settings')),
@@ -214,12 +266,18 @@ class DropInfo {
     playing: j.boolean('playing'),
     blackout: j.boolean('blackout'),
     detectorSection: j.str('detectorSection'),
+    showXpress: j.boolean('showXpress'),
+    sxError: j.str('sxError'),
+    sxButtons: j.list('sxButtons', PressedOnAir.fromJson),
   );
   final DropSettings settings;
   final DropState state;
   final List<Preset> presets;
   final bool playing, blackout;
   final String detectorSection;
+  final bool showXpress;
+  final String sxError;
+  final List<PressedOnAir> sxButtons;
 }
 
 extension DropApi on SxClient {

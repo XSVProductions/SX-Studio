@@ -3,6 +3,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../scene/scene_impact.dart';
 
 typedef SceneReviewChoice = ({String revision, String reviewedAt, List<String> scenes, List<String> allMovers});
 
@@ -11,19 +12,22 @@ Future<SceneReviewChoice?> showSceneScope(
   BuildContext context, {
   required Json initial,
   required Future<Json> Function(List<String>, List<String>) load,
+  required SxClient client,
+  required bool sxOpen,
   bool home = false,
   bool rig = false,
 }) => showDialog(
   context: context,
-  builder: (context) => _AimScopeDialog(initial: initial, load: load, home: home, rig: rig),
+  builder: (context) => _AimScopeDialog(initial: initial, load: load, client: client, sxOpen: sxOpen, home: home, rig: rig),
 );
 
 class _AimScopeDialog extends StatefulWidget {
-  const _AimScopeDialog({required this.initial, required this.load, required this.home, required this.rig});
+  const _AimScopeDialog({required this.initial, required this.load, required this.client, required this.sxOpen, required this.home, required this.rig});
 
   final Json initial;
   final Future<Json> Function(List<String>, List<String>) load;
-  final bool home, rig;
+  final SxClient client;
+  final bool sxOpen, home, rig;
 
   @override
   State<_AimScopeDialog> createState() => _AimScopeDialogState();
@@ -33,6 +37,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
   late final _scenes = widget.initial.strList('scenes');
   late final _selected = widget.initial.strList('selected').toSet();
   late final _allMovers = widget.initial.strList('allMovers').toSet();
+  late final _newCandidates = widget.initial.strList('newCandidates').toSet();
   Json? _preview;
   var _error = '';
   var _busy = false;
@@ -73,9 +78,23 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                   ? (widget.rig
                         ? 'Choose the scenes that follow this save. Head reversals apply across the show.'
                         : 'Choose the output scenes for this show. The adjustment and check files are managed by the aim tool.')
-                  : widget.initial.str('show'),
+                  : '${changes.length} files, ${changes.expand((item) => item.strList('heads')).toSet().length} fixtures, '
+                        '${changes.expand((item) => item.strList('channels')).toSet().length} named channels',
               style: Sx.sub,
             ),
+            const SizedBox(height: 8),
+            SelectableText(widget.initial.str('show'), style: Sx.sub),
+            Text(widget.sxOpen ? 'ShowXpress is open. A save waits for it to close.' : 'ShowXpress is closed. This is a read only preview.', style: Sx.sub),
+            if (changes == null)
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  MiniButton('Tick all', onPressed: _busy ? null : () => setState(() => _selected.addAll(_scenes))),
+                  MiniButton('Untick all', onPressed: _busy ? null : () => setState(_selected.clear)),
+                  Text('${_selected.length} of ${_scenes.length} selected', style: Sx.sub),
+                ],
+              ),
             ErrorBox(_error),
             const SizedBox(height: 8),
             if (_busy) Text('Checking which files will change.', style: Sx.sub),
@@ -90,6 +109,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           title: Text(file, style: Sx.sub),
+                          subtitle: _newCandidates.contains(file) ? Text('New candidate', style: TextStyle(color: Sx.amber)) : null,
                           value: _selected.contains(file),
                           onChanged: _busy
                               ? null
@@ -101,12 +121,11 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                                   }
                                 }),
                         );
-                        if (!widget.rig) return checkbox;
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             checkbox,
-                            if (_selected.contains(file))
+                            if (widget.rig && _selected.contains(file))
                               CheckboxListTile(
                                 dense: true,
                                 contentPadding: const EdgeInsets.only(left: 20),
@@ -122,6 +141,22 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                                         }
                                       }),
                               ),
+                            if (file.startsWith('scenes/') && file.toLowerCase().endsWith('.scex'))
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: MiniButton(
+                                  'What touches this scene',
+                                  onPressed: () => showDialog<void>(
+                                    context: context,
+                                    builder: (_) => SceneImpactPanel(widget.client, file.substring('scenes/'.length), editable: false),
+                                  ),
+                                ),
+                              ),
+                            if (file.toLowerCase().endsWith('grand entrance.gpj'))
+                              Text(
+                                'Player buttons using this movement share one file. The rendered Grand Entrance scene has its own selection.',
+                                style: Sx.sub,
+                              ),
                           ],
                         );
                       },
@@ -132,19 +167,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                       itemCount: changes.length,
                       itemBuilder: (context, index) {
                         final item = changes[index];
-                        return ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(item.str('file'), style: TextStyle(color: Sx.text)),
-                          subtitle: Text(
-                            [
-                              item.str('detail'),
-                              if (item.strList('heads') case final heads when heads.isNotEmpty) 'Fixtures ${heads.join(', ')}',
-                              if (item.strList('channels') case final channels when channels.isNotEmpty) 'Channels ${channels.join(', ')}',
-                            ].join('\n'),
-                            style: Sx.sub,
-                          ),
-                        );
+                        return _FileDiff(item);
                       },
                     ),
             ),
@@ -171,6 +194,49 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
               allMovers: _allMovers.toList(),
             )),
           ),
+      ],
+    );
+  }
+}
+
+class _FileDiff extends StatelessWidget {
+  const _FileDiff(this.item);
+
+  final Json item;
+
+  @override
+  Widget build(BuildContext context) {
+    final diff = item.list('diff', (row) => row);
+    final subtitle = Text(
+      [
+        item.str('detail'),
+        if (item.strList('heads') case final heads when heads.isNotEmpty) 'Fixtures ${heads.join(', ')}',
+        if (item.strList('channels') case final channels when channels.isNotEmpty) 'Channels ${channels.join(', ')}',
+      ].join('\n'),
+      style: Sx.sub,
+    );
+    final title = Text(item.str('file'), style: TextStyle(color: Sx.text));
+    if (diff.isEmpty) return ListTile(title: title, subtitle: subtitle, dense: true, contentPadding: EdgeInsets.zero);
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: title,
+      subtitle: subtitle,
+      children: [
+        SizedBox(
+          height: (diff.length * 72.0).clamp(72.0, 260.0).toDouble(),
+          child: ListView.builder(
+            primary: false,
+            itemCount: diff.length,
+            itemBuilder: (context, index) {
+              final row = diff[index];
+              return ListTile(
+                dense: true,
+                title: Text(['Fixture ${row.str('head')}', row.str('channel'), if (row['step'] != null) 'Step ${row.integer('step')}'].join(', ')),
+                subtitle: Text('Before ${row.strOrNull('before') ?? 'absent'}\nAfter ${row.strOrNull('after') ?? 'absent'}', style: Sx.sub),
+              );
+            },
+          ),
+        ),
       ],
     );
   }

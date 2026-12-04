@@ -19,12 +19,15 @@ Json sceneImpact(
   required List<PlayerPageSpec> customPages,
   required List<CueList> cueLists,
   required List<FxSlot> effects,
+  List<Hotkey> hotkeys = const [],
+  List<Apc40Page> apc40 = const [],
+  Set<String> liveButtons = const {},
   String? creator,
 }) {
   final rel = 'scenes/${scene.file}';
   bool matches(String file) => file.replaceAll(r'\', '/').toLowerCase() == rel.toLowerCase();
   final items = <Json>[];
-  void add(String area, String detail) => items.add({'area': area, 'detail': detail});
+  void add(String area, String detail, {String kind = 'writer', int? slot}) => items.add({'area': area, 'detail': detail, 'kind': kind, 'slot': ?slot});
   String? roomPath, rigPath;
   bool roomEnabled = false, allMovers = false;
   for (final mode in [AimMode.floor, AimMode.room]) {
@@ -64,23 +67,43 @@ Json sceneImpact(
   }
 
   final titles = <String, String>{};
+  final playing = <String>{};
+  final pages = LiveInfo.read(env).pages;
   for (final button in boardOf(env).buttons) {
     titles.putIfAbsent(button.title, () => button.rel);
-    if (matches(button.rel)) add('Player button', button.title);
+    if (!matches(button.rel)) continue;
+    if (liveButtons.contains(button.sec)) playing.add(button.sec);
+    final page = pages[button.page];
+    add('Player button', '${page == null || page.isEmpty ? 'Page ${button.page}' : page}, ${button.title}', kind: 'reference');
+    if (button.key.isNotEmpty) add('Keyboard', hotkeyText(button.key.toLowerCase()), kind: 'reference');
+    if (button.note >= 0) add('APC mini', 'Channel ${button.inCh}, note ${button.note}', kind: 'reference');
   }
   for (final page in customPages) {
     for (final button in page.buttons) {
       final path = scenePath(env, button.file);
       final relative = path == null ? '' : p.relative(path, from: env.root);
       titles.putIfAbsent(button.title, () => relative);
-      if (matches(relative)) add('Player button', button.title);
+      if (matches(relative)) {
+        if (liveButtons.contains(button.id)) playing.add(button.id);
+        add('Player button', button.title, kind: 'reference');
+      }
     }
   }
   for (final list in cueLists) {
     for (final (index, cue) in list.cues.indexed) {
       if (cue.looks.any((title) => matches(titles[title.trim()] ?? ''))) {
-        add('Cue', '${list.name}, ${cue.name.isEmpty ? 'cue ${index + 1}' : cue.name}');
+        add('Cue', '${list.name}, ${cue.name.isEmpty ? 'cue ${index + 1}' : cue.name}', kind: 'reference');
       }
+    }
+  }
+  for (final key in hotkeys) {
+    if (key.does == 'looks' && key.looks.any((title) => matches(titles[title.trim()] ?? ''))) {
+      add('Player hotkey', hotkeyText(key.key), kind: 'reference');
+    }
+  }
+  for (final page in apc40) {
+    for (final MapEntry(:key, :value) in page.pads.entries) {
+      if (matches(titles[value] ?? '')) add('APC40', '${page.name}, pad ${key + 1}', kind: 'reference');
     }
   }
 
@@ -94,7 +117,9 @@ Json sceneImpact(
           if (!fixtures.contains(head.id)) return false;
           return fxMoves(effect.kind) ? head.moves : (effect.kind == 'rainbow' ? head.color : head.dims);
         });
-        if (overlaps && effect.size > 0) add('Effects overlay', 'Slot ${index + 1}, ${fxKinds[effect.kind]}${effect.on ? ', active' : ''}');
+        if (!overlaps || effect.size <= 0) continue;
+        final active = effect.on && playing.isNotEmpty;
+        add('Effects overlay', 'Slot ${index + 1}, ${fxKinds[effect.kind]}${active ? ', active' : ''}', kind: 'runtime', slot: active ? index : null);
       }
     } on ToolError {
       // The Effects tab shows its own patch error if its groups cannot be read.

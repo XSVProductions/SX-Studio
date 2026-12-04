@@ -139,6 +139,8 @@ void registerLiveRoutes(Engine e) {
         e.find<ShowChangeHistory>()?.checkpoint();
       } on FileSystemException catch (error) {
         stderr.writeln('Could not record the Live Aim checkpoint: $error');
+      } on ToolError catch (error) {
+        stderr.writeln('Could not record the Live Aim checkpoint: ${error.message}');
       }
       await e.queue.run(reopen: false);
     }

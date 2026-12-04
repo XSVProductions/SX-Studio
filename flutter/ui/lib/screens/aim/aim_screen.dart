@@ -264,7 +264,14 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     try {
       final initial = await load(null);
       if (!mounted) return null;
-      return await showSceneScope(context, initial: initial, load: (scenes, _) => load(scenes), home: home);
+      return await showSceneScope(
+        context,
+        initial: initial,
+        load: (scenes, _) => load(scenes),
+        client: _client,
+        sxOpen: AppScope.read(context).sxOpen,
+        home: home,
+      );
     } on ApiException catch (error) {
       if (mounted) await showReport(context, 'Aim review', '', error: error.message);
       return null;

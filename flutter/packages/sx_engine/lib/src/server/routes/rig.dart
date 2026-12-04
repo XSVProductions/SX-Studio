@@ -56,7 +56,14 @@ void registerRigRoutes(Engine e) {
     final scoped = preview || reviewed != null;
     final scope = RigSceneChoices(env, e.settingsFolder);
     if (preview && !req.body.containsKey('scenes')) {
-      return {'ok': true, 'show': env.root, 'scenes': scope.candidates.toList(), 'selected': scope.selected.toList(), 'allMovers': scope.allMovers.toList()};
+      return {
+        'ok': true,
+        'show': env.root,
+        'scenes': scope.candidates.toList(),
+        'selected': scope.selected.toList(),
+        'allMovers': scope.allMovers.toList(),
+        'newCandidates': scope.newCandidates.toList(),
+      };
     }
     final chosen = req.body.containsKey('scenes') ? req.body.strList('scenes').toSet() : scope.selected;
     final allMovers = req.body.containsKey('allMovers') ? req.body.strList('allMovers').toSet() : scope.allMovers;

@@ -5,6 +5,7 @@ import '../../show/change_history.dart';
 import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
 import '../../tools/aim/review.dart';
+import '../../tools/apc40.dart';
 import '../../tools/cues.dart';
 import '../../tools/effects.dart';
 import '../../tools/scene_edit.dart';
@@ -36,7 +37,10 @@ void registerSceneRoutes(Engine e) {
     sceneOpen(show, file, backupBase: sceneBackupBase(e.settingsFolder)),
     customPages: e.find<PlayerLayoutSource>()?.customPages ?? const [],
     cueLists: e.find<CueControl>()?.lists ?? const [],
+    hotkeys: e.find<CueControl>()?.keys ?? const [],
+    apc40: readApc40Layout(apc40LayoutFile(e.settingsFolder)).pages,
     effects: e.find<EffectsControl>()?.slots ?? const [],
+    liveButtons: e.find<PlayerControl>()?.status?.on.toSet() ?? const {},
     creator: history.sceneCreator('scenes/$file'),
   );
 
@@ -44,6 +48,14 @@ void registerSceneRoutes(Engine e) {
     final file = req.query['f'] ?? '';
     if (!_sceneRx.hasMatch(file)) throw ToolError('Unknown scene.');
     return impact(e.show(), file);
+  });
+  e.api.post('/api/scene/release-layer', (req) {
+    final file = req.body.str('f'), show = e.show(), slot = req.body['slot'];
+    if (!_sceneRx.hasMatch(file) || req.body.str('show') != show.root || slot is! int) throw ToolError('The live layer changed. Open the scene again.');
+    final before = impact(show, file);
+    if (!before.list('items', (item) => item).any((item) => item['slot'] == slot)) throw ToolError('This effect is no longer active on the scene.');
+    e.find<EffectsControl>()?.change(slot, (effect) => effect.copyWith(on: false));
+    return impact(show, file);
   });
   e.api.post('/api/scene/policy', (req) {
     final file = req.body.str('f'), show = e.show();

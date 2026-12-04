@@ -5,10 +5,11 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 
 class SceneImpactPanel extends StatefulWidget {
-  const SceneImpactPanel(this.client, this.file, {super.key});
+  const SceneImpactPanel(this.client, this.file, {this.editable = true, super.key});
 
   final SxClient client;
   final String file;
+  final bool editable;
 
   @override
   State<SceneImpactPanel> createState() => _SceneImpactPanelState();
@@ -63,29 +64,46 @@ class _SceneImpactPanelState extends State<SceneImpactPanel> {
                   title: const Text('Use all movers'),
                   subtitle: const Text('Turn off to follow the hung rig.'),
                   value: all,
-                  onChanged: _busy ? null : (on) => _run(() => widget.client.scenePolicy(widget.file, impact.str('show'), allMovers: on)),
+                  onChanged: _busy || !widget.editable ? null : (on) => _run(() => widget.client.scenePolicy(widget.file, impact.str('show'), allMovers: on)),
                 ),
               if (impact['roomAim'] case final bool room)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Apply Room Aim'),
                   value: room,
-                  onChanged: _busy ? null : (on) => _run(() => widget.client.scenePolicy(widget.file, impact.str('show'), roomAim: on)),
+                  onChanged: _busy || !widget.editable ? null : (on) => _run(() => widget.client.scenePolicy(widget.file, impact.str('show'), roomAim: on)),
                 ),
               if (items.isEmpty) Text('No tools or playback links reference this scene.', style: Sx.sub),
-              for (final item in items)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(item.str('area')),
-                  subtitle: Text(item.str('detail'), style: Sx.sub),
-                ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text('Beam looks'),
-                subtitle: Text(impact.str('beamLooks'), style: Sx.sub),
-              ),
+              for (final (kind, title) in [
+                ('runtime', 'Live runtime overlays'),
+                ('writer', 'Tools that can write this file'),
+                ('reference', 'Playback references'),
+              ]) ...[
+                const SizedBox(height: 10),
+                Text(title, style: Sx.title),
+                for (final item in items.where((item) => (item.strOrNull('kind') ?? 'reference') == kind))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(item.str('area')),
+                    subtitle: Text(item.str('detail'), style: Sx.sub),
+                    trailing: switch (item['slot']) {
+                      final int slot when widget.editable => MiniButton(
+                        'Release live layer',
+                        danger: true,
+                        onPressed: _busy ? null : () => _run(() => widget.client.sceneReleaseLayer(widget.file, impact.str('show'), slot)),
+                      ),
+                      _ => null,
+                    },
+                  ),
+                if (kind == 'writer' && impact.str('beamLooks').isNotEmpty)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('Beam looks'),
+                    subtitle: Text(impact.str('beamLooks'), style: Sx.sub),
+                  ),
+              ],
             ],
           ],
         ),

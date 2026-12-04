@@ -50,7 +50,7 @@ class AimReview {
   }
 }
 
-({Set<String> scenes, Set<String> selected, FileEdit scope}) _selection(
+({Set<String> scenes, Set<String> selected, Set<String> newCandidates, FileEdit scope}) _selection(
   ShowEnv show,
   String settings,
   AimMode mode, {
@@ -64,8 +64,9 @@ class AimReview {
   final aim = AimShow(show, mode);
   final candidates = aim.selectableScenes(home: home);
   final full = aim.selectableScenes();
-  final String? savedText = scopeBefore == null ? null : utf8.decode(scopeBefore);
-  final saved = savedText == null ? null : (jsonDecode(savedText) as Json).strList('scenes').toSet();
+  final found = scopeBefore == null ? null : jsonDecode(utf8.decode(scopeBefore)) as Json;
+  final saved = found?.strList('scenes').toSet();
+  final known = found?.containsKey('known') == true ? found!.strList('known').toSet() : full;
   final requested = choose ?? saved ?? candidates;
   if (choose != null) aim.checkedSelection(choose, home: home);
   final keys = requested.map((path) => path.toLowerCase()).toSet();
@@ -73,8 +74,8 @@ class AimReview {
   // Reset does not offer Center Spot. Preserve that saved preference.
   final remembered = {...selected, if (home) ...full.difference(candidates).intersection(saved ?? full)};
   final ordered = remembered.toList()..sort();
-  final scope = FileEdit(scopePath, scopeBefore, utf8.encode(jsonEncode({'scenes': ordered})));
-  return (scenes: candidates, selected: selected, scope: scope);
+  final scope = FileEdit(scopePath, scopeBefore, utf8.encode(jsonEncode({'scenes': ordered, 'known': (known.union(candidates).toList()..sort())})));
+  return (scenes: candidates, selected: selected, newCandidates: candidates.difference(known), scope: scope);
 }
 
 /// The restriction used by apply entry points that already have a save flow.
@@ -101,13 +102,19 @@ FileEdit roomAimChoice(ShowEnv show, String settings, String file, bool enabled)
 /// Reads the saved scene choices without running the tool.
 Json aimSelection(ShowEnv show, String settings, AimMode mode, {required bool home}) {
   final choices = _selection(show, settings, mode, home: home);
-  return {'ok': true, 'show': show.root, 'scenes': choices.scenes.toList(), 'selected': choices.selected.toList()};
+  return {
+    'ok': true,
+    'show': show.root,
+    'scenes': choices.scenes.toList(),
+    'selected': choices.selected.toList(),
+    'newCandidates': choices.newCandidates.toList(),
+  };
 }
 
 /// Prepares the exact changes on a temporary copy. The selected files are
 /// remembered separately for each show and each Aim mode.
 AimReview reviewAim(ShowEnv show, String settings, AimMode mode, {required bool home, required String size, required bool force, Set<String>? choose}) {
-  final (:scenes, :selected, :scope) = _selection(show, settings, mode, home: home, choose: choose);
+  final (:scenes, :selected, :scope, newCandidates: _) = _selection(show, settings, mode, home: home, choose: choose);
   final temp = Directory.systemTemp.createTempSync('sx_aim_review_');
   try {
     final draft = ShowEnv(temp.path, now: show.now);
@@ -152,18 +159,20 @@ Json affectedShowChannels(FileEdit edit) {
   String text(List<int>? bytes) => utf8.decode(bytes ?? const [], allowMalformed: true);
   if (ext == '.gpj') return _affectedMovement(text(edit.before), text(edit.after));
   if (ext != '.scex') return {};
-  Map<(String, String), List<String>> channels(List<int>? bytes) {
+  Map<(String, String, int), String> channels(List<int>? bytes) {
     if (bytes == null) return {};
-    final values = <(String, String), List<String>>{};
+    final values = <(String, String, int), String>{};
     try {
       for (final (i, step) in XmlDocument.parse(text(bytes)).findAllElements('Step').indexed) {
         for (final fixture in step.findElements('Fixture')) {
           final id = fixture.getAttribute('id');
           if (id == null) continue;
           for (final channel in fixture.findElements('Channel')) {
-            final index = channel.getAttribute('name') ?? channel.getAttribute('index');
+            final index = channel.getAttribute('index');
             if (index == null) continue;
-            (values[(id, index)] ??= []).add('$i:${channel.getAttribute('value')}:${channel.getAttribute('fade')}');
+            final name = channel.getAttribute('name');
+            final label = name == null ? 'Channel $index' : '$name, channel $index';
+            values[(id, label, i + 1)] = '${channel.getAttribute('value') ?? ''}${channel.getAttribute('fade') == '1' ? ' with fade' : ''}';
           }
         }
       }
@@ -174,8 +183,14 @@ Json affectedShowChannels(FileEdit edit) {
   }
 
   final a = channels(edit.before), b = channels(edit.after);
-  final changed = {...a.keys, ...b.keys}.where((key) => a[key]?.join(',') != b[key]?.join(',')).toList();
-  return {'heads': changed.map((key) => key.$1).toSet().toList(), 'channels': changed.map((key) => key.$2).toSet().toList()};
+  final changed = {...a.keys, ...b.keys}.where((key) => a[key] != b[key]).toList();
+  return {
+    'heads': changed.map((key) => key.$1).toSet().toList(),
+    'channels': changed.map((key) => key.$2).toSet().toList(),
+    'diff': [
+      for (final key in changed) {'head': key.$1, 'channel': key.$2, 'step': key.$3, 'before': a[key], 'after': b[key]},
+    ],
+  };
 }
 
 Json _affectedMovement(String before, String after) {
@@ -214,6 +229,10 @@ Json _affectedMovement(String before, String after) {
     'channels': [
       if (axesChanged.contains('pan')) ...['Pan', 'Fine pan'],
       if (axesChanged.contains('tilt')) ...['Tilt', 'Fine tilt'],
+    ],
+    'diff': [
+      for (final key in changed)
+        {'head': key.$1, 'channel': key.$2 == 'pan' ? 'Pan and fine pan' : 'Tilt and fine tilt', 'before': a[key]?.join(', '), 'after': b[key]?.join(', ')},
     ],
   };
 }

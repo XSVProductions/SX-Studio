@@ -665,7 +665,7 @@ void main() {
         final o = await client.scene('CHASE.scex');
         final before = s.bytes('CHASE.scex');
         final impact = await client.sceneImpact('CHASE.scex');
-        expect(impact.list('items', (item) => (item.str('area'), item.str('detail'))), contains(('Player button', 'CHASE')));
+        expect(impact.list('items', (item) => (item.str('area'), item.str('detail'))), contains(('Player button', 'CHASES, CHASE')));
         final r = await client.sceneSave(
           SceneChanges(
             scene: 'CHASE.scex',

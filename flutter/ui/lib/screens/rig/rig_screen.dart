@@ -135,7 +135,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     try {
       final initial = await review();
       if (!mounted) return;
-      final scope = await showSceneScope(context, initial: initial, load: review, rig: true);
+      final scope = await showSceneScope(context, initial: initial, load: review, client: app.client, sxOpen: app.sxOpen, rig: true);
       if (!mounted || scope == null) return;
       await runSave(
         context,

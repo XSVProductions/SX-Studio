@@ -26,11 +26,13 @@ class RigSceneChoices {
     if (p.isWithin(root, p.absolute(_path))) throw ToolError('Store rig scene preferences outside the show folder.');
     _before = fileBytes(_path);
     final saved = _before == null ? null : jsonDecode(utf8.decode(_before)) as Json;
+    final known = saved?.containsKey('known') == true ? saved!.strList('known').toSet() : candidates;
+    newCandidates = candidates.difference(known);
     selected = saved == null ? candidates : candidates.intersection(saved.strList('scenes').toSet());
     allMovers = candidates.intersection(saved?.strList('allMovers').toSet() ?? const {});
   }
 
-  late final Set<String> candidates, selected, allMovers;
+  late final Set<String> candidates, selected, allMovers, newCandidates;
   late final String _path;
   late final List<int>? _before;
 
@@ -43,6 +45,10 @@ class RigSceneChoices {
     if (!candidates.containsAll(selected) || !candidates.containsAll(allMovers)) {
       throw ToolError('The rig scenes changed. Review the current scenes and try again.');
     }
-    return FileEdit(_path, _before, utf8.encode(jsonEncode({'scenes': selected.toList()..sort(), 'allMovers': allMovers.toList()..sort()})));
+    return FileEdit(
+      _path,
+      _before,
+      utf8.encode(jsonEncode({'scenes': selected.toList()..sort(), 'allMovers': allMovers.toList()..sort(), 'known': candidates.toList()..sort()})),
+    );
   }
 }

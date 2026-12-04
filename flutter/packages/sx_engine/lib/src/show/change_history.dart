@@ -177,7 +177,9 @@ class ShowChangeHistory implements SaveWatcher {
       'action': action,
       'reversible': reason.isEmpty,
       'reason': reason,
-      'changes': edits.map((edit) => edit.toJson()).toList(),
+      'changes': [
+        for (final edit in edits) {...edit.toJson(), 'beforeSha': fileDigest(edit.before), 'afterSha': fileDigest(edit.after)},
+      ],
     };
     writeBytesSafely(p.join(folder.path, '$id.gz'), gzip.encode(utf8.encode(jsonEncode(entry))));
   }
@@ -233,6 +235,8 @@ class ShowChangeHistory implements SaveWatcher {
     return {
       'ok': true,
       'detail': edit.changedRange(),
+      'beforeSha': fileDigest(edit.before),
+      'afterSha': fileDigest(edit.after),
       'before': preview(edit.before),
       'after': preview(edit.after),
       'shortened': (edit.before?.length ?? 0) > 100000 || (edit.after?.length ?? 0) > 100000,

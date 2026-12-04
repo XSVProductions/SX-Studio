@@ -68,6 +68,7 @@ const queueablePaths = {
   '/api/remote/enable',
   '/api/scene/save',
   '/api/move/save',
+  '/api/looks/movement/save',
   '/api/compare/artnet',
 };
 

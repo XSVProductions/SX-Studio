@@ -2,6 +2,8 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../show/show_env.dart';
 import '../../tools/looks.dart';
+import '../../tools/movement_presets.dart';
+import '../api.dart';
 import '../engine.dart';
 import '../ps_body.dart';
 
@@ -18,4 +20,17 @@ void registerLooksRoutes(Engine e) {
     }
     return looksMake(e.show(), LookDraft.fromJson(req.body));
   });
+
+  MovementPresets movements() => MovementPresets(e.show(), e.settingsFolder);
+  e.api.get('/api/looks/movement', (req) {
+    final tool = movements();
+    return {'ok': true, 'presets': tool.read(), 'groups': tool.groups()};
+  });
+  e.api.post('/api/looks/movement/preset', (req) => {'ok': true, 'presets': movements().save(MovementPreset.fromJson(req.body))});
+  e.api.post('/api/looks/movement/review', (req) => movements().review(MovementPreset.fromJson(req.body)));
+  e.api.post(
+    '/api/looks/movement/save',
+    queue: Queueable('Movement scene', key: (body) => 'movement-scene-${body.str('name').trim().toLowerCase()}'),
+    (req) => movements().saveScene(MovementPreset.fromJson(req.body), req.body.str('review')),
+  );
 }

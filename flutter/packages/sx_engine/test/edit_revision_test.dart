@@ -8,14 +8,14 @@ void main() {
   test('conditional saves reject stale Cues and Effects requests over HTTP', () async {
     final dir = Directory.systemTemp.createTempSync('sx-edit-revision-');
     final engine = Engine(
-      EngineConfig(port: 47351, token: 'test', showPath: '${dir.path}/show', settingsDir: '${dir.path}/cfg', dmx: const FakeDmxSpec()),
+      EngineConfig(port: 0, token: 'test', showPath: '${dir.path}/show', settingsDir: '${dir.path}/cfg', dmx: const FakeDmxSpec()),
       sx: const NoSxApp(),
     );
-    final base = Uri.parse('http://127.0.0.1:47351');
+    await engine.start();
+    final base = Uri.parse('http://127.0.0.1:${engine.port}');
     final laptop = SxClient(base, token: 'test');
     final second = SxClient(base, token: 'test');
     try {
-      await engine.start();
       final cueBase = (await laptop.cues()).revision;
       final a = await second.cuesSave(
         [const CueList(id: 'c1', name: 'First save')],

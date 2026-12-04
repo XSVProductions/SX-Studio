@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/tools/movement_presets.dart';
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
 
@@ -64,7 +65,72 @@ const _look =
     '{"name":"MY LOOK.scex","steps":[{"len":100,"f":{"102":[[2,6],[7,255],[8,255]],"201":[[0,255],[1,0],[2,255,1],[3,0,1],[4,0,1],[5,255,1],[6,0,1],[7,0,1]],"101":[[2,14],[7,255],[8,255]]}},'
     '{"len":8,"f":{"101":[[2,6],[7,0],[8,0]],"102":[[2,14],[7,0],[8,0]],"201":[[0,0],[1,0],[2,0,1],[3,0,1],[4,255,1],[5,0,1],[6,0,1],[7,255,1]]}}]}';
 
+class _QueueSx implements SxApp {
+  @override
+  bool running = true;
+
+  @override
+  Future<ToolResult> launch() async => const ToolResult(ok: true);
+
+  @override
+  Future<ToolResult> close({bool force = false}) async {
+    running = false;
+    return const ToolResult(ok: true);
+  }
+}
+
 void main() {
+  test('movement presets open and save parameter files, and export the exact reviewed scene through the queue', () async {
+    final show = _testShow();
+    final settings = p.join(p.dirname(show.root), 'settings');
+    final sx = _QueueSx();
+    final engine = Engine(
+      EngineConfig(port: 47351, token: 't', showPath: show.root, settingsDir: settings, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    final client = SxClient(Uri.parse('http://127.0.0.1:47351'), token: 't');
+    try {
+      await engine.start();
+      const preset = MovementPreset(name: 'Slow sweep', shape: 'circle', speedHz: 0.25, sizeX: 0.5);
+      final fixturesBefore = show.file('fixtures.ini').readAsBytesSync();
+      expect((await client.movementsPresets()).groups.firstWhere((g) => g.key == 'movers').right.length, 2);
+      await client.movementSavePreset(preset);
+      expect((await client.movementsPresets()).presets.single.toJson(), preset.toJson());
+      expect(Directory(show.path('scenes')).listSync(), hasLength(1));
+      final review = await client.movementReview(preset);
+      expect(review.file, 'scenes/Slow sweep.scex');
+      expect(review.steps, 32);
+      expect(review.heads, 2);
+      expect(review.text, contains('name="pan" value="191"'));
+      expect(review.text, isNot(contains('name="dimmer"')));
+      final steps = XmlDocument.parse(review.text).findAllElements('Step');
+      expect(steps.fold<int>(0, (total, step) => total + int.parse(step.getAttribute('length')!)), 400);
+
+      final direct = await client.movementSaveScene(preset, review);
+      expect(direct.ok, isFalse);
+      expect(show.file(review.file).existsSync(), isFalse);
+      await client.status();
+      final queued = await client.movementSaveScene(preset, review);
+      expect(queued.extra.boolean('queued'), isTrue);
+      expect(show.file(review.file).existsSync(), isFalse);
+      sx.running = false;
+      await engine.queue.run(reopen: false);
+      expect(show.file(review.file).readAsStringSync(), review.text);
+      expect(show.file('fixtures.ini').readAsBytesSync(), fixturesBefore);
+      expect(Directory(show.path('scenes')).listSync(), hasLength(2));
+
+      final tool = MovementPresets(show, settings);
+      final unused = preset.copyWith(name: 'Different');
+      final proposal = tool.review(unused);
+      expect(() => tool.saveScene(unused.copyWith(centerX: 0.6), proposal.review), throwsA(isA<ToolError>()));
+      expect(show.file(proposal.file).existsSync(), isFalse);
+      expect(() => tool.saveScene(preset, review.review), throwsA(isA<ToolError>()));
+    } finally {
+      client.close();
+      await engine.stop();
+    }
+  });
+
   group('Rig', () {
     late LookRig g;
     setUp(() => g = looksRig(_testShow()));

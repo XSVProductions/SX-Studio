@@ -228,12 +228,7 @@ class _EffectControllersCardState extends State<EffectControllersCard> {
                 style: Sx.sub,
               ),
               if (editing) ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Allow the Effects layer'),
-                  value: miniEnabled,
-                  onChanged: (value) => setState(() => _miniEnabled = value),
-                ),
+                MiniButton('Allow the Effects layer', on: miniEnabled, onPressed: () => setState(() => _miniEnabled = !miniEnabled)),
                 SxMenu<String>(items: {for (final item in banks) item.id: item.name}, value: miniBank, onPick: (id) => setState(() => _miniBank = id)),
               ] else ...[
                 Text(banks.where((item) => item.id == miniBank).firstOrNull?.name ?? '', style: Sx.sub),

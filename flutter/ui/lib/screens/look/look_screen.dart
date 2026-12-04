@@ -12,6 +12,7 @@ import '../../widgets/sx_widgets.dart';
 import '../color/on_the_lights.dart';
 import '../lab/lab_board.dart' show nextButtonId, nextPageId;
 import 'look_play.dart';
+import 'movement_screen.dart';
 
 /// Where the Looks settings are kept between runs (the old page's localStorage key).
 const lookPrefsKey = 'sxh_looks';
@@ -31,6 +32,7 @@ class LookScreen extends StatefulWidget {
 
 class _LookScreenState extends State<LookScreen> {
   LookRig? _rig;
+  bool _movement = false;
   var _error = '';
   var _t = LookTemplate.contrast;
 
@@ -205,6 +207,7 @@ class _LookScreenState extends State<LookScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_movement) return MovementScreen(onBack: () => setState(() => _movement = false));
     // AppScope.read, not .of: a click or a status poll elsewhere in the app
     // must not rebuild this screen. The steps box follows the tab itself.
     final app = AppScope.read(context);
@@ -257,7 +260,10 @@ class _LookScreenState extends State<LookScreen> {
                 sub:
                     "Make a new scene from a template and see it on the lights first. It's always a new scene file: no scene you have is changed, "
                     "and ShowXpress's live board isn't touched. Put the look on a button in ShowXpress, or on one of the SX Player's own pages.",
-                actions: [OutlinedButton(onPressed: _load, child: const Text('Reload'))],
+                actions: [
+                  OutlinedButton(onPressed: _load, child: const Text('Reload')),
+                  MiniButton('Movement presets', onPressed: _lights.on ? null : () => setState(() => _movement = true)),
+                ],
               ),
               ErrorBox(_error),
               if (rig == null && _error.isEmpty)

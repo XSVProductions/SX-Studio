@@ -11,6 +11,11 @@ import type {
 } from '../protocol';
 import { buildStylizedPersonGeometry } from './PeopleProps';
 import {
+  makePartMatrix,
+  mergeStaticGeometries,
+  type StaticGeometryPart,
+} from './geometryMerge';
+import {
   VenuePbrAssetCache,
   type PbrApplyOptions,
   type VenuePbrMaterialId,
@@ -115,6 +120,7 @@ export class VenueScene {
   public readonly group = new THREE.Group();
   public readonly stageMaterials: THREE.MeshStandardMaterial[] = [];
   public readonly shadowCasters: THREE.Object3D[] = [];
+  private readonly nonShadowObjects: THREE.Object3D[] = [];
   public sceneVersion = 1;
 
   private room: RoomSpec;
@@ -315,6 +321,10 @@ export class VenueScene {
     return this.setupGuidesGroup;
   }
 
+  public getNonShadowObjects(): THREE.Object3D[] {
+    return this.nonShadowObjects;
+  }
+
   public getAimableObjects(): THREE.Object3D[] {
     return this.showPeople
       ? [this.contentGroup, this.peopleGroup]
@@ -451,6 +461,7 @@ export class VenueScene {
     this.pbrBindings.length = 0;
     this.stageMaterials.length = 0;
     this.shadowCasters.length = 0;
+    this.nonShadowObjects.length = 0;
   }
 
   private bindPbrMaterial(
@@ -800,6 +811,7 @@ export class VenueScene {
     xRuler.position.set(0, 0.009, -room.length * 0.5 + 0.55);
     xRuler.name = 'FloorScaleX';
     this.contentGroup.add(xRuler);
+    this.nonShadowObjects.push(xRuler);
 
     // Left-edge Z ruler along room length
     const zRuler = createRulerStrip(room.length, lengthFt, 'long');
@@ -807,6 +819,7 @@ export class VenueScene {
     zRuler.position.set(-room.width * 0.5 + 0.55, 0.009, 0);
     zRuler.name = 'FloorScaleZ';
     this.contentGroup.add(zRuler);
+    this.nonShadowObjects.push(zRuler);
   }
 
   private buildRoom(room: RoomSpec): void {
@@ -840,6 +853,7 @@ export class VenueScene {
     floorMesh.rotation.x = -Math.PI * 0.5;
     floorMesh.name = 'BanquetFloor';
     this.contentGroup.add(floorMesh);
+    this.nonShadowObjects.push(floorMesh);
 
     // Subtle feet-scale architectural grid lines ONLY (pure transparent background) over carpet
     const gridLineTex = this.createFeetGridLinesOnlyTexture();
@@ -859,6 +873,7 @@ export class VenueScene {
     gridOverlay.renderOrder = 1;
     gridOverlay.name = 'FloorGridOverlay';
     this.contentGroup.add(gridOverlay);
+    this.nonShadowObjects.push(gridOverlay);
 
     // Subtle feet scale rulers along the floor perimeter
     this.buildFeetScaleRulers(room);
@@ -892,6 +907,7 @@ export class VenueScene {
       danceMesh.position.set(dfOffX, 0.005, dfOffZ);
       danceMesh.name = 'DanceFloor';
       this.contentGroup.add(danceMesh);
+      this.nonShadowObjects.push(danceMesh);
 
       const borderMat = this.createStageMaterial({
         color: 0x625a4e,
@@ -901,41 +917,54 @@ export class VenueScene {
       });
       const borderThick = 0.09;
       const borderH = 0.014;
-      const bxGeo = this.track(
-        new THREE.BoxGeometry(
-          danceFloorWidth + borderThick * 2,
-          borderH,
-          borderThick
-        )
+      const bxGeo = new THREE.BoxGeometry(
+        danceFloorWidth + borderThick * 2,
+        borderH,
+        borderThick
       );
-      const bzGeo = this.track(
-        new THREE.BoxGeometry(borderThick, borderH, danceFloorLength)
+      const bzGeo = new THREE.BoxGeometry(borderThick, borderH, danceFloorLength);
+      const borderGeo = this.track(
+        mergeStaticGeometries([
+          {
+            geometry: bxGeo,
+            matrix: makePartMatrix(
+              dfOffX,
+              borderH * 0.5,
+              dfOffZ + danceFloorLength * 0.5 + borderThick * 0.5
+            ),
+            keepSource: true,
+          },
+          {
+            geometry: bxGeo,
+            matrix: makePartMatrix(
+              dfOffX,
+              borderH * 0.5,
+              dfOffZ - (danceFloorLength * 0.5 + borderThick * 0.5)
+            ),
+          },
+          {
+            geometry: bzGeo,
+            matrix: makePartMatrix(
+              dfOffX - (danceFloorWidth * 0.5 + borderThick * 0.5),
+              borderH * 0.5,
+              dfOffZ
+            ),
+            keepSource: true,
+          },
+          {
+            geometry: bzGeo,
+            matrix: makePartMatrix(
+              dfOffX + danceFloorWidth * 0.5 + borderThick * 0.5,
+              borderH * 0.5,
+              dfOffZ
+            ),
+          },
+        ])
       );
-      const bFront = new THREE.Mesh(bxGeo, borderMat);
-      bFront.position.set(
-        dfOffX,
-        borderH * 0.5,
-        dfOffZ + danceFloorLength * 0.5 + borderThick * 0.5
-      );
-      const bBack = new THREE.Mesh(bxGeo, borderMat);
-      bBack.position.set(
-        dfOffX,
-        borderH * 0.5,
-        dfOffZ - (danceFloorLength * 0.5 + borderThick * 0.5)
-      );
-      const bLeft = new THREE.Mesh(bzGeo, borderMat);
-      bLeft.position.set(
-        dfOffX - (danceFloorWidth * 0.5 + borderThick * 0.5),
-        borderH * 0.5,
-        dfOffZ
-      );
-      const bRight = new THREE.Mesh(bzGeo, borderMat);
-      bRight.position.set(
-        dfOffX + danceFloorWidth * 0.5 + borderThick * 0.5,
-        borderH * 0.5,
-        dfOffZ
-      );
-      this.contentGroup.add(bFront, bBack, bLeft, bRight);
+      const borderMesh = new THREE.Mesh(borderGeo, borderMat);
+      borderMesh.name = 'DanceFloorBorder';
+      this.contentGroup.add(borderMesh);
+      this.nonShadowObjects.push(borderMesh);
     }
 
     // Optional explicit stage defined in room fields
@@ -990,30 +1019,44 @@ export class VenueScene {
       normalScale: 0.45,
     });
 
-    const frontWallGeo = this.track(new THREE.PlaneGeometry(width, height));
-    const frontWall = new THREE.Mesh(frontWallGeo, frontWallMat);
-    frontWall.position.set(0, height * 0.5, length * 0.5);
-    frontWall.rotation.y = Math.PI;
-    frontWall.name = 'FrontWall';
+    const frontWallBaseGeo = new THREE.PlaneGeometry(width, height);
+    const frontBackWallsGeo = this.track(
+      mergeStaticGeometries([
+        {
+          geometry: frontWallBaseGeo,
+          matrix: makePartMatrix(0, height * 0.5, length * 0.5, 0, Math.PI, 0),
+          keepSource: true,
+        },
+        {
+          geometry: frontWallBaseGeo,
+          matrix: makePartMatrix(0, height * 0.5, -length * 0.5),
+        },
+      ])
+    );
+    const frontBackWalls = new THREE.Mesh(frontBackWallsGeo, frontWallMat);
+    frontBackWalls.name = 'FrontBackWalls';
 
-    const backWall = new THREE.Mesh(frontWallGeo, frontWallMat);
-    backWall.position.set(0, height * 0.5, -length * 0.5);
-    backWall.name = 'BackWall';
+    const sideWallBaseGeo = new THREE.PlaneGeometry(length, height);
+    const sideWallsGeo = this.track(
+      mergeStaticGeometries([
+        {
+          geometry: sideWallBaseGeo,
+          matrix: makePartMatrix(-width * 0.5, height * 0.5, 0, 0, Math.PI * 0.5, 0),
+          keepSource: true,
+        },
+        {
+          geometry: sideWallBaseGeo,
+          matrix: makePartMatrix(width * 0.5, height * 0.5, 0, 0, -Math.PI * 0.5, 0),
+        },
+      ])
+    );
+    const sideWalls = new THREE.Mesh(sideWallsGeo, sideWallMat);
+    sideWalls.name = 'SideWalls';
 
-    const sideWallGeo = this.track(new THREE.PlaneGeometry(length, height));
-    const leftWall = new THREE.Mesh(sideWallGeo, sideWallMat);
-    leftWall.position.set(-width * 0.5, height * 0.5, 0);
-    leftWall.rotation.y = Math.PI * 0.5;
-    leftWall.name = 'LeftWall';
+    this.contentGroup.add(frontBackWalls, sideWalls);
+    this.nonShadowObjects.push(frontBackWalls, sideWalls);
 
-    const rightWall = new THREE.Mesh(sideWallGeo, sideWallMat);
-    rightWall.position.set(width * 0.5, height * 0.5, 0);
-    rightWall.rotation.y = -Math.PI * 0.5;
-    rightWall.name = 'RightWall';
-
-    this.contentGroup.add(frontWall, backWall, leftWall, rightWall);
-
-    // Floor baseboard skirting and ceiling cornice trim around perimeter
+    // Floor baseboard skirting, ceiling cornice trim, and pilaster plinths merged into 1 draw call
     const trimMat = this.createStageMaterial({
       color: 0x1d222c,
       roughness: 0.52,
@@ -1021,48 +1064,92 @@ export class VenueScene {
     });
     const trimH = 0.14;
     const trimD = 0.045;
-    const trimXGeo = this.track(new THREE.BoxGeometry(width, trimH, trimD));
-    const trimZGeo = this.track(new THREE.BoxGeometry(trimD, trimH, length));
+    const trimXGeo = new THREE.BoxGeometry(width, trimH, trimD);
+    const trimZGeo = new THREE.BoxGeometry(trimD, trimH, length);
+    const trimParts: StaticGeometryPart[] = [];
 
     const addPerimeterBand = (y: number) => {
-      const f = new THREE.Mesh(trimXGeo, trimMat);
-      f.position.set(0, y, length * 0.5 - trimD * 0.5);
-      const b = new THREE.Mesh(trimXGeo, trimMat);
-      b.position.set(0, y, -length * 0.5 + trimD * 0.5);
-      const l = new THREE.Mesh(trimZGeo, trimMat);
-      l.position.set(-width * 0.5 + trimD * 0.5, y, 0);
-      const r = new THREE.Mesh(trimZGeo, trimMat);
-      r.position.set(width * 0.5 - trimD * 0.5, y, 0);
-      this.contentGroup.add(f, b, l, r);
+      trimParts.push(
+        {
+          geometry: trimXGeo,
+          matrix: makePartMatrix(0, y, length * 0.5 - trimD * 0.5),
+          keepSource: true,
+        },
+        {
+          geometry: trimXGeo,
+          matrix: makePartMatrix(0, y, -length * 0.5 + trimD * 0.5),
+          keepSource: true,
+        },
+        {
+          geometry: trimZGeo,
+          matrix: makePartMatrix(-width * 0.5 + trimD * 0.5, y, 0),
+          keepSource: true,
+        },
+        {
+          geometry: trimZGeo,
+          matrix: makePartMatrix(width * 0.5 - trimD * 0.5, y, 0),
+          keepSource: true,
+        }
+      );
     };
     addPerimeterBand(trimH * 0.5);
     addPerimeterBand(height - trimH * 0.5);
 
-    // Architectural pilasters along side walls with base plinths
+    // Architectural pilasters along side walls with base plinths (merged per material)
     const pilasterMat = this.createStageMaterial({
       color: 0x485060,
       roughness: 0.66,
       metalness: 0.06,
     });
-    const pilasterGeo = this.track(new THREE.BoxGeometry(0.18, height, 0.34));
-    const plinthGeo = this.track(new THREE.BoxGeometry(0.24, 0.26, 0.42));
+    const pilasterGeo = new THREE.BoxGeometry(0.18, height, 0.34);
+    const plinthGeo = new THREE.BoxGeometry(0.24, 0.26, 0.42);
+    const pilasterParts: StaticGeometryPart[] = [];
     const pilasterCount = Math.max(2, Math.min(8, Math.round(length / 4.8)));
     for (let i = 0; i < pilasterCount; i++) {
       const t = pilasterCount === 1 ? 0.5 : i / (pilasterCount - 1);
       const z = -length * 0.4 + t * (length * 0.8);
-      const pL = new THREE.Mesh(pilasterGeo, pilasterMat);
-      pL.position.set(-width * 0.5 + 0.09, height * 0.5, z);
-      const plL = new THREE.Mesh(plinthGeo, trimMat);
-      plL.position.set(-width * 0.5 + 0.12, 0.13, z);
-
-      const pR = new THREE.Mesh(pilasterGeo, pilasterMat);
-      pR.position.set(width * 0.5 - 0.09, height * 0.5, z);
-      const plR = new THREE.Mesh(plinthGeo, trimMat);
-      plR.position.set(width * 0.5 - 0.12, 0.13, z);
-
-      this.contentGroup.add(pL, plL, pR, plR);
-      this.shadowCasters.push(pL, pR);
+      pilasterParts.push(
+        {
+          geometry: pilasterGeo,
+          matrix: makePartMatrix(-width * 0.5 + 0.09, height * 0.5, z),
+          keepSource: true,
+        },
+        {
+          geometry: pilasterGeo,
+          matrix: makePartMatrix(width * 0.5 - 0.09, height * 0.5, z),
+          keepSource: true,
+        }
+      );
+      trimParts.push(
+        {
+          geometry: plinthGeo,
+          matrix: makePartMatrix(-width * 0.5 + 0.12, 0.13, z),
+          keepSource: true,
+        },
+        {
+          geometry: plinthGeo,
+          matrix: makePartMatrix(width * 0.5 - 0.12, 0.13, z),
+          keepSource: true,
+        }
+      );
     }
+
+    const mergedTrimGeo = this.track(mergeStaticGeometries(trimParts));
+    const trimMesh = new THREE.Mesh(mergedTrimGeo, trimMat);
+    trimMesh.name = 'RoomPerimeterTrim';
+    this.contentGroup.add(trimMesh);
+    this.nonShadowObjects.push(trimMesh);
+
+    const mergedPilastersGeo = this.track(mergeStaticGeometries(pilasterParts));
+    const pilastersMesh = new THREE.Mesh(mergedPilastersGeo, pilasterMat);
+    pilastersMesh.name = 'RoomPilasters';
+    this.contentGroup.add(pilastersMesh);
+    this.shadowCasters.push(pilastersMesh);
+
+    trimXGeo.dispose();
+    trimZGeo.dispose();
+    pilasterGeo.dispose();
+    plinthGeo.dispose();
 
     // Architectural dark corrugated ceiling decking (single-sided so Top camera sees cleanly inside)
     const ceilTex = this.createCeilingTexture();
@@ -1086,6 +1173,8 @@ export class VenueScene {
     ceilMesh.rotation.x = Math.PI * 0.5;
     ceilMesh.name = 'Ceiling';
     this.contentGroup.add(ceilMesh);
+    this.nonShadowObjects.push(ceilMesh);
+    this.nonShadowObjects.push(this.ceilingRiggingGroup);
 
     // 3D dark steel ceiling joists + rigging mother-grid pipes (2 instanced draw calls)
     this.buildCeilingRigging(room);
@@ -1173,6 +1262,13 @@ export class VenueScene {
       roughness: 0.48,
       metalness: 0.65,
     });
+    const cableMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x12151b,
+        roughness: 0.78,
+        metalness: 0.08,
+      })
+    );
 
     this.structureGroups.clear();
     this.structureSpecs.clear();
@@ -1185,6 +1281,7 @@ export class VenueScene {
               trussMat,
               couplerMat,
               steelMat,
+              cableMat,
               roomHeight
             );
       trussGroup.name = spec.name;
@@ -1223,20 +1320,25 @@ export class VenueScene {
     const pipeMesh = new THREE.Mesh(pipeGeo, pipeMat);
     rotGroup.add(pipeMesh);
 
-    // End caps
-    const capGeo = this.track(new THREE.CylinderGeometry(pipeR * 1.15, pipeR * 1.15, 0.03, 10, 1));
+    // End caps merged into 1 draw call
+    const capBaseGeo = new THREE.CylinderGeometry(pipeR * 1.15, pipeR * 1.15, 0.03, 10, 1);
     if (spec.orientation === 'x') {
-      capGeo.rotateZ(Math.PI * 0.5);
+      capBaseGeo.rotateZ(Math.PI * 0.5);
     } else if (spec.orientation === 'z') {
-      capGeo.rotateX(Math.PI * 0.5);
+      capBaseGeo.rotateX(Math.PI * 0.5);
     }
-    for (const sign of [-1, 1]) {
-      const cap = new THREE.Mesh(capGeo, steelMat);
-      if (spec.orientation === 'x') cap.position.x = sign * len * 0.5;
-      else if (spec.orientation === 'z') cap.position.z = sign * len * 0.5;
-      else cap.position.y = sign * len * 0.5;
-      rotGroup.add(cap);
-    }
+    const capParts: StaticGeometryPart[] = [-1, 1].map((sign) => ({
+      geometry: capBaseGeo,
+      matrix: makePartMatrix(
+        spec.orientation === 'x' ? sign * len * 0.5 : 0,
+        spec.orientation === 'vertical' ? sign * len * 0.5 : 0,
+        spec.orientation === 'z' ? sign * len * 0.5 : 0
+      ),
+      keepSource: true,
+    }));
+    const capsGeo = this.track(mergeStaticGeometries(capParts));
+    capBaseGeo.dispose();
+    rotGroup.add(new THREE.Mesh(capsGeo, steelMat));
 
     g.add(rotGroup);
 
@@ -1257,6 +1359,7 @@ export class VenueScene {
     trussMat: THREE.MeshStandardMaterial,
     couplerMat: THREE.MeshStandardMaterial,
     steelMat: THREE.MeshStandardMaterial,
+    cableMat: THREE.MeshStandardMaterial,
     roomHeight: number
   ): THREE.Group {
     const g = new THREE.Group();
@@ -1275,12 +1378,19 @@ export class VenueScene {
     const braceR = chordR * 0.48;
     const len = Math.max(0.5, spec.length);
 
-    const localGroup = new THREE.Group();
+    // Local-to-oriented transform so chords, lacing, rungs, and vertical plates merge cleanly
+    const localRotMat = new THREE.Matrix4();
+    if (spec.orientation === 'z') {
+      localRotMat.makeRotationY(Math.PI * 0.5);
+    } else if (spec.orientation === 'vertical') {
+      localRotMat.makeRotationZ(Math.PI * 0.5);
+    }
+    const toOriented = (localMat: THREE.Matrix4): THREE.Matrix4 =>
+      new THREE.Matrix4().multiplyMatrices(localRotMat, localMat);
 
-    // 4 main tubular aluminum chords along local X
-    const chordGeo = this.track(
-      new THREE.CylinderGeometry(chordR, chordR, len, 8, 1)
-    );
+    // 4 main tubular aluminum chords + diagonal lacing + cross rungs merged into 1 draw call
+    const aluminumParts: StaticGeometryPart[] = [];
+    const chordGeo = new THREE.CylinderGeometry(chordR, chordR, len, 8, 1);
     chordGeo.rotateZ(Math.PI * 0.5);
 
     const offsets: Array<[number, number]> = [
@@ -1290,33 +1400,29 @@ export class VenueScene {
       [half, half],
     ];
     for (const [oy, oz] of offsets) {
-      const chord = new THREE.Mesh(chordGeo, trussMat);
-      chord.position.set(0, oy, oz);
-      localGroup.add(chord);
+      aluminumParts.push({
+        geometry: chordGeo,
+        matrix: toOriented(makePartMatrix(0, oy, oz)),
+        keepSource: true,
+      });
     }
 
-    // Zig-zag diagonal lacing on all 4 faces + end-frame and section-joint rungs
     const bays = Math.max(4, Math.round(len / (boxSize * 1.12)));
     const bayLen = len / bays;
     const diagLen = Math.hypot(bayLen, boxSize);
-    const diagGeo = this.track(
-      new THREE.CylinderGeometry(braceR, braceR, diagLen, 6, 1)
-    );
-    const diagInst = new THREE.InstancedMesh(diagGeo, trussMat, bays * 4);
+    const diagGeo = new THREE.CylinderGeometry(braceR, braceR, diagLen, 6, 1);
 
-    // Square cross-rungs at both ends and every ~2 m section joint
     const sectionCount = Math.max(1, Math.round(len / 2.0));
     const frameXs: number[] = [];
     for (let s = 0; s <= sectionCount; s++) {
       frameXs.push(-len * 0.5 + (s / sectionCount) * len);
     }
-    const rungGeo = this.track(
-      new THREE.CylinderGeometry(braceR * 1.12, braceR * 1.12, boxSize, 6, 1)
-    );
-    const rungInst = new THREE.InstancedMesh(
-      rungGeo,
-      trussMat,
-      frameXs.length * 4
+    const rungGeo = new THREE.CylinderGeometry(
+      braceR * 1.12,
+      braceR * 1.12,
+      boxSize,
+      6,
+      1
     );
 
     const dummy = new THREE.Object3D();
@@ -1326,7 +1432,6 @@ export class VenueScene {
     const dir = new THREE.Vector3();
     const upY = new THREE.Vector3(0, 1, 0);
     const quat = new THREE.Quaternion();
-    let idx = 0;
 
     for (let i = 0; i < bays; i++) {
       const x0 = -len * 0.5 + i * bayLen;
@@ -1360,14 +1465,14 @@ export class VenueScene {
         dummy.quaternion.copy(quat);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        diagInst.setMatrixAt(idx++, dummy.matrix);
+        aluminumParts.push({
+          geometry: diagGeo,
+          matrix: toOriented(dummy.matrix),
+          keepSource: true,
+        });
       }
     }
-    diagInst.instanceMatrix.needsUpdate = true;
-    localGroup.add(diagInst);
 
-    // Place square end-frame and joint cross-rungs
-    let rungIdx = 0;
     const rungPairs: Array<[THREE.Vector3, THREE.Vector3]> = [
       [new THREE.Vector3(0, half, -half), new THREE.Vector3(0, half, half)],
       [new THREE.Vector3(0, -half, -half), new THREE.Vector3(0, -half, half)],
@@ -1384,46 +1489,53 @@ export class VenueScene {
         dummy.quaternion.copy(quat);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        rungInst.setMatrixAt(rungIdx++, dummy.matrix);
+        aluminumParts.push({
+          geometry: rungGeo,
+          matrix: toOriented(dummy.matrix),
+          keepSource: true,
+        });
       }
     }
-    rungInst.instanceMatrix.needsUpdate = true;
-    localGroup.add(rungInst);
 
-    // Machined spigot coupler collars at section joints
+    const mergedAluminumGeo = this.track(mergeStaticGeometries(aluminumParts));
+    chordGeo.dispose();
+    diagGeo.dispose();
+    rungGeo.dispose();
+    orientedGroup.add(new THREE.Mesh(mergedAluminumGeo, trussMat));
+
+    // Machined spigot coupler collars (+ vertical totem base rim) merged into 1 draw call
+    const couplerParts: StaticGeometryPart[] = [];
     if (frameXs.length > 0) {
-      const couplerGeo = this.track(
-        new THREE.CylinderGeometry(chordR * 1.28, chordR * 1.28, 0.075, 8, 1)
+      const couplerGeo = new THREE.CylinderGeometry(
+        chordR * 1.28,
+        chordR * 1.28,
+        0.075,
+        8,
+        1
       );
       couplerGeo.rotateZ(Math.PI * 0.5);
-      const couplerInst = new THREE.InstancedMesh(
-        couplerGeo,
-        couplerMat,
-        frameXs.length * 4
-      );
-      let cIdx = 0;
       for (const fx of frameXs) {
         for (const [oy, oz] of offsets) {
-          dummy.position.set(fx, oy, oz);
-          dummy.quaternion.identity();
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          couplerInst.setMatrixAt(cIdx++, dummy.matrix);
+          couplerParts.push({
+            geometry: couplerGeo,
+            matrix: toOriented(makePartMatrix(fx, oy, oz)),
+            keepSource: true,
+          });
         }
       }
-      couplerInst.instanceMatrix.needsUpdate = true;
-      localGroup.add(couplerInst);
+      if (spec.orientation === 'vertical') {
+        couplerParts.push({
+          geometry: new THREE.BoxGeometry(0.76, 0.01, 0.76),
+          matrix: makePartMatrix(0, -len * 0.5 + 0.005, 0),
+        });
+      }
+      const mergedCouplerGeo = this.track(mergeStaticGeometries(couplerParts));
+      couplerGeo.dispose();
+      orientedGroup.add(new THREE.Mesh(mergedCouplerGeo, couplerMat));
     }
 
-    // Rigged power/DMX cable trunk loom with gentle catenary sag & velcro cable ties along rear top chord
+    // Rigged power/DMX cable trunk loom + velcro cable ties merged into 1 draw call
     if (spec.orientation !== 'vertical' && len >= 1.2) {
-      const cableMat = this.track(
-        new THREE.MeshStandardMaterial({
-          color: 0x12151b,
-          roughness: 0.78,
-          metalness: 0.08,
-        })
-      );
       const tieCount = Math.max(3, Math.min(20, Math.round(len / 0.85)));
       const loomPts: THREE.Vector3[] = [];
       for (let i = 0; i <= tieCount * 2; i++) {
@@ -1433,48 +1545,52 @@ export class VenueScene {
         loomPts.push(new THREE.Vector3(x, half + chordR * 0.85 + sag, -half - chordR * 0.55));
       }
       const loomCurve = new THREE.CatmullRomCurve3(loomPts);
-      const loomGeo = this.track(
-        new THREE.TubeGeometry(loomCurve, Math.min(48, tieCount * 4), 0.011, 5, false)
-      );
-      localGroup.add(new THREE.Mesh(loomGeo, cableMat));
+      const cableParts: StaticGeometryPart[] = [
+        {
+          geometry: new THREE.TubeGeometry(
+            loomCurve,
+            Math.min(48, tieCount * 4),
+            0.011,
+            5,
+            false
+          ),
+          matrix: localRotMat.clone(),
+        },
+      ];
 
-      const tieGeo = this.track(
-        new THREE.TorusGeometry(chordR * 1.15, 0.0045, 5, 10)
-      );
+      const tieGeo = new THREE.TorusGeometry(chordR * 1.15, 0.0045, 5, 10);
       tieGeo.rotateY(Math.PI * 0.5);
-      const tieInst = new THREE.InstancedMesh(tieGeo, cableMat, tieCount + 1);
       for (let i = 0; i <= tieCount; i++) {
         const u = i / tieCount;
         const x = -len * 0.48 + u * (len * 0.96);
-        dummy.position.set(x, half + chordR * 0.3, -half - chordR * 0.15);
-        dummy.quaternion.identity();
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        tieInst.setMatrixAt(i, dummy.matrix);
+        cableParts.push({
+          geometry: tieGeo,
+          matrix: toOriented(makePartMatrix(x, half + chordR * 0.3, -half - chordR * 0.15)),
+          keepSource: true,
+        });
       }
-      tieInst.instanceMatrix.needsUpdate = true;
-      localGroup.add(tieInst);
+      const mergedCableGeo = this.track(mergeStaticGeometries(cableParts));
+      tieGeo.dispose();
+      orientedGroup.add(new THREE.Mesh(mergedCableGeo, cableMat));
     }
 
-    if (spec.orientation === 'z') {
-      localGroup.rotation.y = Math.PI * 0.5;
-    } else if (spec.orientation === 'vertical') {
-      localGroup.rotation.z = Math.PI * 0.5;
-      // Heavy bevelled steel baseplate + top plate with corner studs
-      const baseGeo = this.track(new THREE.BoxGeometry(0.74, 0.028, 0.74));
-      const basePlate = new THREE.Mesh(baseGeo, steelMat);
-      basePlate.position.set(0, -len * 0.5 + 0.014, 0);
-      const baseRimGeo = this.track(new THREE.BoxGeometry(0.76, 0.01, 0.76));
-      const baseRim = new THREE.Mesh(baseRimGeo, couplerMat);
-      baseRim.position.set(0, -len * 0.5 + 0.005, 0);
-
-      const topGeo = this.track(new THREE.BoxGeometry(0.38, 0.022, 0.38));
-      const topPlate = new THREE.Mesh(topGeo, steelMat);
-      topPlate.position.set(0, len * 0.5 + 0.011, 0);
-      orientedGroup.add(basePlate, baseRim, topPlate);
+    if (spec.orientation === 'vertical') {
+      // Heavy bevelled steel baseplate + top plate merged into 1 draw call
+      const plateGeo = this.track(
+        mergeStaticGeometries([
+          {
+            geometry: new THREE.BoxGeometry(0.74, 0.028, 0.74),
+            matrix: makePartMatrix(0, -len * 0.5 + 0.014, 0),
+          },
+          {
+            geometry: new THREE.BoxGeometry(0.38, 0.022, 0.38),
+            matrix: makePartMatrix(0, len * 0.5 + 0.011, 0),
+          },
+        ])
+      );
+      orientedGroup.add(new THREE.Mesh(plateGeo, steelMat));
     }
 
-    orientedGroup.add(localGroup);
     g.add(orientedGroup);
 
     // World-vertical chain hoist drops + motor bodies for horizontal trusses
@@ -1515,34 +1631,44 @@ export class VenueScene {
       localAxis.applyQuaternion(q);
     }
 
-    const cableGeo = this.track(
-      new THREE.CylinderGeometry(0.008, 0.008, dropH, 6, 1)
-    );
+    const cableGeo = new THREE.CylinderGeometry(0.008, 0.008, dropH, 6, 1);
     const motorGeo = withMotor
-      ? this.track(new THREE.CylinderGeometry(0.065, 0.065, 0.22, 8, 1))
+      ? new THREE.CylinderGeometry(0.065, 0.065, 0.22, 8, 1)
       : null;
 
+    const hoistParts: StaticGeometryPart[] = [];
     const dropFracs = len >= 7 ? [-0.42, 0, 0.42] : [-0.36, 0.36];
     for (const f of dropFracs) {
       const offset = localAxis.clone().multiplyScalar(f * len);
-      const cable = new THREE.Mesh(cableGeo, steelMat);
-      cable.position.set(
-        offset.x,
-        topOffsetY + dropH * 0.5 + offset.y,
-        offset.z
-      );
-      parent.add(cable);
+      hoistParts.push({
+        geometry: cableGeo,
+        matrix: makePartMatrix(
+          offset.x,
+          topOffsetY + dropH * 0.5 + offset.y,
+          offset.z
+        ),
+        keepSource: true,
+      });
 
       if (motorGeo && dropH > 0.35) {
-        const motor = new THREE.Mesh(motorGeo, steelMat);
-        motor.position.set(
-          offset.x,
-          topOffsetY + 0.14 + offset.y,
-          offset.z
-        );
-        parent.add(motor);
+        hoistParts.push({
+          geometry: motorGeo,
+          matrix: makePartMatrix(
+            offset.x,
+            topOffsetY + 0.14 + offset.y,
+            offset.z
+          ),
+          keepSource: true,
+        });
       }
     }
+
+    if (hoistParts.length > 0) {
+      const mergedHoistGeo = this.track(mergeStaticGeometries(hoistParts));
+      parent.add(new THREE.Mesh(mergedHoistGeo, steelMat));
+    }
+    cableGeo.dispose();
+    motorGeo?.dispose();
   }
 
   private buildStageDeck(width: number, height: number, depth: number): THREE.Group {
@@ -1579,47 +1705,65 @@ export class VenueScene {
     skirt.position.y = skirtH * 0.5;
     g.add(skirt);
 
-    // Top non-slip deck slab
-    const deckGeo = this.track(new THREE.BoxGeometry(width, deckThick, depth));
-    const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.y = height - deckThick * 0.5;
-    g.add(deck);
+    // Top non-slip deck slab + access steps merged into 1 draw call;
+    // brushed aluminum perimeter rail + step noses merged into 1 draw call
+    const deckParts: StaticGeometryPart[] = [
+      {
+        geometry: new THREE.BoxGeometry(width, deckThick, depth),
+        matrix: makePartMatrix(0, height - deckThick * 0.5, 0),
+      },
+    ];
 
-    // Brushed aluminum stage extrusion rail around top perimeter
     const railH = Math.min(0.055, deckThick * 0.65);
     const railT = 0.024;
-    const rxGeo = this.track(new THREE.BoxGeometry(width + railT * 2, railH, railT));
-    const rzGeo = this.track(new THREE.BoxGeometry(railT, railH, depth));
-    const rF = new THREE.Mesh(rxGeo, edgeMat);
-    rF.position.set(0, height - railH * 0.5, -depth * 0.5 - railT * 0.5);
-    const rB = new THREE.Mesh(rxGeo, edgeMat);
-    rB.position.set(0, height - railH * 0.5, depth * 0.5 + railT * 0.5);
-    const rL = new THREE.Mesh(rzGeo, edgeMat);
-    rL.position.set(-width * 0.5 - railT * 0.5, height - railH * 0.5, 0);
-    const rR = new THREE.Mesh(rzGeo, edgeMat);
-    rR.position.set(width * 0.5 + railT * 0.5, height - railH * 0.5, 0);
-    g.add(rF, rB, rL, rR);
+    const rxGeo = new THREE.BoxGeometry(width + railT * 2, railH, railT);
+    const rzGeo = new THREE.BoxGeometry(railT, railH, depth);
+    const edgeParts: StaticGeometryPart[] = [
+      {
+        geometry: rxGeo,
+        matrix: makePartMatrix(0, height - railH * 0.5, -depth * 0.5 - railT * 0.5),
+        keepSource: true,
+      },
+      {
+        geometry: rxGeo,
+        matrix: makePartMatrix(0, height - railH * 0.5, depth * 0.5 + railT * 0.5),
+      },
+      {
+        geometry: rzGeo,
+        matrix: makePartMatrix(-width * 0.5 - railT * 0.5, height - railH * 0.5, 0),
+        keepSource: true,
+      },
+      {
+        geometry: rzGeo,
+        matrix: makePartMatrix(width * 0.5 + railT * 0.5, height - railH * 0.5, 0),
+      },
+    ];
 
     // Front access steps when stage is tall enough
     if (height >= 0.32 && width >= 2.2) {
       const stepCount = height >= 0.65 ? 3 : 2;
       const stepW = Math.min(1.6, width * 0.28);
       const stepD = 0.3;
+      const noseGeo = new THREE.BoxGeometry(stepW + 0.01, 0.022, 0.022);
       for (let s = 0; s < stepCount; s++) {
         const sh = height * ((stepCount - s) / (stepCount + 1));
-        const sGeo = this.track(new THREE.BoxGeometry(stepW, sh, stepD));
-        const step = new THREE.Mesh(sGeo, deckMat);
-        step.position.set(
-          0,
-          sh * 0.5,
-          -depth * 0.5 - stepD * (s + 0.5)
-        );
-        const noseGeo = this.track(new THREE.BoxGeometry(stepW + 0.01, 0.022, 0.022));
-        const nose = new THREE.Mesh(noseGeo, edgeMat);
-        nose.position.set(0, sh - 0.011, -depth * 0.5 - stepD * (s + 1));
-        g.add(step, nose);
+        deckParts.push({
+          geometry: new THREE.BoxGeometry(stepW, sh, stepD),
+          matrix: makePartMatrix(0, sh * 0.5, -depth * 0.5 - stepD * (s + 0.5)),
+        });
+        edgeParts.push({
+          geometry: noseGeo,
+          matrix: makePartMatrix(0, sh - 0.011, -depth * 0.5 - stepD * (s + 1)),
+          keepSource: true,
+        });
       }
+      noseGeo.dispose();
     }
+
+    g.add(
+      new THREE.Mesh(this.track(mergeStaticGeometries(deckParts)), deckMat),
+      new THREE.Mesh(this.track(mergeStaticGeometries(edgeParts)), edgeMat)
+    );
 
     return g;
   }
@@ -1651,37 +1795,48 @@ export class VenueScene {
     );
 
     const bodyH = Math.max(0.4, height - 0.06);
-    const bodyGeo = this.track(new THREE.BoxGeometry(width, bodyH, depth));
-    const body = new THREE.Mesh(bodyGeo, facadeMat);
-    body.position.y = bodyH * 0.5;
-    boothGroup.add(body);
+    const facadeParts: StaticGeometryPart[] = [
+      {
+        geometry: new THREE.BoxGeometry(width, bodyH, depth),
+        matrix: makePartMatrix(0, bodyH * 0.5, 0),
+      },
+      // Controller / mixer deck on top
+      {
+        geometry: new THREE.BoxGeometry(
+          Math.min(1.1, width * 0.42),
+          0.055,
+          Math.min(0.45, depth * 0.5)
+        ),
+        matrix: makePartMatrix(0, bodyH + 0.085, 0.02),
+      },
+    ];
 
-    // Subtle vertical front slat ribs facing dance floor (-Z)
+    // Countertop + vertical front slat ribs merged into 1 draw call
+    const topParts: StaticGeometryPart[] = [
+      {
+        geometry: new THREE.BoxGeometry(width + 0.12, 0.06, depth + 0.1),
+        matrix: makePartMatrix(0, bodyH + 0.03, 0),
+      },
+    ];
     const slatCount = Math.max(4, Math.min(10, Math.round(width * 2.5)));
-    const slatGeo = this.track(new THREE.BoxGeometry(0.04, bodyH * 0.76, 0.025));
+    const slatGeo = new THREE.BoxGeometry(0.04, bodyH * 0.76, 0.025);
     for (let i = 0; i < slatCount; i++) {
       const t = slatCount === 1 ? 0.5 : i / (slatCount - 1);
       const sx = -(width * 0.42) + t * (width * 0.84);
-      const slat = new THREE.Mesh(slatGeo, topMat);
-      slat.position.set(sx, bodyH * 0.48, -depth * 0.5 - 0.01);
-      boothGroup.add(slat);
+      topParts.push({
+        geometry: slatGeo,
+        matrix: makePartMatrix(sx, bodyH * 0.48, -depth * 0.5 - 0.01),
+        keepSource: true,
+      });
     }
 
-    // Bevelled countertop
-    const counterGeo = this.track(
-      new THREE.BoxGeometry(width + 0.12, 0.06, depth + 0.1)
-    );
-    const counter = new THREE.Mesh(counterGeo, topMat);
-    counter.position.y = bodyH + 0.03;
-    boothGroup.add(counter);
-
-    // Brushed aluminum accent bar + subtle architectural under-lip strip
-    const trimGeo = this.track(
-      new THREE.BoxGeometry(width * 0.92, 0.036, 0.03)
-    );
-    const trim = new THREE.Mesh(trimGeo, trimMat);
-    trim.position.set(0, bodyH - 0.08, -depth * 0.5 - 0.015);
-    boothGroup.add(trim);
+    // Brushed aluminum accent bar (+ speaker poles) merged into 1 draw call
+    const trimParts: StaticGeometryPart[] = [
+      {
+        geometry: new THREE.BoxGeometry(width * 0.92, 0.036, 0.03),
+        matrix: makePartMatrix(0, bodyH - 0.08, -depth * 0.5 - 0.015),
+      },
+    ];
 
     const glowGeo = this.track(
       new THREE.BoxGeometry(width * 0.88, 0.014, 0.015)
@@ -1690,39 +1845,60 @@ export class VenueScene {
     glow.position.set(0, bodyH - 0.01, -depth * 0.5 - 0.01);
     boothGroup.add(glow);
 
-    // Controller / mixer deck on top
-    const deckGeo = this.track(
-      new THREE.BoxGeometry(Math.min(1.1, width * 0.42), 0.055, Math.min(0.45, depth * 0.5))
-    );
-    const deck = new THREE.Mesh(deckGeo, facadeMat);
-    deck.position.set(0, bodyH + 0.085, 0.02);
-    boothGroup.add(deck);
-
     if (includeSpeakers) {
       const spkOffset = width * 0.5 + 0.72;
-      const subGeo = this.track(new THREE.BoxGeometry(0.52, 0.62, 0.56));
-      const poleGeo = this.track(new THREE.CylinderGeometry(0.018, 0.018, 0.75, 8, 1));
-      const topCabGeo = this.track(new THREE.BoxGeometry(0.38, 0.62, 0.36));
-      const grilleGeo = this.track(new THREE.BoxGeometry(0.34, 0.54, 0.02));
+      const subGeo = new THREE.BoxGeometry(0.52, 0.62, 0.56);
+      const poleGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.75, 8, 1);
+      const topCabGeo = new THREE.BoxGeometry(0.38, 0.62, 0.36);
+      const grilleGeo = new THREE.BoxGeometry(0.34, 0.54, 0.02);
       const grilleMat = this.createStageMaterial({
         color: 0x323947,
         roughness: 0.42,
         metalness: 0.62,
       });
+      const grilleParts: StaticGeometryPart[] = [];
 
       for (const side of [-1, 1]) {
         const x = side * spkOffset;
-        const sub = new THREE.Mesh(subGeo, facadeMat);
-        sub.position.set(x, 0.31, 0.04);
-        const pole = new THREE.Mesh(poleGeo, trimMat);
-        pole.position.set(x, 0.62 + 0.375, 0.04);
-        const topCab = new THREE.Mesh(topCabGeo, facadeMat);
-        topCab.position.set(x, 0.62 + 0.75 + 0.31, 0.04);
-        const grille = new THREE.Mesh(grilleGeo, grilleMat);
-        grille.position.set(x, 0.62 + 0.75 + 0.31, 0.04 - 0.185);
-        boothGroup.add(sub, pole, topCab, grille);
+        facadeParts.push(
+          {
+            geometry: subGeo,
+            matrix: makePartMatrix(x, 0.31, 0.04),
+            keepSource: true,
+          },
+          {
+            geometry: topCabGeo,
+            matrix: makePartMatrix(x, 0.62 + 0.75 + 0.31, 0.04),
+            keepSource: true,
+          }
+        );
+        trimParts.push({
+          geometry: poleGeo,
+          matrix: makePartMatrix(x, 0.62 + 0.375, 0.04),
+          keepSource: true,
+        });
+        grilleParts.push({
+          geometry: grilleGeo,
+          matrix: makePartMatrix(x, 0.62 + 0.75 + 0.31, 0.04 - 0.185),
+          keepSource: true,
+        });
       }
+
+      boothGroup.add(
+        new THREE.Mesh(this.track(mergeStaticGeometries(grilleParts)), grilleMat)
+      );
+      subGeo.dispose();
+      poleGeo.dispose();
+      topCabGeo.dispose();
+      grilleGeo.dispose();
     }
+
+    boothGroup.add(
+      new THREE.Mesh(this.track(mergeStaticGeometries(facadeParts)), facadeMat),
+      new THREE.Mesh(this.track(mergeStaticGeometries(topParts)), topMat),
+      new THREE.Mesh(this.track(mergeStaticGeometries(trimParts)), trimMat)
+    );
+    slatGeo.dispose();
 
     return boothGroup;
   }
@@ -2024,6 +2200,24 @@ export class VenueScene {
       [sideX, -4.5],
       [sideX, 1.5],
     ];
+    const tableBaseParts: StaticGeometryPart[] = [];
+    const tableTopParts: StaticGeometryPart[] = [];
+    const roundR = 1.68 * 0.5;
+    const roundH = 0.76;
+    const roundBaseGeo = new THREE.CylinderGeometry(
+      roundR * 0.94,
+      roundR * 1.0,
+      roundH - 0.04,
+      22,
+      1
+    );
+    const roundTopGeo = new THREE.CylinderGeometry(
+      roundR,
+      roundR * 0.98,
+      0.05,
+      22,
+      1
+    );
     for (const [tx, tz] of tablePositions) {
       if (
         Math.abs(tx) > room.width * 0.5 - 1.2 ||
@@ -2031,18 +2225,49 @@ export class VenueScene {
       ) {
         continue;
       }
-      const table = this.buildTable(true, 1.68, 0.76, 1.68, linenMat, linenTopMat);
-      table.position.set(tx, 0, tz);
-      this.contentGroup.add(table);
-      this.shadowCasters.push(table);
+      tableBaseParts.push({
+        geometry: roundBaseGeo,
+        matrix: makePartMatrix(tx, (roundH - 0.04) * 0.5, tz),
+        keepSource: true,
+      });
+      tableTopParts.push({
+        geometry: roundTopGeo,
+        matrix: makePartMatrix(tx, roundH - 0.025, tz),
+        keepSource: true,
+      });
     }
 
     if (room.length >= 16) {
-      const shTable = this.buildTable(false, 2.0, 0.78, 0.82, linenMat, linenTopMat);
-      shTable.position.set(0, 0, -Math.min(7.8, room.length * 0.35));
-      this.contentGroup.add(shTable);
-      this.shadowCasters.push(shTable);
+      const shW = 2.0;
+      const shH = 0.78;
+      const shD = 0.82;
+      const shZ = -Math.min(7.8, room.length * 0.35);
+      tableBaseParts.push({
+        geometry: new THREE.BoxGeometry(shW - 0.04, shH - 0.04, shD - 0.04),
+        matrix: makePartMatrix(0, (shH - 0.04) * 0.5, shZ),
+      });
+      tableTopParts.push({
+        geometry: new THREE.BoxGeometry(shW, 0.05, shD),
+        matrix: makePartMatrix(0, shH - 0.025, shZ),
+      });
     }
+
+    if (tableBaseParts.length > 0) {
+      const mergedBase = new THREE.Mesh(
+        this.track(mergeStaticGeometries(tableBaseParts)),
+        linenMat
+      );
+      mergedBase.name = 'DefaultTablesBase';
+      const mergedTop = new THREE.Mesh(
+        this.track(mergeStaticGeometries(tableTopParts)),
+        linenTopMat
+      );
+      mergedTop.name = 'DefaultTablesTop';
+      this.contentGroup.add(mergedBase, mergedTop);
+      this.shadowCasters.push(mergedBase, mergedTop);
+    }
+    roundBaseGeo.dispose();
+    roundTopGeo.dispose();
   }
 
   private buildSetupGuides(

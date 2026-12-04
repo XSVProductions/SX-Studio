@@ -44,6 +44,9 @@ const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
+const geoMergeMod = await loadTsModule('src/scene/geometryMerge.ts');
+const mockMod = await loadTsModule('src/mock.ts');
+import * as THREE from 'three';
 
 let passed = 0;
 let failed = 0;
@@ -2483,6 +2486,91 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
   assert.ok(Math.abs(fx1.root.position.y - 3.9) < 1e-4);
   assert.ok(Math.abs(fx1.root.position.z - 3.2) < 1e-4);
   assert.equal(fx2.root.position.x, 2);
+});
+
+runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, and VenueScene static mesh budget', () => {
+  // 1. mergeStaticGeometries preserves UVs, normals, and applies transforms
+  const boxA = new THREE.BoxGeometry(1, 2, 3);
+  const cylB = new THREE.CylinderGeometry(0.2, 0.2, 1.5, 8);
+  const merged = geoMergeMod.mergeStaticGeometries([
+    { geometry: boxA, matrix: geoMergeMod.makePartMatrix(2, 0, 0) },
+    { geometry: cylB, matrix: geoMergeMod.makePartMatrix(-2, 1, 0) },
+  ]);
+  assert.ok(merged.getAttribute('position').count > 0);
+  assert.ok(merged.getAttribute('normal').count === merged.getAttribute('position').count);
+  assert.ok(merged.getAttribute('uv').count === merged.getAttribute('position').count);
+  merged.computeBoundingBox();
+  assert.ok(merged.boundingBox.min.x <= -2.19 && merged.boundingBox.max.x >= 2.49);
+  merged.dispose();
+
+  // 2. FixtureRig batches the 25-fixture mock rig into <= 35 InstancedMesh draw calls
+  const mockSpec = mockMod.createMockVenueSpec();
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures(mockSpec.fixtures);
+  const pickables = rig.getPickableObjects();
+  assert.equal(rig.fixtures.length, mockSpec.fixtures.length);
+  assert.ok(pickables.length > 0 && pickables.length <= 35, `Expected <=35 instanced fixture batches, got ${pickables.length}`);
+  assert.ok(
+    pickables.every((obj) => obj.isInstancedMesh && Array.isArray(obj.userData.instanceFixtureKeys)),
+    'Every procedural fixture pickable must carry instanceFixtureKeys for FixturePicker'
+  );
+
+  // Hiding a fixture zeros its instance matrix without rebuilding batches
+  rig.applyPosePatches([{ fixtureId: 'hybrid_1', member: 0, hiddenByRig: true }]);
+  const hybridBatch = pickables.find((obj) =>
+    obj.userData.instanceFixtureKeys.some((k) => k.fixtureId === 'hybrid_1')
+  );
+  assert.ok(hybridBatch);
+  const hIdx = hybridBatch.userData.instanceFixtureKeys.findIndex((k) => k.fixtureId === 'hybrid_1');
+  const m = new THREE.Matrix4();
+  hybridBatch.getMatrixAt(hIdx, m);
+  assert.equal(m.elements[0], 0);
+  assert.equal(m.elements[5], 0);
+  assert.equal(m.elements[10], 0);
+  rig.dispose();
+
+  // 3. VenueScene merges static architecture & trusses into <= 42 meshes while keeping structure picking/hoists
+  const prevDoc = globalThis.document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+  };
+  try {
+    const venue = new venueSceneMod.VenueScene(mockSpec, 'lite');
+    let meshCount = 0;
+    let visibleContentMeshes = 0;
+    venue.group.traverse((o) => {
+      if (o.isMesh) meshCount++;
+    });
+    venue.group.children.forEach((child) => {
+      if (child.name === 'VenueContent' || child.name === 'VenueCeilingRigging') {
+        child.traverse((o) => {
+          if (o.isMesh) visibleContentMeshes++;
+        });
+      }
+    });
+    assert.ok(meshCount <= 45, `Expected VenueScene <= 45 total meshes after merging, got ${meshCount}`);
+    assert.ok(visibleContentMeshes <= 40, `Expected VenueScene <= 40 visible room/truss meshes, got ${visibleContentMeshes}`);
+    assert.equal(venue.getPickableStructures().length, mockSpec.trusses.length);
+    assert.ok(venue.getNonShadowObjects().length >= 6);
+    const front = venue.getStructureTarget('truss_front');
+    assert.ok(front && front.group.userData.hoistGroup);
+    venue.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDoc;
+    }
+  }
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

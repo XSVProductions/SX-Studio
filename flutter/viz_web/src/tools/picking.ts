@@ -102,7 +102,7 @@ export class FixturePicker {
 
     for (const hit of hits) {
       if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
-      const key = this.findFixtureKey(hit.object);
+      const key = this.findFixtureKey(hit.object, hit.instanceId);
       if (key) {
         this.onPick(key.fixtureId, key.member, additive);
         return key;
@@ -152,7 +152,22 @@ export class FixturePicker {
     return null;
   }
 
-  private findFixtureKey(obj: THREE.Object3D | null): FixtureKey | null {
+  private findFixtureKey(
+    obj: THREE.Object3D | null,
+    instanceId?: number
+  ): FixtureKey | null {
+    if (
+      obj &&
+      typeof instanceId === 'number' &&
+      Array.isArray(obj.userData?.instanceFixtureKeys)
+    ) {
+      const k = obj.userData.instanceFixtureKeys[instanceId] as
+        | FixtureKey
+        | undefined;
+      if (k && typeof k.fixtureId === 'string') {
+        return k;
+      }
+    }
     let cur: THREE.Object3D | null = obj;
     while (cur) {
       const k = cur.userData?.fixtureKey as FixtureKey | undefined;

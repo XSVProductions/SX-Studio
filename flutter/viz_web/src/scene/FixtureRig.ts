@@ -17,6 +17,29 @@ import {
 } from './GdtfFixtureBuilder';
 import type { VenuePbrAssetCache } from './VenueMaterials';
 
+interface PendingPartSpec {
+  batchKey: string;
+  node: THREE.Object3D;
+  material: THREE.Material;
+  buildGeo: () => THREE.BufferGeometry;
+  localMatrix?: THREE.Matrix4;
+  colorKind?: 'lens' | 'pixel';
+  pixelIndex?: number;
+}
+
+interface InstancedBatchEntry {
+  fx: FixtureInstance;
+  node: THREE.Object3D;
+  localMatrix?: THREE.Matrix4;
+  slot: number;
+}
+
+interface InstancedBatch {
+  mesh: THREE.InstancedMesh;
+  entries: InstancedBatchEntry[];
+  hasColor: boolean;
+}
+
 export interface FixtureInstance {
   readonly key: string;
   readonly spec: FixtureSpec;
@@ -41,6 +64,9 @@ export interface FixtureInstance {
   strobePhase: number;
   poseDirty: boolean;
   labelEl: HTMLDivElement | null;
+  pendingParts: PendingPartSpec[];
+  lensBatch: { batch: InstancedBatch; slot: number } | null;
+  pixelBatches: Array<{ batch: InstancedBatch; slot: number }>;
 }
 
 const PAN_SPEED_RAD_S = 6.5;
@@ -232,8 +258,15 @@ export class FixtureRig {
   private readonly lcdMat: THREE.MeshBasicMaterial;
   private readonly selectLineMat: THREE.LineBasicMaterial;
   private readonly frontArrowMat: THREE.MeshBasicMaterial;
+  private readonly instancedLensMat: THREE.MeshBasicMaterial;
+  private readonly instancedPixelMat: THREE.MeshBasicMaterial;
   private readonly opticalLensTex: THREE.CanvasTexture | null;
   private readonly fixtureGeometries: THREE.BufferGeometry[] = [];
+  private readonly batchGeometries: THREE.BufferGeometry[] = [];
+  private readonly batchesGroup = new THREE.Group();
+  private readonly instancedBatches: InstancedBatch[] = [];
+  private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly tmpBatchMat = new THREE.Matrix4();
 
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
@@ -296,6 +329,17 @@ export class FixtureRig {
       side: THREE.DoubleSide,
     });
     this.opticalLensTex = createOpticalLensTexture();
+    this.instancedLensMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: this.opticalLensTex,
+      toneMapped: false,
+    });
+    this.instancedPixelMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      toneMapped: false,
+    });
+    this.batchesGroup.name = 'FixtureInstancedBatches';
+    this.group.add(this.batchesGroup);
   }
 
   public loadFixtures(specs: FixtureSpec[]): void {
@@ -310,6 +354,7 @@ export class FixtureRig {
       this.group.add(instance.root);
     }
     this.group.updateMatrixWorld(true);
+    this.rebuildInstancedBatches();
     for (const fx of this.fixtures) {
       this.syncWorldBasis(fx, true);
     }
@@ -377,6 +422,7 @@ export class FixtureRig {
 
     if (anyChanged) {
       this.group.updateMatrixWorld(true);
+      this.syncInstancedBatches();
       for (const fx of this.fixtures) {
         this.syncWorldBasis(fx, true);
       }
@@ -417,6 +463,9 @@ export class FixtureRig {
       fx.root.updateMatrixWorld(true);
       this.syncWorldBasis(fx, true);
       movedCount++;
+    }
+    if (movedCount > 0) {
+      this.syncInstancedBatches();
     }
     return movedCount;
   }
@@ -468,7 +517,13 @@ export class FixtureRig {
   }
 
   public getPickableObjects(): THREE.Object3D[] {
-    return this.fixtures.filter((f) => f.root.visible).map((f) => f.root);
+    const out: THREE.Object3D[] = this.instancedBatches.map((b) => b.mesh);
+    for (const fx of this.fixtures) {
+      if (fx.root.visible && fx.usingGdtf) {
+        out.push(fx.root);
+      }
+    }
+    return out;
   }
 
   public getVisibleFixtures(): FixtureInstance[] {
@@ -611,6 +666,13 @@ export class FixtureRig {
             this.tmpColor.setRGB(0.035, 0.048, 0.072, THREE.LinearSRGBColorSpace);
           }
           fx.pixelMaterials[i].color.copy(this.tmpColor);
+          const pb = fx.pixelBatches[i];
+          if (pb) {
+            pb.batch.mesh.setColorAt(pb.slot, this.tmpColor);
+            if (pb.batch.mesh.instanceColor) {
+              pb.batch.mesh.instanceColor.needsUpdate = true;
+            }
+          }
         }
       } else {
         if (effDim > 0.005) {
@@ -630,6 +692,12 @@ export class FixtureRig {
           this.tmpColor.setRGB(0.035, 0.052, 0.082, THREE.LinearSRGBColorSpace);
         }
         fx.lensMaterial.color.copy(this.tmpColor);
+        if (fx.lensBatch) {
+          fx.lensBatch.batch.mesh.setColorAt(fx.lensBatch.slot, this.tmpColor);
+          if (fx.lensBatch.batch.mesh.instanceColor) {
+            fx.lensBatch.batch.mesh.instanceColor.needsUpdate = true;
+          }
+        }
       }
 
       if (
@@ -643,6 +711,7 @@ export class FixtureRig {
     }
 
     this.group.updateMatrixWorld(true);
+    this.syncInstancedBatches();
     for (const fx of this.fixtures) {
       if (!fx.root.visible) continue;
       this.syncWorldBasis(fx, snap);
@@ -767,10 +836,117 @@ export class FixtureRig {
     this.lcdMat.dispose();
     this.selectLineMat.dispose();
     this.frontArrowMat.dispose();
+    this.instancedLensMat.dispose();
+    this.instancedPixelMat.dispose();
     this.opticalLensTex?.dispose();
   }
 
+  private clearInstancedBatches(): void {
+    this.batchesGroup.clear();
+    for (const g of this.batchGeometries) {
+      g.dispose();
+    }
+    this.batchGeometries.length = 0;
+    this.instancedBatches.length = 0;
+    for (const fx of this.fixtures) {
+      fx.lensBatch = null;
+      fx.pixelBatches.length = 0;
+    }
+  }
+
+  private rebuildInstancedBatches(): void {
+    this.clearInstancedBatches();
+
+    const groups = new Map<
+      string,
+      Array<{ fx: FixtureInstance; part: PendingPartSpec }>
+    >();
+    for (const fx of this.fixtures) {
+      if (fx.usingGdtf || fx.pendingParts.length === 0) continue;
+      for (const part of fx.pendingParts) {
+        let bucket = groups.get(part.batchKey);
+        if (!bucket) {
+          bucket = [];
+          groups.set(part.batchKey, bucket);
+        }
+        bucket.push({ fx, part });
+      }
+    }
+
+    const initLensCol = new THREE.Color().setRGB(
+      0.035,
+      0.052,
+      0.082,
+      THREE.LinearSRGBColorSpace
+    );
+
+    for (const items of groups.values()) {
+      const first = items[0].part;
+      const geo = first.buildGeo();
+      this.batchGeometries.push(geo);
+      const inst = new THREE.InstancedMesh(geo, first.material, items.length);
+      inst.frustumCulled = false;
+      inst.userData.instanceFixtureKeys = items.map((item) => ({
+        fixtureId: item.fx.spec.fixtureId,
+        member: item.fx.spec.member,
+      }));
+
+      const hasColor = Boolean(first.colorKind);
+      const entries: InstancedBatchEntry[] = [];
+      const batch: InstancedBatch = { mesh: inst, entries, hasColor };
+
+      for (let i = 0; i < items.length; i++) {
+        const { fx, part } = items[i];
+        entries.push({
+          fx,
+          node: part.node,
+          localMatrix: part.localMatrix,
+          slot: i,
+        });
+        if (part.colorKind === 'lens') {
+          inst.setColorAt(i, fx.lensMaterial.color.r > 0.001 ? fx.lensMaterial.color : initLensCol);
+          fx.lensBatch = { batch, slot: i };
+        } else if (part.colorKind === 'pixel' && part.pixelIndex !== undefined) {
+          const pm = fx.pixelMaterials[part.pixelIndex];
+          inst.setColorAt(i, pm ? pm.color : initLensCol);
+          fx.pixelBatches[part.pixelIndex] = { batch, slot: i };
+        }
+      }
+      if (hasColor && inst.instanceColor) {
+        inst.instanceColor.needsUpdate = true;
+      }
+
+      this.batchesGroup.add(inst);
+      this.instancedBatches.push(batch);
+    }
+
+    this.syncInstancedBatches();
+  }
+
+  private syncInstancedBatches(): void {
+    for (const batch of this.instancedBatches) {
+      const inst = batch.mesh;
+      const entries = batch.entries;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry.fx.root.visible) {
+          inst.setMatrixAt(i, this.zeroMatrix);
+        } else if (entry.localMatrix) {
+          this.tmpBatchMat.multiplyMatrices(
+            entry.node.matrixWorld,
+            entry.localMatrix
+          );
+          inst.setMatrixAt(i, this.tmpBatchMat);
+        } else {
+          inst.setMatrixAt(i, entry.node.matrixWorld);
+        }
+      }
+      inst.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   private clearFixtures(): void {
+    this.clearInstancedBatches();
     for (const fx of this.fixtures) {
       fx.lensMaterial.dispose();
       for (const pm of fx.pixelMaterials) {
@@ -840,7 +1016,9 @@ export class FixtureRig {
       toneMapped: false,
     });
     const pixelMaterials: THREE.MeshBasicMaterial[] = [];
-    let lensMesh: THREE.Mesh;
+    const pendingParts: PendingPartSpec[] = [];
+    let lensMesh: THREE.Mesh = new THREE.Mesh();
+    lensMesh.visible = false;
     let lensRadiusM = 0.072;
     let gdtfAxes: GdtfAxisBinding[] = [];
     let usingGdtf = false;
@@ -886,6 +1064,7 @@ export class FixtureRig {
             this.group.add(replacement.root);
             existing.labelEl?.remove();
             this.group.updateMatrixWorld(true);
+            this.rebuildInstancedBatches();
             this.syncWorldBasis(replacement, true);
             this.onContentChanged?.();
           },
@@ -920,433 +1099,444 @@ export class FixtureRig {
       const baseD = phys?.depthM ?? (isWash ? 0.22 : 0.26);
       const totalH = phys?.heightM ?? (isWash ? 0.36 : 0.48);
       const baseH = totalH * (isWash ? 0.26 : 0.23);
-
-      // 1. Mount + Base (merged per material for clean silhouette & minimal draw calls)
-      const clampParts: THREE.BufferGeometry[] = [];
-      // Omega quick-lock bracket bar + quarter-turn camlock pins
-      clampParts.push(
-        transformed(new THREE.BoxGeometry(baseW * 0.72, 0.018, 0.056), 0, -0.009, 0)
-      );
-      for (const cx of [-baseW * 0.26, baseW * 0.26]) {
-        // Forged dual trigger C-clamps gripping overhead truss chord
-        clampParts.push(
-          transformed(new THREE.BoxGeometry(0.026, 0.028, 0.036), cx, 0.008, 0)
-        );
-        clampParts.push(
-          transformed(
-            new THREE.TorusGeometry(0.029, 0.0095, 6, 12, Math.PI * 1.55),
-            cx,
-            0.036,
-            0,
-            0,
-            Math.PI * 0.5,
-            -Math.PI * 0.28
-          )
-        );
-        // Clamp wingnut T-handle tightening bolt
-        clampParts.push(
-          transformed(new THREE.CylinderGeometry(0.0045, 0.0045, 0.036, 6), cx, 0.054, -0.024, Math.PI * 0.35, 0, 0)
-        );
-        clampParts.push(
-          transformed(new THREE.BoxGeometry(0.034, 0.007, 0.008), cx, 0.064, -0.036)
-        );
-        // Quick-lock omega camlock thumb pin
-        clampParts.push(
-          transformed(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 6), cx * 1.15, -0.018, 0)
-        );
-      }
-      // Braided steel safety bond cable looping from rear anchor eye up over truss chord
-      const safetyCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.46),
-        new THREE.Vector3(-baseW * 0.20, 0.022, -baseD * 0.56),
-        new THREE.Vector3(-baseW * 0.06, 0.072, -0.04),
-        new THREE.Vector3(baseW * 0.08, 0.058, 0.03),
-        new THREE.Vector3(baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.44),
-      ]);
-      clampParts.push(new THREE.TubeGeometry(safetyCurve, 12, 0.0032, 5, false));
-
-      // Side carrying handles on base
-      for (const side of [-1, 1]) {
-        const hx = side * (baseW * 0.5 + 0.014);
-        const hy = -(0.018 + baseH * 0.52);
-        clampParts.push(
-          transformed(new THREE.CylinderGeometry(0.007, 0.007, baseD * 0.46, 6), hx, hy, 0, Math.PI * 0.5, 0, 0)
-        );
-        clampParts.push(
-          transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, -baseD * 0.2)
-        );
-        clampParts.push(
-          transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, baseD * 0.2)
-        );
-      }
-      const clampMesh = new THREE.Mesh(this.trackGeo(mergeParts(clampParts)), this.clampMat);
-      mountGroup.add(clampMesh);
-
-      // Rigged powerCON + 5-pin DMX jumper whips curving cleanly from rear I/O panel up into truss
-      if (spec.mount === 'hung') {
-        const cableParts: THREE.BufferGeometry[] = [];
-        const pwrCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5),
-          new THREE.Vector3(-baseW * 0.26, -(0.018 + baseH * 0.52), -baseD * 0.68),
-          new THREE.Vector3(-baseW * 0.22, 0.02, -baseD * 0.58),
-          new THREE.Vector3(-baseW * 0.12, 0.075, -0.14),
-        ]);
-        const dmxCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(baseW * 0.20, -(0.018 + baseH * 0.44), -baseD * 0.5),
-          new THREE.Vector3(baseW * 0.25, -(0.018 + baseH * 0.55), -baseD * 0.66),
-          new THREE.Vector3(baseW * 0.20, 0.015, -baseD * 0.54),
-          new THREE.Vector3(baseW * 0.12, 0.072, -0.14),
-        ]);
-        cableParts.push(new THREE.TubeGeometry(pwrCurve, 10, 0.0062, 5, false));
-        cableParts.push(new THREE.TubeGeometry(dmxCurve, 10, 0.0046, 5, false));
-        const cableMesh = new THREE.Mesh(this.trackGeo(mergeParts(cableParts)), this.cableMat);
-        mountGroup.add(cableMesh);
-
-        // powerCON blue connector boot at rear panel socket
-        const bootGeo = this.trackGeo(new THREE.CylinderGeometry(0.010, 0.011, 0.032, 8));
-        bootGeo.rotateX(Math.PI * 0.5);
-        const bootMesh = new THREE.Mesh(bootGeo, this.powerConMat);
-        bootMesh.position.set(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5 - 0.015);
-        mountGroup.add(bootMesh);
-      }
-
-      // Sculpted two-tier base chassis (upper box + tapered lower shroud)
-      const baseChassisParts: THREE.BufferGeometry[] = [];
-      const upperBaseH = baseH * 0.72;
-      const lowerBaseH = baseH * 0.28;
-      baseChassisParts.push(
-        transformed(
-          new THREE.BoxGeometry(baseW, upperBaseH, baseD),
-          0,
-          -(0.018 + upperBaseH * 0.5),
-          0
-        )
-      );
-      baseChassisParts.push(
-        transformed(
-          new THREE.BoxGeometry(baseW * 0.9, lowerBaseH, baseD * 0.88),
-          0,
-          -(0.018 + upperBaseH + lowerBaseH * 0.5),
-          0
-        )
-      );
-      // Corner chamfers / protective bumpers
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          baseChassisParts.push(
-            transformed(
-              new THREE.CylinderGeometry(0.018, 0.016, upperBaseH * 0.94, 6),
-              sx * (baseW * 0.5 - 0.008),
-              -(0.018 + upperBaseH * 0.5),
-              sz * (baseD * 0.5 - 0.008)
-            )
-          );
-        }
-      }
-      const baseMesh = new THREE.Mesh(
-        this.trackGeo(mergeParts(baseChassisParts)),
-        this.chassisMat
-      );
-      baseGroup.add(baseMesh);
-
-      // Front (+Z) backlit OLED menu screen so fixture orientation is always obvious
-      const lcdGeo = this.trackGeo(new THREE.PlaneGeometry(baseW * 0.28, baseH * 0.34));
-      const lcd = new THREE.Mesh(lcdGeo, this.lcdMat);
-      lcd.position.set(0, -(0.018 + upperBaseH * 0.52), baseD * 0.5 + 0.002);
-      baseGroup.add(lcd);
-
-      // 2. Yoke (pivots about local Y at pan bearing seam)
-      yokeGroup.position.y = -(0.018 + baseH);
       const headLen = isWash ? totalH * 0.44 : totalH * 0.58;
       const headRadius = phys?.lensRadiusM
         ? phys.lensRadiusM * 1.24
         : isWash
           ? Math.max(0.092, baseW * 0.42)
           : Math.max(0.082, baseW * 0.33);
-      // Ensure yoke arms give full tilt clearance around the head rear cap
       const armH = Math.max(totalH * (isWash ? 0.52 : 0.56), headLen * 0.56 + 0.055);
       const armSpread = Math.max(baseW * 0.46, headRadius + 0.044);
       const armThick = 0.042;
       const armDepthTop = 0.105;
       const armDepthBot = 0.078;
+      const lensR = phys?.lensRadiusM ?? (isWash ? headRadius * 0.86 : headRadius * 0.78);
+      lensRadiusM = lensR;
+      const dimsKey = `${spec.category}_${baseW.toFixed(3)}_${baseD.toFixed(3)}_${totalH.toFixed(3)}_${lensR.toFixed(3)}`;
+      const upperBaseH = baseH * 0.72;
+      const lowerBaseH = baseH * 0.28;
 
-      const yokeChassisParts: THREE.BufferGeometry[] = [];
-      const yokeAccentParts: THREE.BufferGeometry[] = [];
+      // 1. Mount + Base (instanced across matching fixtures for minimal draw calls)
+      pendingParts.push({
+        batchKey: `${dimsKey}:clamp`,
+        node: mountGroup,
+        material: this.clampMat,
+        buildGeo: () => {
+          const clampParts: THREE.BufferGeometry[] = [];
+          clampParts.push(
+            transformed(new THREE.BoxGeometry(baseW * 0.72, 0.018, 0.056), 0, -0.009, 0)
+          );
+          for (const cx of [-baseW * 0.26, baseW * 0.26]) {
+            clampParts.push(
+              transformed(new THREE.BoxGeometry(0.026, 0.028, 0.036), cx, 0.008, 0)
+            );
+            clampParts.push(
+              transformed(
+                new THREE.TorusGeometry(0.029, 0.0095, 6, 12, Math.PI * 1.55),
+                cx,
+                0.036,
+                0,
+                0,
+                Math.PI * 0.5,
+                -Math.PI * 0.28
+              )
+            );
+            clampParts.push(
+              transformed(new THREE.CylinderGeometry(0.0045, 0.0045, 0.036, 6), cx, 0.054, -0.024, Math.PI * 0.35, 0, 0)
+            );
+            clampParts.push(
+              transformed(new THREE.BoxGeometry(0.034, 0.007, 0.008), cx, 0.064, -0.036)
+            );
+            clampParts.push(
+              transformed(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 6), cx * 1.15, -0.018, 0)
+            );
+          }
+          const safetyCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.46),
+            new THREE.Vector3(-baseW * 0.20, 0.022, -baseD * 0.56),
+            new THREE.Vector3(-baseW * 0.06, 0.072, -0.04),
+            new THREE.Vector3(baseW * 0.08, 0.058, 0.03),
+            new THREE.Vector3(baseW * 0.14, -(0.02 + baseH * 0.15), -baseD * 0.44),
+          ]);
+          clampParts.push(new THREE.TubeGeometry(safetyCurve, 12, 0.0032, 5, false));
+          for (const side of [-1, 1]) {
+            const hx = side * (baseW * 0.5 + 0.014);
+            const hy = -(0.018 + baseH * 0.52);
+            clampParts.push(
+              transformed(new THREE.CylinderGeometry(0.007, 0.007, baseD * 0.46, 6), hx, hy, 0, Math.PI * 0.5, 0, 0)
+            );
+            clampParts.push(
+              transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, -baseD * 0.2)
+            );
+            clampParts.push(
+              transformed(new THREE.BoxGeometry(0.018, 0.014, 0.016), side * (baseW * 0.5 + 0.006), hy, baseD * 0.2)
+            );
+          }
+          return mergeParts(clampParts);
+        },
+      });
 
-      // Pan bearing collar
-      yokeAccentParts.push(
-        transformed(new THREE.CylinderGeometry(baseW * 0.27, baseW * 0.30, 0.024, 16), 0, -0.012, 0)
-      );
-      // Sculpted yoke saddle crossbar
-      yokeChassisParts.push(
-        transformed(
-          new THREE.BoxGeometry(armSpread * 2 + armThick * 0.9, 0.044, armDepthTop),
-          0,
-          -0.036,
-          0
-        )
-      );
-      // Contoured tapered yoke arms (upper shoulder + lower tapered limb + rounded tilt endcap)
-      for (const side of [-1, 1]) {
-        const ax = side * armSpread;
-        // Upper shoulder section
-        yokeChassisParts.push(
-          transformed(
-            new THREE.BoxGeometry(armThick * 1.15, armH * 0.46, armDepthTop * 0.96),
-            ax,
-            -(0.046 + armH * 0.23),
-            0
-          )
-        );
-        // Lower arm limb tapering toward tilt pivot
-        yokeChassisParts.push(
-          transformed(
-            new THREE.BoxGeometry(armThick, armH * 0.54, armDepthBot),
-            ax,
-            -(0.046 + armH * 0.46 + armH * 0.27),
-            0
-          )
-        );
-        // Rounded cylindrical tilt-pivot endcap
-        yokeChassisParts.push(
-          transformed(
-            new THREE.CylinderGeometry(armDepthBot * 0.5, armDepthBot * 0.5, armThick, 12),
-            ax,
-            -(0.046 + armH),
-            0,
-            0,
-            0,
-            Math.PI * 0.5
-          )
-        );
-        // Machined outer side accent trim plate & circular tilt bearing hub
-        yokeAccentParts.push(
-          transformed(
-            new THREE.BoxGeometry(0.008, armH * 0.62, armDepthBot * 0.62),
-            ax + side * (armThick * 0.54),
-            -(0.046 + armH * 0.48),
-            0
-          )
-        );
-        yokeAccentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(armDepthBot * 0.34, armDepthBot * 0.34, armThick + 0.022, 12),
-            ax,
-            -(0.046 + armH),
-            0,
-            0,
-            0,
-            Math.PI * 0.5
-          )
-        );
+      if (spec.mount === 'hung') {
+        pendingParts.push({
+          batchKey: `${dimsKey}:cable`,
+          node: mountGroup,
+          material: this.cableMat,
+          buildGeo: () => {
+            const cableParts: THREE.BufferGeometry[] = [];
+            const pwrCurve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(-baseW * 0.22, -(0.018 + baseH * 0.42), -baseD * 0.5),
+              new THREE.Vector3(-baseW * 0.26, -(0.018 + baseH * 0.52), -baseD * 0.68),
+              new THREE.Vector3(-baseW * 0.22, 0.02, -baseD * 0.58),
+              new THREE.Vector3(-baseW * 0.12, 0.075, -0.14),
+            ]);
+            const dmxCurve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(baseW * 0.20, -(0.018 + baseH * 0.44), -baseD * 0.5),
+              new THREE.Vector3(baseW * 0.25, -(0.018 + baseH * 0.55), -baseD * 0.66),
+              new THREE.Vector3(baseW * 0.20, 0.015, -baseD * 0.54),
+              new THREE.Vector3(baseW * 0.12, 0.072, -0.14),
+            ]);
+            cableParts.push(new THREE.TubeGeometry(pwrCurve, 10, 0.0062, 5, false));
+            cableParts.push(new THREE.TubeGeometry(dmxCurve, 10, 0.0046, 5, false));
+            return mergeParts(cableParts);
+          },
+        });
+        pendingParts.push({
+          batchKey: `${dimsKey}:boot`,
+          node: mountGroup,
+          material: this.powerConMat,
+          buildGeo: () =>
+            transformed(
+              new THREE.CylinderGeometry(0.010, 0.011, 0.032, 8),
+              -baseW * 0.22,
+              -(0.018 + baseH * 0.42),
+              -baseD * 0.5 - 0.015,
+              Math.PI * 0.5,
+              0,
+              0
+            ),
+        });
       }
 
-      yokeGroup.add(
-        new THREE.Mesh(this.trackGeo(mergeParts(yokeChassisParts)), this.chassisMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(yokeAccentParts)), this.accentMat)
-      );
+      pendingParts.push({
+        batchKey: `${dimsKey}:base`,
+        node: baseGroup,
+        material: this.chassisMat,
+        buildGeo: () => {
+          const baseChassisParts: THREE.BufferGeometry[] = [
+            transformed(
+              new THREE.BoxGeometry(baseW, upperBaseH, baseD),
+              0,
+              -(0.018 + upperBaseH * 0.5),
+              0
+            ),
+            transformed(
+              new THREE.BoxGeometry(baseW * 0.9, lowerBaseH, baseD * 0.88),
+              0,
+              -(0.018 + upperBaseH + lowerBaseH * 0.5),
+              0
+            ),
+          ];
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              baseChassisParts.push(
+                transformed(
+                  new THREE.CylinderGeometry(0.018, 0.016, upperBaseH * 0.94, 6),
+                  sx * (baseW * 0.5 - 0.008),
+                  -(0.018 + upperBaseH * 0.5),
+                  sz * (baseD * 0.5 - 0.008)
+                )
+              );
+            }
+          }
+          return mergeParts(baseChassisParts);
+        },
+      });
+
+      pendingParts.push({
+        batchKey: `${dimsKey}:lcd`,
+        node: baseGroup,
+        material: this.lcdMat,
+        buildGeo: () =>
+          transformed(
+            new THREE.PlaneGeometry(baseW * 0.28, baseH * 0.34),
+            0,
+            -(0.018 + upperBaseH * 0.52),
+            baseD * 0.5 + 0.002
+          ),
+      });
+
+      // 2. Yoke (pivots about local Y at pan bearing seam)
+      yokeGroup.position.y = -(0.018 + baseH);
+
+      pendingParts.push({
+        batchKey: `${dimsKey}:yokeChassis`,
+        node: yokeGroup,
+        material: this.chassisMat,
+        buildGeo: () => {
+          const yokeChassisParts: THREE.BufferGeometry[] = [
+            transformed(
+              new THREE.BoxGeometry(armSpread * 2 + armThick * 0.9, 0.044, armDepthTop),
+              0,
+              -0.036,
+              0
+            ),
+          ];
+          for (const side of [-1, 1]) {
+            const ax = side * armSpread;
+            yokeChassisParts.push(
+              transformed(
+                new THREE.BoxGeometry(armThick * 1.15, armH * 0.46, armDepthTop * 0.96),
+                ax,
+                -(0.046 + armH * 0.23),
+                0
+              ),
+              transformed(
+                new THREE.BoxGeometry(armThick, armH * 0.54, armDepthBot),
+                ax,
+                -(0.046 + armH * 0.46 + armH * 0.27),
+                0
+              ),
+              transformed(
+                new THREE.CylinderGeometry(armDepthBot * 0.5, armDepthBot * 0.5, armThick, 12),
+                ax,
+                -(0.046 + armH),
+                0,
+                0,
+                0,
+                Math.PI * 0.5
+              )
+            );
+          }
+          return mergeParts(yokeChassisParts);
+        },
+      });
+
+      pendingParts.push({
+        batchKey: `${dimsKey}:yokeAccent`,
+        node: yokeGroup,
+        material: this.accentMat,
+        buildGeo: () => {
+          const yokeAccentParts: THREE.BufferGeometry[] = [
+            transformed(new THREE.CylinderGeometry(baseW * 0.27, baseW * 0.30, 0.024, 16), 0, -0.012, 0),
+          ];
+          for (const side of [-1, 1]) {
+            const ax = side * armSpread;
+            yokeAccentParts.push(
+              transformed(
+                new THREE.BoxGeometry(0.008, armH * 0.62, armDepthBot * 0.62),
+                ax + side * (armThick * 0.54),
+                -(0.046 + armH * 0.48),
+                0
+              ),
+              transformed(
+                new THREE.CylinderGeometry(armDepthBot * 0.34, armDepthBot * 0.34, armThick + 0.022, 12),
+                ax,
+                -(0.046 + armH),
+                0,
+                0,
+                0,
+                Math.PI * 0.5
+              )
+            );
+          }
+          return mergeParts(yokeAccentParts);
+        },
+      });
 
       // 3. Head (pivots cleanly around X at the tilt bearing hubs!)
       headGroup.position.y = -(0.046 + armH);
 
-      const headChassisParts: THREE.BufferGeometry[] = [];
-      const headAccentParts: THREE.BufferGeometry[] = [];
-
       if (isWash) {
-        // Compact, wider, chunky multi-LED wash head silhouette
         const mainH = headLen * 0.64;
         const rearH = headLen * 0.24;
         const frontH = headLen * 0.16;
-
-        // Rear tapered heatsink cap (+Y side)
-        headChassisParts.push(
-          transformed(
-            new THREE.CylinderGeometry(headRadius * 0.72, headRadius * 0.94, rearH, 14),
-            0,
-            mainH * 0.5 + rearH * 0.5,
-            0
-          )
-        );
-        // 3 radial cooling fins on rear cap
-        for (let f = 0; f < 3; f++) {
-          headAccentParts.push(
-            transformed(
-              new THREE.CylinderGeometry(
-                headRadius * (0.86 - f * 0.06),
-                headRadius * (0.86 - f * 0.06),
-                0.01,
-                14
-              ),
-              0,
-              mainH * 0.5 + rearH * (0.25 + f * 0.28),
-              0
-            )
-          );
-        }
-        // Main wide wash drum
-        headChassisParts.push(
-          new THREE.CylinderGeometry(headRadius * 0.98, headRadius * 1.04, mainH, 16)
-        );
-        // Side tilt-axle bosses connecting head cleanly to yoke bearings
-        headAccentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(0.026, 0.026, armSpread * 2 - armThick, 10),
-            0,
-            0,
-            0,
-            0,
-            0,
-            Math.PI * 0.5
-          )
-        );
-        // Recessed metallic front shroud bezel (-Y side)
-        headAccentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(headRadius * 1.03, headRadius * 1.06, frontH, 16),
-            0,
-            -(mainH * 0.5 + frontH * 0.45),
-            0
-          )
-        );
-
-        headGroup.add(
-          new THREE.Mesh(this.trackGeo(mergeParts(headChassisParts)), this.chassisMat),
-          new THREE.Mesh(this.trackGeo(mergeParts(headAccentParts)), this.accentMat)
-        );
-
-        // Multi-LED 7-optic wash face (1 center + 6 ring LED domes sharing lensMaterial)
         const faceY = -(mainH * 0.5 + frontH * 0.88);
-        const lensR = phys?.lensRadiusM ?? headRadius * 0.86;
-        lensRadiusM = lensR;
         const cellR = lensR * 0.27;
         const ringR = lensR * 0.62;
-        const ledParts: THREE.BufferGeometry[] = [];
-        const dome = () =>
-          new THREE.SphereGeometry(cellR, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.42);
-        ledParts.push(transformed(dome(), 0, faceY, 0, Math.PI, 0, 0));
-        for (let k = 0; k < 6; k++) {
-          const a = (k / 6) * Math.PI * 2;
-          ledParts.push(
-            transformed(
-              dome(),
-              Math.cos(a) * ringR,
-              faceY,
-              Math.sin(a) * ringR,
-              Math.PI,
-              0,
-              0
-            )
-          );
-        }
-        lensMesh = new THREE.Mesh(this.trackGeo(mergeParts(ledParts)), lensMaterial);
-        headGroup.add(lensMesh);
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:headChassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            mergeParts([
+              transformed(
+                new THREE.CylinderGeometry(headRadius * 0.72, headRadius * 0.94, rearH, 14),
+                0,
+                mainH * 0.5 + rearH * 0.5,
+                0
+              ),
+              new THREE.CylinderGeometry(headRadius * 0.98, headRadius * 1.04, mainH, 16),
+            ]),
+        });
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:headAccent`,
+          node: headGroup,
+          material: this.accentMat,
+          buildGeo: () => {
+            const headAccentParts: THREE.BufferGeometry[] = [];
+            for (let f = 0; f < 3; f++) {
+              headAccentParts.push(
+                transformed(
+                  new THREE.CylinderGeometry(
+                    headRadius * (0.86 - f * 0.06),
+                    headRadius * (0.86 - f * 0.06),
+                    0.01,
+                    14
+                  ),
+                  0,
+                  mainH * 0.5 + rearH * (0.25 + f * 0.28),
+                  0
+                )
+              );
+            }
+            headAccentParts.push(
+              transformed(
+                new THREE.CylinderGeometry(0.026, 0.026, armSpread * 2 - armThick, 10),
+                0,
+                0,
+                0,
+                0,
+                0,
+                Math.PI * 0.5
+              ),
+              transformed(
+                new THREE.CylinderGeometry(headRadius * 1.03, headRadius * 1.06, frontH, 16),
+                0,
+                -(mainH * 0.5 + frontH * 0.45),
+                0
+              )
+            );
+            return mergeParts(headAccentParts);
+          },
+        });
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:lens`,
+          node: headGroup,
+          material: this.instancedLensMat,
+          colorKind: 'lens',
+          buildGeo: () => {
+            const ledParts: THREE.BufferGeometry[] = [];
+            const dome = () =>
+              new THREE.SphereGeometry(cellR, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.42);
+            ledParts.push(transformed(dome(), 0, faceY, 0, Math.PI, 0, 0));
+            for (let k = 0; k < 6; k++) {
+              const a = (k / 6) * Math.PI * 2;
+              ledParts.push(
+                transformed(
+                  dome(),
+                  Math.cos(a) * ringR,
+                  faceY,
+                  Math.sin(a) * ringR,
+                  Math.PI,
+                  0,
+                  0
+                )
+              );
+            }
+            return mergeParts(ledParts);
+          },
+        });
 
         beamAnchor.position.set(0, faceY - cellR * 0.35, 0);
         beamAnchor.rotation.x = Math.PI * 0.5;
       } else {
-        // Sculpted beam / spot / hybrid moving-head optical barrel
         const rearH = headLen * 0.28;
         const midH = headLen * 0.46;
         const snoutH = headLen * 0.26;
         const snoutTopY = -midH * 0.5;
         const frontFaceY = -(midH * 0.5 + snoutH);
 
-        // Tapered rear lamp/heatsink housing (+Y side)
-        headChassisParts.push(
-          transformed(
-            new THREE.CylinderGeometry(headRadius * 0.68, headRadius * 0.96, rearH, 14),
-            0,
-            midH * 0.5 + rearH * 0.5,
-            0
-          )
-        );
-        // 4 machined cooling fin rings wrapping the rear cap
-        for (let f = 0; f < 4; f++) {
-          const frac = (f + 0.5) / 4;
-          const rFin = headRadius * (0.98 - frac * 0.22);
-          headAccentParts.push(
+        pendingParts.push({
+          batchKey: `${dimsKey}:headChassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            mergeParts([
+              transformed(
+                new THREE.CylinderGeometry(headRadius * 0.68, headRadius * 0.96, rearH, 14),
+                0,
+                midH * 0.5 + rearH * 0.5,
+                0
+              ),
+              new THREE.CylinderGeometry(headRadius, headRadius * 0.97, midH, 16),
+              new THREE.BoxGeometry(headRadius * 1.98, midH * 0.82, headRadius * 1.15),
+              transformed(
+                new THREE.CylinderGeometry(headRadius * 0.95, headRadius * 0.88, snoutH, 16),
+                0,
+                snoutTopY - snoutH * 0.5,
+                0
+              ),
+            ]),
+        });
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:headAccent`,
+          node: headGroup,
+          material: this.accentMat,
+          buildGeo: () => {
+            const headAccentParts: THREE.BufferGeometry[] = [];
+            for (let f = 0; f < 4; f++) {
+              const frac = (f + 0.5) / 4;
+              const rFin = headRadius * (0.98 - frac * 0.22);
+              headAccentParts.push(
+                transformed(
+                  new THREE.CylinderGeometry(rFin, rFin, 0.009, 14),
+                  0,
+                  midH * 0.5 + rearH * frac,
+                  0
+                )
+              );
+            }
+            headAccentParts.push(
+              transformed(
+                new THREE.CylinderGeometry(0.024, 0.024, armSpread * 2 - armThick, 10),
+                0,
+                0,
+                0,
+                0,
+                0,
+                Math.PI * 0.5
+              ),
+              transformed(
+                new THREE.TorusGeometry(headRadius * 0.82, 0.013, 8, 20),
+                0,
+                frontFaceY + 0.004,
+                0,
+                Math.PI * 0.5,
+                0,
+                0
+              ),
+              transformed(
+                new THREE.CylinderGeometry(headRadius * 0.92, headRadius * 0.90, 0.022, 16),
+                0,
+                frontFaceY + 0.014,
+                0
+              )
+            );
+            return mergeParts(headAccentParts);
+          },
+        });
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:lens`,
+          node: headGroup,
+          material: this.instancedLensMat,
+          colorKind: 'lens',
+          buildGeo: () =>
             transformed(
-              new THREE.CylinderGeometry(rFin, rFin, 0.009, 14),
+              new THREE.SphereGeometry(lensR, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.34),
               0,
-              midH * 0.5 + rearH * frac,
+              frontFaceY + lensR * 0.54,
+              0,
+              Math.PI,
+              0,
               0
-            )
-          );
-        }
+            ),
+        });
 
-        // Main optical shell + sleek side cheek cowls
-        headChassisParts.push(
-          new THREE.CylinderGeometry(headRadius, headRadius * 0.97, midH, 16)
-        );
-        headChassisParts.push(
-          new THREE.BoxGeometry(headRadius * 1.98, midH * 0.82, headRadius * 1.15)
-        );
-
-        // Side tilt-axle spindle connecting head to yoke bearing hubs
-        headAccentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(0.024, 0.024, armSpread * 2 - armThick, 10),
-            0,
-            0,
-            0,
-            0,
-            0,
-            Math.PI * 0.5
-          )
-        );
-
-        // Stepped front optical snout (-Y side)
-        headChassisParts.push(
-          transformed(
-            new THREE.CylinderGeometry(headRadius * 0.95, headRadius * 0.88, snoutH, 16),
-            0,
-            snoutTopY - snoutH * 0.5,
-            0
-          )
-        );
-
-        // Machined brushed-metal front lens bezel ring + outer collar
-        headAccentParts.push(
-          transformed(
-            new THREE.TorusGeometry(headRadius * 0.82, 0.013, 8, 20),
-            0,
-            frontFaceY + 0.004,
-            0,
-            Math.PI * 0.5,
-            0,
-            0
-          )
-        );
-        headAccentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(headRadius * 0.92, headRadius * 0.90, 0.022, 16),
-            0,
-            frontFaceY + 0.014,
-            0
-          )
-        );
-
-        headGroup.add(
-          new THREE.Mesh(this.trackGeo(mergeParts(headChassisParts)), this.chassisMat),
-          new THREE.Mesh(this.trackGeo(mergeParts(headAccentParts)), this.accentMat)
-        );
-
-        // Convex glowing glass lens dome recessed inside the front bezel
-        const lensR = phys?.lensRadiusM ?? headRadius * 0.78;
-        lensRadiusM = lensR;
-        const domeGeo = transformed(
-          new THREE.SphereGeometry(lensR, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.34),
-          0,
-          frontFaceY + lensR * 0.54,
-          0,
-          Math.PI,
-          0,
-          0
-        );
-        lensMesh = new THREE.Mesh(this.trackGeo(domeGeo), lensMaterial);
-        headGroup.add(lensMesh);
-
-        // beamAnchor local +Z points straight DOWN (local -Y of headGroup)
         beamAnchor.position.set(0, frontFaceY - 0.012, 0);
         beamAnchor.rotation.x = Math.PI * 0.5;
       }
@@ -1360,85 +1550,99 @@ export class FixtureRig {
       bbMinZ = -Math.max(baseD * 0.54, headRadius) - 0.03;
       bbMaxZ = Math.max(baseD * 0.54, headRadius) + 0.03;
     } else if (spec.category === 'uplight') {
-      // Distinct octagonal LED Par / wireless uplight with split yoke kickstand & 7-LED cluster
-      // Canonical HUNG frame: base at y = 0, body extends -Y, beam points local -Y.
       const r = phys?.widthM ? phys.widthM * 0.5 : 0.115;
       const h = phys?.heightM ?? 0.165;
-
-      const chassisParts: THREE.BufferGeometry[] = [];
-      const accentParts: THREE.BufferGeometry[] = [];
-      const bracketParts: THREE.BufferGeometry[] = [];
-
-      // Main octagonal die-cast housing
-      chassisParts.push(
-        transformed(new THREE.CylinderGeometry(r * 0.88, r, h * 0.78, 8), 0, -(h * 0.39 + 0.016), 0)
-      );
-      // Front snoot bezel collar
-      accentParts.push(
-        transformed(new THREE.CylinderGeometry(r * 1.02, r * 0.98, h * 0.24, 8), 0, -(h * 0.88 + 0.016), 0)
-      );
-      // Rear heatsink fins
-      for (let f = 0; f < 3; f++) {
-        accentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(r * (0.82 - f * 0.12), r * (0.82 - f * 0.12), 0.008, 8),
-            0,
-            -(0.02 + f * 0.014),
-            0
-          )
-        );
-      }
-
-      // Split double-yoke floor/hanging bracket + thumbscrew knobs
-      bracketParts.push(
-        transformed(new THREE.BoxGeometry(r * 2.28, 0.016, 0.036), 0, -0.008, 0)
-      );
-      for (const side of [-1, 1]) {
-        bracketParts.push(
-          transformed(
-            new THREE.BoxGeometry(0.014, h * 0.62, 0.032),
-            side * (r + 0.014),
-            -(h * 0.31 + 0.008),
-            0
-          )
-        );
-        // Side thumbscrew knob
-        accentParts.push(
-          transformed(
-            new THREE.CylinderGeometry(0.018, 0.018, 0.022, 8),
-            side * (r + 0.028),
-            -(h * 0.55 + 0.008),
-            0,
-            0,
-            0,
-            Math.PI * 0.5
-          )
-        );
-      }
-
-      headGroup.add(
-        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(bracketParts)), this.clampMat)
-      );
-
-      // 7-LED collimating par lens cluster
       const upLensR = phys?.lensRadiusM ?? r * 0.82;
       lensRadiusM = upLensR;
       const cellR = upLensR * 0.26;
       const ringR = upLensR * 0.58;
       const faceY = -(h + 0.015);
-      const ledParts: THREE.BufferGeometry[] = [];
-      const ledCell = () => new THREE.CylinderGeometry(cellR, cellR * 0.9, 0.008, 10);
-      ledParts.push(transformed(ledCell(), 0, faceY, 0));
-      for (let k = 0; k < 6; k++) {
-        const a = (k / 6) * Math.PI * 2;
-        ledParts.push(
-          transformed(ledCell(), Math.cos(a) * ringR, faceY, Math.sin(a) * ringR)
-        );
-      }
-      lensMesh = new THREE.Mesh(this.trackGeo(mergeParts(ledParts)), lensMaterial);
-      headGroup.add(lensMesh);
+      const dimsKey = `uplight_${r.toFixed(3)}_${h.toFixed(3)}_${upLensR.toFixed(3)}`;
+
+      pendingParts.push(
+        {
+          batchKey: `${dimsKey}:chassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            mergeParts([
+              transformed(new THREE.CylinderGeometry(r * 0.88, r, h * 0.78, 8), 0, -(h * 0.39 + 0.016), 0),
+            ]),
+        },
+        {
+          batchKey: `${dimsKey}:accent`,
+          node: headGroup,
+          material: this.accentMat,
+          buildGeo: () => {
+            const accentParts: THREE.BufferGeometry[] = [
+              transformed(new THREE.CylinderGeometry(r * 1.02, r * 0.98, h * 0.24, 8), 0, -(h * 0.88 + 0.016), 0),
+            ];
+            for (let f = 0; f < 3; f++) {
+              accentParts.push(
+                transformed(
+                  new THREE.CylinderGeometry(r * (0.82 - f * 0.12), r * (0.82 - f * 0.12), 0.008, 8),
+                  0,
+                  -(0.02 + f * 0.014),
+                  0
+                )
+              );
+            }
+            for (const side of [-1, 1]) {
+              accentParts.push(
+                transformed(
+                  new THREE.CylinderGeometry(0.018, 0.018, 0.022, 8),
+                  side * (r + 0.028),
+                  -(h * 0.55 + 0.008),
+                  0,
+                  0,
+                  0,
+                  Math.PI * 0.5
+                )
+              );
+            }
+            return mergeParts(accentParts);
+          },
+        },
+        {
+          batchKey: `${dimsKey}:bracket`,
+          node: headGroup,
+          material: this.clampMat,
+          buildGeo: () => {
+            const bracketParts: THREE.BufferGeometry[] = [
+              transformed(new THREE.BoxGeometry(r * 2.28, 0.016, 0.036), 0, -0.008, 0),
+            ];
+            for (const side of [-1, 1]) {
+              bracketParts.push(
+                transformed(
+                  new THREE.BoxGeometry(0.014, h * 0.62, 0.032),
+                  side * (r + 0.014),
+                  -(h * 0.31 + 0.008),
+                  0
+                )
+              );
+            }
+            return mergeParts(bracketParts);
+          },
+        },
+        {
+          batchKey: `${dimsKey}:lens`,
+          node: headGroup,
+          material: this.instancedLensMat,
+          colorKind: 'lens',
+          buildGeo: () => {
+            const ledParts: THREE.BufferGeometry[] = [];
+            const ledCell = () => new THREE.CylinderGeometry(cellR, cellR * 0.9, 0.008, 10);
+            ledParts.push(transformed(ledCell(), 0, faceY, 0));
+            for (let k = 0; k < 6; k++) {
+              const a = (k / 6) * Math.PI * 2;
+              ledParts.push(
+                transformed(ledCell(), Math.cos(a) * ringR, faceY, Math.sin(a) * ringR)
+              );
+            }
+            return mergeParts(ledParts);
+          },
+        }
+      );
 
       beamAnchor.position.set(0, faceY - 0.008, 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
@@ -1450,53 +1654,74 @@ export class FixtureRig {
       bbMinZ = -(r + 0.03);
       bbMaxZ = r + 0.03;
     } else if (spec.category === 'strobe') {
-      // Pro linear strobe / blinder with heatsink ribs, side yoke brackets, and reflector trough
       const w = phys?.widthM ?? 0.46;
       const h = phys?.depthM ?? 0.13;
       const d = phys?.heightM ?? 0.14;
-
-      const chassisParts: THREE.BufferGeometry[] = [];
-      const accentParts: THREE.BufferGeometry[] = [];
-      const bracketParts: THREE.BufferGeometry[] = [];
-
-      // Main extruded housing
-      chassisParts.push(
-        transformed(new THREE.BoxGeometry(w, h * 0.86, d), 0, -(h * 0.43 + 0.018), 0)
-      );
-      // Rear heatsink fins
-      const finCount = 6;
-      for (let f = 0; f < finCount; f++) {
-        const fx = -w * 0.42 + (f / (finCount - 1)) * w * 0.84;
-        accentParts.push(
-          transformed(new THREE.BoxGeometry(0.012, 0.018, d * 0.88), fx, -0.014, 0)
-        );
-      }
-      // Front bevelled reflector bezel
-      accentParts.push(
-        transformed(new THREE.BoxGeometry(w * 1.02, h * 0.2, d * 1.03), 0, -(h * 0.92 + 0.018), 0)
-      );
-      // Side hanging yoke arms
-      bracketParts.push(
-        transformed(new THREE.BoxGeometry(w + 0.06, 0.016, 0.034), 0, -0.008, 0)
-      );
-      for (const side of [-1, 1]) {
-        bracketParts.push(
-          transformed(new THREE.BoxGeometry(0.014, h * 0.6, 0.032), side * (w * 0.5 + 0.024), -(h * 0.3 + 0.008), 0)
-        );
-      }
-
-      headGroup.add(
-        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(bracketParts)), this.clampMat)
-      );
-
       lensRadiusM = Math.max(w, d) * 0.34;
-      const lensGeo = this.trackGeo(new THREE.PlaneGeometry(w * 0.9, d * 0.7));
-      lensMesh = new THREE.Mesh(lensGeo, lensMaterial);
-      lensMesh.position.y = -(h + 0.022);
-      lensMesh.rotation.x = Math.PI * 0.5;
-      headGroup.add(lensMesh);
+      const dimsKey = `strobe_${w.toFixed(3)}_${h.toFixed(3)}_${d.toFixed(3)}`;
+
+      pendingParts.push(
+        {
+          batchKey: `${dimsKey}:chassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            mergeParts([
+              transformed(new THREE.BoxGeometry(w, h * 0.86, d), 0, -(h * 0.43 + 0.018), 0),
+            ]),
+        },
+        {
+          batchKey: `${dimsKey}:accent`,
+          node: headGroup,
+          material: this.accentMat,
+          buildGeo: () => {
+            const accentParts: THREE.BufferGeometry[] = [];
+            const finCount = 6;
+            for (let f = 0; f < finCount; f++) {
+              const fx = -w * 0.42 + (f / (finCount - 1)) * w * 0.84;
+              accentParts.push(
+                transformed(new THREE.BoxGeometry(0.012, 0.018, d * 0.88), fx, -0.014, 0)
+              );
+            }
+            accentParts.push(
+              transformed(new THREE.BoxGeometry(w * 1.02, h * 0.2, d * 1.03), 0, -(h * 0.92 + 0.018), 0)
+            );
+            return mergeParts(accentParts);
+          },
+        },
+        {
+          batchKey: `${dimsKey}:bracket`,
+          node: headGroup,
+          material: this.clampMat,
+          buildGeo: () => {
+            const bracketParts: THREE.BufferGeometry[] = [
+              transformed(new THREE.BoxGeometry(w + 0.06, 0.016, 0.034), 0, -0.008, 0),
+            ];
+            for (const side of [-1, 1]) {
+              bracketParts.push(
+                transformed(new THREE.BoxGeometry(0.014, h * 0.6, 0.032), side * (w * 0.5 + 0.024), -(h * 0.3 + 0.008), 0)
+              );
+            }
+            return mergeParts(bracketParts);
+          },
+        },
+        {
+          batchKey: `${dimsKey}:lens`,
+          node: headGroup,
+          material: this.instancedLensMat,
+          colorKind: 'lens',
+          buildGeo: () =>
+            transformed(
+              new THREE.PlaneGeometry(w * 0.9, d * 0.7),
+              0,
+              -(h + 0.022),
+              0,
+              Math.PI * 0.5,
+              0,
+              0
+            ),
+        }
+      );
 
       beamAnchor.position.set(0, -(h + 0.026), 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
@@ -1508,64 +1733,68 @@ export class FixtureRig {
       bbMinZ = -(d * 0.5 + 0.03);
       bbMaxZ = d * 0.5 + 0.03;
     } else {
-      // Linear multi-cell LED pixel bar with end caps, mounting feet, and recessed cell baffles
       const cellCount = spec.pixelCount ?? 8;
       const barLen = phys?.widthM ?? 1.08;
       const barThick = phys?.depthM ?? 0.1;
       const barDepth = phys?.heightM ?? 0.1;
-
-      const chassisParts: THREE.BufferGeometry[] = [];
-      const accentParts: THREE.BufferGeometry[] = [];
-
-      chassisParts.push(
-        transformed(new THREE.BoxGeometry(barLen, barThick * 0.88, barDepth), 0, -(barThick * 0.44 + 0.012), 0)
-      );
-      // Machined end-caps & mounting feet
-      for (const side of [-1, 1]) {
-        accentParts.push(
-          transformed(new THREE.BoxGeometry(0.024, barThick * 1.04, barDepth * 1.06), side * (barLen * 0.5), -(barThick * 0.5 + 0.012), 0)
-        );
-        accentParts.push(
-          transformed(new THREE.BoxGeometry(0.04, 0.016, barDepth * 1.25), side * (barLen * 0.36), -0.008, 0)
-        );
-      }
-
-      // Cell divider baffles
       const cellW = (barLen - 0.06) / cellCount;
-      for (let i = 0; i <= cellCount; i++) {
-        const bx = -barLen * 0.5 + 0.03 + i * cellW;
-        accentParts.push(
-          transformed(new THREE.BoxGeometry(0.01, 0.016, barDepth * 0.88), bx, -(barThick + 0.006), 0)
-        );
-      }
+      const dimsKey = `pixelbar_${cellCount}_${barLen.toFixed(3)}_${barThick.toFixed(3)}_${barDepth.toFixed(3)}`;
 
-      headGroup.add(
-        new THREE.Mesh(this.trackGeo(mergeParts(chassisParts)), this.chassisMat),
-        new THREE.Mesh(this.trackGeo(mergeParts(accentParts)), this.accentMat)
+      pendingParts.push(
+        {
+          batchKey: `${dimsKey}:chassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            mergeParts([
+              transformed(new THREE.BoxGeometry(barLen, barThick * 0.88, barDepth), 0, -(barThick * 0.44 + 0.012), 0),
+            ]),
+        },
+        {
+          batchKey: `${dimsKey}:accent`,
+          node: headGroup,
+          material: this.accentMat,
+          buildGeo: () => {
+            const accentParts: THREE.BufferGeometry[] = [];
+            for (const side of [-1, 1]) {
+              accentParts.push(
+                transformed(new THREE.BoxGeometry(0.024, barThick * 1.04, barDepth * 1.06), side * (barLen * 0.5), -(barThick * 0.5 + 0.012), 0),
+                transformed(new THREE.BoxGeometry(0.04, 0.016, barDepth * 1.25), side * (barLen * 0.36), -0.008, 0)
+              );
+            }
+            for (let i = 0; i <= cellCount; i++) {
+              const bx = -barLen * 0.5 + 0.03 + i * cellW;
+              accentParts.push(
+                transformed(new THREE.BoxGeometry(0.01, 0.016, barDepth * 0.88), bx, -(barThick + 0.006), 0)
+              );
+            }
+            return mergeParts(accentParts);
+          },
+        }
       );
 
-      const cellGeo = this.trackGeo(
-        new THREE.PlaneGeometry(cellW * 0.82, barDepth * 0.72)
-      );
       for (let i = 0; i < cellCount; i++) {
         const pm = new THREE.MeshBasicMaterial({
           color: 0x0e1420,
           toneMapped: false,
         });
         pixelMaterials.push(pm);
-        const cell = new THREE.Mesh(cellGeo, pm);
         const cx = -barLen * 0.5 + 0.03 + (i + 0.5) * cellW;
-        cell.position.set(cx, -(barThick + 0.012), 0);
-        cell.rotation.x = Math.PI * 0.5;
-        headGroup.add(cell);
+        const localMat = new THREE.Matrix4().makeRotationX(Math.PI * 0.5);
+        localMat.setPosition(cx, -(barThick + 0.012), 0);
+        pendingParts.push({
+          batchKey: `${dimsKey}:pixelCell`,
+          node: headGroup,
+          material: this.instancedPixelMat,
+          localMatrix: localMat,
+          colorKind: 'pixel',
+          pixelIndex: i,
+          buildGeo: () =>
+            new THREE.PlaneGeometry(cellW * 0.82, barDepth * 0.72),
+        });
       }
 
       lensRadiusM = Math.max(barThick, barDepth) * 0.6;
-      const anchorGeo = this.trackGeo(new THREE.PlaneGeometry(0.01, 0.01));
-      lensMesh = new THREE.Mesh(anchorGeo, lensMaterial);
-      lensMesh.visible = false;
-      headGroup.add(lensMesh);
-
       beamAnchor.position.set(0, -(barThick + 0.018), 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
 
@@ -1631,6 +1860,9 @@ export class FixtureRig {
       strobePhase: 0,
       poseDirty: true,
       labelEl,
+      pendingParts,
+      lensBatch: null,
+      pixelBatches: [],
     };
   }
 

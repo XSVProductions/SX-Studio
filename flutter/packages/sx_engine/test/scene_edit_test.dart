@@ -663,6 +663,9 @@ void main() {
       final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 't');
       try {
         final o = await client.scene('CHASE.scex');
+        final before = s.bytes('CHASE.scex');
+        final impact = await client.sceneImpact('CHASE.scex');
+        expect(impact.list('items', (item) => (item.str('area'), item.str('detail'))), contains(('Player button', 'CHASE')));
         final r = await client.sceneSave(
           SceneChanges(
             scene: 'CHASE.scex',
@@ -680,6 +683,24 @@ void main() {
         final kept = Directory(p.join(settings, 'scene_backups', p.basename(s.root), 'CHASE.scex')).listSync();
         expect(kept, hasLength(2), reason: 'the scene as it was, and what the save did');
         expect((await client.sceneBackups('CHASE.scex')).backups, hasLength(1));
+        final after = s.bytes('CHASE.scex');
+        final history = await client.showHistory(file: 'scenes/CHASE.scex');
+        final record = history.list('entries', (entry) => entry).single;
+        final id = record.str('id');
+        expect(Directory(p.join(settings, 'show-history')).existsSync(), isTrue);
+        expect(record.str('action'), 'Scene');
+        final diff = await client.showHistoryFile(id, 'scenes/CHASE.scex');
+        expect(diff.str('before'), utf8.decode(before));
+        expect(diff.str('after'), utf8.decode(after));
+        final outside = [...after, 10];
+        final file = File(p.join(s.root, 'scenes', 'CHASE.scex'))..writeAsBytesSync(outside);
+        expect((await client.showHistoryUndo(id)).error, contains('changed after this save'));
+        expect(file.readAsBytesSync(), outside);
+        file.writeAsBytesSync(after);
+        expect((await client.showHistoryUndo(id)).ok, isTrue);
+        expect(file.readAsBytesSync(), before);
+        final includingUndo = await client.showHistory();
+        expect(includingUndo.list('entries', (entry) => entry.str('action')), ['Undo Scene', 'Scene']);
       } finally {
         client.close();
         await engine.stop();

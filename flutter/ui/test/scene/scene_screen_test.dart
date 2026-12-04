@@ -44,6 +44,16 @@ void main() {
       return sceneJson('${q['f']}');
     },
     '/api/scene/backups': (_) => {'ok': true, 'file': 'TEST SCENE.scex', 'backups': []},
+    '/api/scene/impact': (_) => {
+      'ok': true,
+      'show': '/show',
+      'roomAim': true,
+      'beamLooks': 'Saved Looks have no source link in this show format.',
+      'items': [
+        {'area': 'Cue', 'detail': 'Dinner, Main'},
+      ],
+    },
+    '/api/scene/policy': (body) => {'ok': true, 'show': '/show', 'roomAim': body['roomAim'], 'items': []},
     '/api/scene/save': (_) => {'ok': true, 'out': '  CHANGED  TEST SCENE: 1 value'},
     '/api/live/start': (_) => {'ok': true, 'test': true, 'iface': ''},
     '/api/live/out': (_) => {'ok': true},
@@ -130,6 +140,20 @@ void main() {
     await tester.tap(find.text('Undo changes'));
     await tester.pump();
     expect(find.text('Matches the show.'), findsOneWidget);
+    expect(app.dirtyTabs, isEmpty);
+    await finish(tester);
+  });
+
+  testWidgets('scene impact shows a cue and updates only the Room Aim policy', (tester) async {
+    await pumpScreen(tester);
+    await openScene(tester);
+    await tester.tap(find.text('What touches this scene'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dinner, Main'), findsOneWidget);
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Apply Room Aim'));
+    await tester.pumpAndSettle();
+    expect(sent.singleWhere((s) => s.path == '/api/scene/policy').body, {'f': 'TEST SCENE.scex', 'show': '/show', 'roomAim': false});
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
     expect(app.dirtyTabs, isEmpty);
     await finish(tester);
   });

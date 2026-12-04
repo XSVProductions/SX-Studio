@@ -1,7 +1,16 @@
 import 'package:sx_api/sx_api.dart';
 
+import '../../player/player_links.dart';
+import '../../show/change_history.dart';
+import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
+import '../../tools/aim/review.dart';
+import '../../tools/cues.dart';
+import '../../tools/effects.dart';
 import '../../tools/scene_edit.dart';
+import '../../tools/scene_impact.dart';
+import '../../tools/rig_scope.dart';
+import '../../viz/rig_layout.dart';
 import '../api.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -12,7 +21,55 @@ final _sceneRx = RegExp(r'^[^\\/:*?"<>|\x00-\x1f]{1,120}\.scex$', caseSensitive:
 /// Scene Editor routes. Port of `/api/scenes`, `/api/scene`,
 /// `/api/scene/backups`, `/api/scene/revert` and `/api/scene/save` in `df_aim_gui.ps1`.
 void registerSceneRoutes(Engine e) {
+  final history = ShowChangeHistory(e.show, e.settingsFolder, linkedVenue: (show) => e.find<VizRigLayout>()?.linked(show)['venueId'] != null);
+  e.saveWatchers.add(history);
+  e.provide<ShowChangeHistory>(history);
   e.api.get('/api/scenes', (req) => sceneList(e.show()));
+
+  e.api.get('/api/show-history', (req) => history.list(file: req.query['f']));
+  e.api.get('/api/show-history/file', (req) => history.file(req.query['id'] ?? '', req.query['f'] ?? ''));
+  e.api.post('/api/show-history/undo', (req) => history.undo(req.body.str('id')));
+
+  Json impact(ShowEnv show, String file) => sceneImpact(
+    show,
+    e.settingsFolder,
+    sceneOpen(show, file, backupBase: sceneBackupBase(e.settingsFolder)),
+    customPages: e.find<PlayerLayoutSource>()?.customPages ?? const [],
+    cueLists: e.find<CueControl>()?.lists ?? const [],
+    effects: e.find<EffectsControl>()?.slots ?? const [],
+    creator: history.sceneCreator('scenes/$file'),
+  );
+
+  e.api.get('/api/scene/impact', (req) {
+    final file = req.query['f'] ?? '';
+    if (!_sceneRx.hasMatch(file)) throw ToolError('Unknown scene.');
+    return impact(e.show(), file);
+  });
+  e.api.post('/api/scene/policy', (req) {
+    final file = req.body.str('f'), show = e.show();
+    if (!_sceneRx.hasMatch(file) || req.body.str('show') != show.root || !show.file('scenes/$file').existsSync()) {
+      throw ToolError('The show or scene changed. Open the scene again.');
+    }
+    final room = req.body['roomAim'], all = req.body['allMovers'];
+    final edits = <FileEdit>[];
+    final relative = 'scenes/$file';
+    if (room is bool) edits.add(roomAimChoice(show, e.settingsFolder, relative, room));
+    if (all is bool) {
+      final rig = RigSceneChoices(show, e.settingsFolder);
+      final candidate = rig.candidates.where((path) => path.toLowerCase() == relative.toLowerCase()).firstOrNull;
+      if (candidate == null) throw ToolError("Tonight's Rig does not manage this scene.");
+      final movers = {...rig.allMovers};
+      if (all) {
+        movers.add(candidate);
+      } else {
+        movers.remove(candidate);
+      }
+      edits.add(rig.edit(rig.selected, movers));
+    }
+    if (edits.isEmpty) throw ToolError('Choose a scene setting.');
+    applyFileEdits(edits);
+    return impact(show, file);
+  });
 
   e.api.get('/api/scene', (req) {
     final f = req.query['f'] ?? '';

@@ -154,6 +154,7 @@ class _Hero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final small = sxGutter(context) < 22;
+    final studio = AppScope.read(context).standalone;
     const round = BorderRadius.all(Radius.circular(16));
     // Drawn once and kept: hovering a tile or any other change under the
     // banner doesn't draw its gradients and blend again. The gradients carry
@@ -198,17 +199,17 @@ class _Hero extends StatelessWidget {
                   children: [
                     Image.asset('assets/img/sx_logo.png', height: small ? 104 : 150, filterQuality: FilterQuality.medium),
                     SizedBox(width: small ? 16 : 26),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'LIGHTING CONTROL FOR SHOWXPRESS',
-                            style: TextStyle(fontSize: 12, letterSpacing: 3, fontWeight: FontWeight.w600, color: Color(0xFFA3E635)),
+                            studio ? 'STANDALONE LIGHTING CONTROL' : 'LIGHTING CONTROL FOR SHOWXPRESS',
+                            style: const TextStyle(fontSize: 12, letterSpacing: 3, fontWeight: FontWeight.w600, color: Color(0xFFA3E635)),
                           ),
-                          SizedBox(height: 6),
-                          UpdateLine(color: Color(0xFF8B93A3)),
+                          const SizedBox(height: 6),
+                          const UpdateLine(color: Color(0xFF8B93A3)),
                         ],
                       ),
                     ),

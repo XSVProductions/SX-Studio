@@ -68,6 +68,26 @@ class WorkspaceSwitch extends StatelessWidget {
         ],
       ),
     );
+    Widget segment(WorkspaceMode mode) => Semantics(
+      selected: mode == info.mode,
+      button: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(7),
+        onTap: mode == info.mode ? null : () => chooseWorkspace(context, mode),
+        child: Container(
+          alignment: Alignment.center,
+          padding: EdgeInsets.symmetric(horizontal: phone ? 5 : 14, vertical: 8),
+          decoration: mode == info.mode ? Sx.tint(accent(mode), radius: 7) : null,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              mode.label,
+              style: Sx.sub.copyWith(color: mode == info.mode ? accent(mode) : Sx.text2, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ),
+    );
     return Row(
       mainAxisSize: phone ? MainAxisSize.max : MainAxisSize.min,
       children: [
@@ -81,28 +101,12 @@ class WorkspaceSwitch extends StatelessWidget {
           ),
           child: Padding(
             padding: const EdgeInsets.all(3),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final mode in WorkspaceMode.values)
-                  Semantics(
-                    selected: mode == info.mode,
-                    button: true,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(7),
-                      onTap: mode == info.mode ? null : () => chooseWorkspace(context, mode),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 14, vertical: 8),
-                        decoration: mode == info.mode ? Sx.tint(accent(mode), radius: 7) : null,
-                        child: Text(
-                          mode.label,
-                          style: Sx.sub.copyWith(color: mode == info.mode ? accent(mode) : Sx.text2, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            child: phone
+                ? SizedBox(
+                    width: 166,
+                    child: Row(children: [for (final mode in WorkspaceMode.values) Expanded(child: segment(mode))]),
+                  )
+                : Row(mainAxisSize: MainAxisSize.min, children: WorkspaceMode.values.map(segment).toList()),
           ),
         ),
       ],

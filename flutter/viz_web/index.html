@@ -35,6 +35,7 @@
       height: 100%;
       display: block;
       touch-action: none;
+      outline: none;
     }
     #viz-canvas-2d {
       display: none;
@@ -765,7 +766,7 @@
 </head>
 <body>
   <div id="viz-root">
-    <canvas id="viz-canvas-3d"></canvas>
+    <canvas id="viz-canvas-3d" tabindex="0"></canvas>
     <canvas id="viz-canvas-2d"></canvas>
     <div id="viz-labels"></div>
     <div id="viz-fallback-banner">

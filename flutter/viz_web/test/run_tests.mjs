@@ -43,6 +43,7 @@ const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
+const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2374,6 +2375,114 @@ runTest('G13 aim-point mode and floor calibration: bridge aim.set validation and
     aimMod.applyAimTargetNudge([8.9, 0.01, 11.9], [0.5, -0.5, 0.5], bounds),
     [8.92, 0, 11.92]
   );
+});
+
+runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, minimal rotate ring, and hung fixture delta', () => {
+  const b1 = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const bSame = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const bWider = { minX: -11, maxX: 11, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+
+  // 1. Camera retention: identical room bounds do NOT trigger home reset
+  assert.equal(cameraRigMod.didRoomBoundsChange(b1, bSame), false);
+  assert.equal(cameraRigMod.didRoomBoundsChange(b1, bWider), true);
+
+  // 2. Scroll zoom-through: from Home view, scrolling alone reaches within 1 m of far wall (z=12)
+  let pos = [0, 3.35, -10.56];
+  let target = [0, 1.45, 2.4];
+  for (let i = 0; i < 30; i++) {
+    const step = cameraRigMod.computeZoomThroughStep(pos, target, [0, 0, 1], true, 1.0, b1);
+    pos = step.position;
+    target = step.target;
+    assert.ok(target[2] >= b1.minZ && target[2] <= b1.maxZ, 'target stays inside room');
+  }
+  assert.ok(b1.maxZ - pos[2] < 1.0, `Expected camera within 1 m of far wall z=12, got z=${pos[2].toFixed(2)}`);
+
+  // Scrolling out retraces back toward FOH smoothly
+  const deepZ = pos[2];
+  for (let i = 0; i < 10; i++) {
+    const step = cameraRigMod.computeZoomThroughStep(pos, target, [0, 0, 1], false, 1.0, b1);
+    pos = step.position;
+    target = step.target;
+  }
+  assert.ok(pos[2] < deepZ - 4.0, `Expected scroll-out to back away, went from ${deepZ.toFixed(2)} to ${pos[2].toFixed(2)}`);
+
+  // 3. Minimal rotate gizmo: tilt ring shown ONLY for upright/tilted trusses
+  assert.equal(
+    setup.isTiltedOrUprightStructure({
+      id: 't1',
+      name: 'Front Truss',
+      position: [0, 3.8, 0],
+      length: 6,
+      size: 0.3,
+      orientation: 'x',
+      rotation: [0, 0, 0, 1],
+    }),
+    false
+  );
+  assert.equal(
+    setup.isTiltedOrUprightStructure({
+      id: 'tot1',
+      name: 'Upright Totem',
+      position: [-4, 1.2, 4],
+      length: 2.4,
+      size: 0.3,
+      orientation: 'vertical',
+      rotation: [0, 0, 0, 1],
+    }),
+    true
+  );
+  // 15-deg X tilt quaternion: sin(7.5 deg) ~= 0.1305, cos(7.5 deg) ~= 0.9914
+  assert.equal(
+    setup.isTiltedOrUprightStructure({
+      id: 't2',
+      name: 'Tilted Truss',
+      position: [0, 3.8, 0],
+      length: 6,
+      size: 0.3,
+      orientation: 'x',
+      rotation: [0.1305, 0, 0, 0.9914],
+    }),
+    true
+  );
+
+  // 4. Hung fixtures ride cleanly with moved truss via applyStructureDelta
+  const rig = new rigMod.FixtureRig(null);
+  rig.loadFixtures([
+    {
+      fixtureId: 'mh_1',
+      member: 0,
+      name: 'MH 1',
+      category: 'moving_head',
+      mount: 'hung',
+      parentId: 'truss_a',
+      position: [-1, 3.6, 2],
+      rotation: [0, 0, 0, 1],
+    },
+    {
+      fixtureId: 'mh_other',
+      member: 0,
+      name: 'MH Other',
+      category: 'moving_head',
+      mount: 'hung',
+      parentId: 'truss_b',
+      position: [2, 3.6, -2],
+      rotation: [0, 0, 0, 1],
+    },
+  ]);
+  const moved = rig.applyStructureDelta(
+    'truss_a',
+    [0, 3.8, 2],
+    [0, 0, 0, 1],
+    [1.5, 4.1, 3.2],
+    [0, 0, 0, 1]
+  );
+  assert.equal(moved, 1);
+  const fx1 = rig.byKey.get('mh_1:0');
+  const fx2 = rig.byKey.get('mh_other:0');
+  assert.ok(Math.abs(fx1.root.position.x - 0.5) < 1e-4);
+  assert.ok(Math.abs(fx1.root.position.y - 3.9) < 1e-4);
+  assert.ok(Math.abs(fx1.root.position.z - 3.2) < 1e-4);
+  assert.equal(fx2.root.position.x, 2);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

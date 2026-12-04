@@ -12,7 +12,7 @@ import 'package:sx_api/sx_api.dart';
 /// What the bridge needs to know about the SX Player. Null while it isn't
 /// playing. A plain value, sent to the bridge's isolate.
 class Apc40PlayerState {
-  const Apc40PlayerState({this.on = const {}, this.colors = const {}, this.fx = const [], this.groups = const [], this.cues = false});
+  const Apc40PlayerState({this.on = const {}, this.colors = const {}, this.fx = const [], this.groups = const [], this.cues = false, this.banks = const []});
 
   /// The titles of the buttons playing, in lower case.
   final Set<String> on;
@@ -20,10 +20,18 @@ class Apc40PlayerState {
   /// The show's buttons: title in lower case to its ShowXpress colour ("#FF0000").
   final Map<String, String> colors;
 
-  /// The 8 effect slots.
+  /// The effect slots, indexed by ID when there are configured banks.
   final List<FxSlot?> fx;
+  final List<FxBank> banks;
 
-  FxSlot? effectAt(int slot) => slot >= 0 && slot < fx.length ? fx[slot] : null;
+  FxSlot? effectAt(int slot, [FxBank? bank]) {
+    if (slot < 0 || slot >= fxLegacySlotCount) return null;
+    if (bank != null) {
+      final id = bank.slots[slot];
+      return id.isEmpty ? null : fx.where((s) => s?.id == id).firstOrNull;
+    }
+    return slot < fx.length ? fx[slot] : null;
+  }
 
   /// The effect groups' keys, in the Effects tab's order.
   final List<String> groups;
@@ -33,7 +41,7 @@ class Apc40PlayerState {
 
   /// This state with the buttons playing [on] and the slots [fx].
   Apc40PlayerState copyWith({Set<String>? on, List<FxSlot?>? fx}) =>
-      Apc40PlayerState(on: on ?? this.on, colors: colors, fx: fx ?? this.fx, groups: groups, cues: cues);
+      Apc40PlayerState(on: on ?? this.on, colors: colors, fx: fx ?? this.fx, groups: groups, cues: cues, banks: banks);
 
   @override
   bool operator ==(Object other) =>
@@ -42,10 +50,11 @@ class Apc40PlayerState {
       _sameSet(other.on, on) &&
       _sameMap(other.colors, colors) &&
       _sameList(other.fx, fx) &&
+      _sameList(other.banks, banks) &&
       _sameList(other.groups, groups);
 
   @override
-  int get hashCode => Object.hash(on.length, colors.length, Object.hashAll(fx), Object.hashAll(groups), cues);
+  int get hashCode => Object.hash(on.length, colors.length, Object.hashAll(fx), Object.hashAll(banks), Object.hashAll(groups), cues);
 }
 
 bool _sameSet<T>(Set<T> a, Set<T> b) => a.length == b.length && a.containsAll(b);
@@ -81,13 +90,13 @@ class Apc40PlayerFader extends Apc40PlayerAction {
 /// An effect pad: turn slot [slot] on or off.
 class Apc40FxToggle extends Apc40PlayerAction {
   const Apc40FxToggle(this.slot);
-  final int slot;
+  final String slot;
 }
 
 /// A knob on an effect: [what] of slot [slot] to the knob's [v], 0 to 127.
 class Apc40FxKnob extends Apc40PlayerAction {
   const Apc40FxKnob(this.slot, this.what, this.v);
-  final int slot;
+  final String slot;
 
   /// kind, group, rate, size or spread.
   final String what;
@@ -126,6 +135,8 @@ int apc40FxKnobValue(FxSlot s, String what, List<String> groups) {
     'rate' => step(_faster.indexOf(s.rate), _faster.length),
     'size' => (s.size * 127).round(),
     'spread' => (s.spread * 127).round(),
+    'mirror' => s.mirror ? 127 : 0,
+    'spreadOrder' => step(fxSpreadOrders.keys.toList().indexOf(s.spreadOrder), fxSpreadOrders.length),
     _ => 0,
   };
 }
@@ -139,6 +150,35 @@ FxSlot apc40FxFromKnob(FxSlot s, String what, int v, List<String> groups) {
     'rate' => s.copyWith(rate: pick(_faster)),
     'size' => s.copyWith(size: v.clamp(0, 127) / 127),
     'spread' => s.copyWith(spread: v.clamp(0, 127) / 127),
+    'mirror' => s.copyWith(mirror: v >= 64),
+    'spreadOrder' => s.copyWith(spreadOrder: pick(fxSpreadOrders.keys.toList())),
     _ => s,
   };
+}
+
+/// An absolute MIDI control takes over within three MIDI steps or after it crosses
+/// the current value. Software edits rearm pickup even if the bank did not change.
+class EffectPickup {
+  String? _target;
+  int? _last, _expected;
+  bool waiting = false;
+
+  bool take(String target, int value, int current) {
+    if (_target != target) {
+      _target = target;
+      _last = null;
+      _expected = null;
+      waiting = true;
+    }
+    if (_expected != null && (_expected! - current).abs() > 3) waiting = true;
+    final previous = _last;
+    _last = value;
+    final crossed = previous != null && (previous - current) * (value - current) <= 0;
+    if (waiting && (value - current).abs() > 3 && !crossed) return false;
+    waiting = false;
+    _expected = current;
+    return true;
+  }
+
+  void applied(int targetValue) => _expected = targetValue;
 }

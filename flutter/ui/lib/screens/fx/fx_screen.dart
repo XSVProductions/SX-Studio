@@ -7,6 +7,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
+import 'effect_controllers.dart';
 
 /// Effects the SX Player runs on top of the scenes playing,
 /// locked to its beat. A change goes to the player at once. The APC40's
@@ -28,6 +29,7 @@ class _FxScreenState extends State<FxScreen> {
   bool _saving = false;
   int _request = 0;
   _FxEdit? _draft;
+  bool _showControllers = false;
 
   /// The slots as shown, with a dragged slider's value in them.
   List<FxSlot> _slots = const [];
@@ -269,6 +271,11 @@ class _FxScreenState extends State<FxScreen> {
                     runSpacing: 5,
                     children: [
                       MiniButton('Add effect', primary: true, onPressed: i != null && !busy && _slots.length < fxMaxSlots ? _add : null),
+                      if (i != null)
+                        MiniButton(
+                          _showControllers ? 'Hide controllers' : 'Controller assignments',
+                          onPressed: () => setState(() => _showControllers = !_showControllers),
+                        ),
                       if (on > 0) MiniButton('All off', onPressed: busy ? null : () => _live((client) => client.effectsOff())),
                     ],
                   ),
@@ -290,6 +297,7 @@ class _FxScreenState extends State<FxScreen> {
                 ],
               ),
             ),
+            if (_showControllers && i != null) EffectControllersCard(effects: i),
             if (i != null)
               for (var n = 0; n < _slots.length; n += narrow ? 1 : 2)
                 if (narrow)
@@ -507,8 +515,6 @@ class _SlotCard extends StatelessWidget {
             ],
           ),
           Text(slot.id, style: Sx.sub),
-          for (var column = 1; column <= fxLegacySlotCount; column++)
-            if (slot.id == fxSlotId(column)) Text('APC40 column $column', style: Sx.sub),
           Wrap(
             spacing: 6,
             runSpacing: 5,

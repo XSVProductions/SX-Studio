@@ -225,6 +225,9 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         _labXSent = {};
         syncExtras();
         e.find<PlayerEffectsLink>()?.playerStarted();
+        final mini = e.find<PlayerMiniEffectsLink>();
+        pl.onMiniEffect = mini?.miniEdit;
+        mini?.playerStarted();
         e.find<PlayerCuesLink>()?.playerStarted();
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {

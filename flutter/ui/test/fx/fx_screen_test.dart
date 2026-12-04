@@ -143,6 +143,45 @@ void main() {
     app.dispose();
   });
 
+  testWidgets('phone shows the active hardware bank and opt-in mini settings', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient((req) async {
+        final data = req.url.path == '/api/effects/controllers'
+            ? {
+                'ok': true,
+                'banks': [
+                  FxBank(id: 'bank1', name: 'Dance floor', slots: ['fx_01', ...List.filled(7, '')]).toJson(),
+                ],
+                'apc40Bank': 'bank1',
+                'apc40Waiting': [48],
+                'miniEnabled': false,
+                'miniBank': 'bank1',
+              }
+            : _info(playing: true);
+        return http.Response(jsonEncode(data), 200);
+      }),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(390, 844));
+    await tester.tap(find.text('Controller assignments'));
+    await tester.pumpAndSettle();
+    expect(find.text('Active bank Dance floor'), findsOneWidget);
+    expect(find.text('Pickup waiting'), findsOneWidget);
+    await tester.tap(find.text('APC mini'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show layer active'), findsOneWidget);
+    expect(find.text('Enable the layer in Edit assignments.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('a movement can mirror the right side and spread around the room', (tester) async {
     final sent = <Json>[];
     var slots = [const FxSlot(kind: 'pan', group: 'movers'), ...List.filled(7, const FxSlot())];

@@ -200,3 +200,79 @@ extension EffectsApi on SxClient {
   /// Turns every effect off.
   Future<FxInfo> effectsOff() => post('/api/effects/off', const {}, FxInfo.fromJson);
 }
+
+/// A stable hardware bank. Empty IDs are unassigned columns.
+class FxBank {
+  const FxBank({required this.id, required this.name, required this.slots});
+
+  factory FxBank.fromJson(Json json) => FxBank(id: json.str('id'), name: json.str('name'), slots: json.strList('slots'));
+
+  final String id, name;
+  final List<String> slots;
+
+  Json toJson() => {'id': id, 'name': name, 'slots': slots};
+
+  FxBank copyWith({String? name, List<String>? slots}) => FxBank(id: id, name: name ?? this.name, slots: slots ?? this.slots);
+
+  @override
+  bool operator ==(Object other) =>
+      other is FxBank &&
+      id == other.id &&
+      name == other.name &&
+      slots.length == other.slots.length &&
+      slots.indexed.every((entry) => entry.$2 == other.slots[entry.$1]);
+
+  @override
+  int get hashCode => Object.hash(id, name, Object.hashAll(slots));
+}
+
+/// Controller configuration and current capture status.
+class FxControllers {
+  const FxControllers({
+    this.banks = const [],
+    this.miniEnabled = false,
+    this.miniBank = '',
+    this.apc40Bank = '',
+    this.apc40Waiting = const [],
+    this.miniActive = false,
+    this.miniSelected = '',
+    this.miniWaiting = const [],
+    this.revision = '',
+  });
+
+  factory FxControllers.fromJson(Json json) => FxControllers(
+    banks: json.list('banks', FxBank.fromJson),
+    miniEnabled: json.boolean('miniEnabled'),
+    miniBank: json.str('miniBank'),
+    apc40Bank: json.str('apc40Bank'),
+    apc40Waiting: json.intList('apc40Waiting'),
+    miniActive: json.boolean('miniActive'),
+    miniSelected: json.str('miniSelected'),
+    miniWaiting: json.intList('miniWaiting'),
+    revision: json.str('revision'),
+  );
+
+  final List<FxBank> banks;
+  final bool miniEnabled, miniActive;
+  final String miniBank, apc40Bank, miniSelected, revision;
+  final List<int> apc40Waiting, miniWaiting;
+}
+
+const fxMiniFaders = ['Size', 'Spread', 'Speed', 'Effect', 'Heads', 'Mirror', 'Spread order'];
+
+extension EffectsControllersApi on SxClient {
+  Future<FxControllers> effectsControllers() => get('/api/effects/controllers', FxControllers.fromJson);
+  Future<FxControllers> effectsControllersSave({
+    required List<FxBank> banks,
+    required bool miniEnabled,
+    required String miniBank,
+    required String baseRevision,
+  }) => post('/api/effects/controllers/save', {
+    'banks': [for (final bank in banks) bank.toJson()],
+    'miniEnabled': miniEnabled,
+    'miniBank': miniBank,
+    'baseRevision': baseRevision,
+  }, FxControllers.fromJson);
+  Future<FxControllers> effectsMiniLayer(bool active) => post('/api/effects/controllers/mini', {'active': active}, FxControllers.fromJson);
+  Future<FxControllers> effectsApc40Bank(String id) => post('/api/effects/controllers/apc40', {'bank': id}, FxControllers.fromJson);
+}

@@ -176,6 +176,14 @@ class ShowFileCommand extends PlayerCommand {
 
 /// The effects layer: the 8 slots, and the show's heads when they changed
 /// (null keeps the ones the player has). New in SX Studio.
+class MiniEffectsCommand extends PlayerCommand {
+  const MiniEffectsCommand(this.enabled, this.ids, {this.active, this.groups = const []});
+
+  final bool enabled;
+  final bool? active;
+  final List<String> ids, groups;
+}
+
 class EffectsCommand extends PlayerCommand {
   const EffectsCommand(this.slots, [this.rig]);
   final List<FxSlot> slots;

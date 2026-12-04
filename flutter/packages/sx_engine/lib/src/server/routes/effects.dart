@@ -2,6 +2,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../player/player_links.dart';
 import '../../show/show_env.dart';
+import '../../tools/controller_effects.dart';
 import '../../tools/effects.dart';
 import '../edit_revision.dart';
 import '../engine.dart';
@@ -39,4 +40,17 @@ void registerEffectsRoutes(Engine e) {
   e.api.post('/api/effects/order', (req) => edits.save(req, () => fx.reorder(req.body.strList('order'))));
 
   e.api.post('/api/effects/off', (req) => fx.off());
+
+  final controllers = ControllerEffects(e, fx);
+  e.provide<ControllerEffects>(controllers);
+  e.provide<PlayerMiniEffectsLink>(controllers);
+  final controllerEdits = EditRevision(controllers.info, otherEditor: 'Earlier session');
+  e.api.get('/api/effects/controllers', (req) => controllers.info());
+  e.api.post(
+    '/api/effects/controllers/save',
+    (req) =>
+        controllerEdits.save(req, () => controllers.save(req.body.list('banks', FxBank.fromJson), req.body.boolean('miniEnabled'), req.body.str('miniBank'))),
+  );
+  e.api.post('/api/effects/controllers/apc40', (req) => controllers.apc40Bank(req.body.str('bank')));
+  e.api.post('/api/effects/controllers/mini', (req) => controllers.miniLayer(req.body.boolean('active')));
 }

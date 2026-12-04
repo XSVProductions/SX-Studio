@@ -132,7 +132,7 @@ void main() {
     expect(r.midi.pad(25), 1);
     r.midi.note(0, 32, 127);
     await r.run(10);
-    expect((r.actions.single as Apc40FxToggle).slot, 0);
+    expect((r.actions.single as Apc40FxToggle).slot, 'fx_01');
     expect(r.midi.pad(32), 45);
     r.midi.note(0, 27, 127);
     await r.run(10);
@@ -153,12 +153,12 @@ void main() {
     r.midi.cc(0, 50, 100);
     await r.run(10);
     final a = r.actions.single as Apc40FxKnob;
-    expect((a.slot, a.what, a.v), (2, 'size', 100));
+    expect((a.slot, a.what, a.v), ('fx_03', 'size', 100));
     // the top knob picked slot 3: the speed knob edits it
     r.midi.cc(0, 18, 127);
     await r.run(10);
     final b = r.actions.last as Apc40FxKnob;
-    expect((b.slot, b.what), (2, 'rate'));
+    expect((b.slot, b.what), ('fx_03', 'rate'));
     // the knob turned is not set back by the old state at once
     List<int> ring50() => [
       for (final (st, n, v) in r.midi.sent)
@@ -169,6 +169,39 @@ void main() {
     expect(ring50().length, before);
     await r.run(1000);
     expect(ring50().sublist(before), [64]);
+  });
+
+  test('named APC40 banks keep their assignments and wait for pickup after switching', () async {
+    final slots = [const FxSlot(id: 'fx_17', size: 0.8), const FxSlot(id: 'fx_09', size: 0.5)];
+    final banks = [
+      FxBank(id: 'bank1', name: 'First dance', slots: ['fx_09', ...List.filled(7, '')]),
+      FxBank(id: 'bank2', name: 'Dance floor', slots: ['fx_17', ...List.filled(7, '')]),
+    ];
+    r.bridge.playerState = Apc40PlayerState(fx: slots, banks: banks);
+    await r.run(10);
+    r.midi.note(0, 98, 127);
+    r.midi.note(0, 94, 127);
+    r.midi.note(0, 98, 0);
+    r.midi.note(0, 95, 127);
+    await r.run(10);
+    expect(r.bridge.status.pageName, 'Dance floor');
+    expect(r.bridge.status.effectsBank, 'bank2');
+    r.midi.note(0, 32, 127);
+    await r.run(10);
+    expect((r.actions.single as Apc40FxToggle).slot, 'fx_17');
+    r.midi.cc(0, 48, 30);
+    await r.run(510);
+    expect(r.actions, hasLength(1));
+    expect(r.bridge.status.effectsWaiting, [48]);
+    r.midi.cc(0, 48, 113);
+    await r.run(510);
+    expect((r.actions.last as Apc40FxKnob).slot, 'fx_17');
+    expect(r.bridge.status.effectsWaiting, isEmpty);
+    r.midi.note(0, 94, 127);
+    r.midi.cc(0, 48, 113);
+    await r.run(510);
+    expect(r.actions, hasLength(2));
+    expect(r.bridge.status.effectsBank, 'bank1');
   });
 
   test('knobs without the player do nothing', () async {

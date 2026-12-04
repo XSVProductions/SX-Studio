@@ -12,6 +12,7 @@ import '../dmx/efk_dmx.dart';
 import '../dmx/helper_dmx.dart';
 import '../show/show_env.dart';
 import 'midi_winmm.dart';
+import 'mini_effects.dart';
 import 'os2l.dart';
 import 'player_commands.dart';
 import 'player_core.dart';
@@ -138,6 +139,8 @@ class SxPlayer {
   /// Called with every new status, on the engine's isolate.
   void onStatus(void Function(Map<String, Object?>) f) => _statusListeners.add(f);
 
+  void Function(MiniEffectEdit)? onMiniEffect;
+
   /// True when the latest status came after every command [send] sent so far
   /// was applied. One sent a moment before can arrive after new commands
   /// went out, and doesn't show them yet. New in SX Studio.
@@ -152,6 +155,8 @@ class SxPlayer {
         for (final f in _statusListeners) {
           f(st);
         }
+      } else if (m case final MiniEffectEdit edit) {
+        onMiniEffect?.call(edit);
       } else if (m case _FrameResult(:final clockMs, :final data)) {
         _completeFrame(data == null ? null : PlayerFrameSample(clockMs, data.materialize().asUint8List()));
       }
@@ -301,6 +306,8 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
         }
       });
       core.midiName = midi.name;
+      core.miniEffects.hardware = RegExp(r'apc mini.*mk ?2', caseSensitive: false).hasMatch(midi.name);
+      core.miniEffects.edit = owner.send;
     } on Object {
       // no MIDI: the board still plays
     }

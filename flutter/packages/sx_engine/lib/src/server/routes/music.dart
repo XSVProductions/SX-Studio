@@ -8,6 +8,7 @@ import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
 import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
+import '../../tools/drop_control.dart';
 import '../engine.dart';
 
 /// The music detector, in the Strobe tab: settings, start and stop, and
@@ -30,7 +31,10 @@ void registerMusicRoutes(Engine e) {
       return r == null ? 7350 : readOs2lSetup(r).port;
     },
     playerRunning: () => e.find<PlayerControl>()?.running ?? false,
-    onEvent: (event) => e.find<PlayerControl>()?.send(DropMusicCommand(event)),
+    onEvent: (event) {
+      e.find<PlayerControl>()?.send(DropMusicCommand(event));
+      e.find<DropControl>()?.music(event);
+    },
   );
   e.provide<MusicRunner>(runner);
   e.onStop(runner.stop);

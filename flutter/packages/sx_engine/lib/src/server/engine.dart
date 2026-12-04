@@ -17,6 +17,7 @@ import '../dmx/default_dmx.dart';
 import '../sx/default_sx_app.dart';
 import '../sx/live_hold.dart';
 import '../sx/sx_app.dart';
+import '../tools/drop_control.dart';
 import '../ps_compat.dart';
 import '../viz/model_store.dart';
 import '../viz/stream.dart';
@@ -191,6 +192,7 @@ class Engine {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       queue.step();
       find<Apc40Runner>()?.step();
+      find<DropControl>()?.step();
       lifetime.step();
     });
   }

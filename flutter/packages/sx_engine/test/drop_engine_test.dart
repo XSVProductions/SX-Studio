@@ -127,14 +127,16 @@ void main() {
     final armed = DropEngine(_on);
     final events = [...loop]..sort((a, b) => a.t.compareTo(b.t));
     final out = <(double, DropState)>[];
+    var didArm = false;
     for (final e in events) {
-      if (e.t >= 5.2 && !armed.state.armed && armed.state.idle && out.isEmpty) {
+      if (e.t >= 5.2 && !didArm) {
+        didArm = true;
         armed.arm(true);
         out.add((5.2, armed.state));
       }
       if (armed.event(e, e.t)) out.add((e.t, armed.state));
     }
-    expect(out.first.$2.armed, isTrue);
+    expect(out.firstWhere((s) => s.$1 == 5.2).$2.armed, isTrue);
     final fired = out.firstWhere((s) => s.$2.phase == 'drop');
     expect(fired.$1, 6.0, reason: 'beat 13 (t = 6.0) is the next downbeat after arming at 5.2');
     expect(fired.$2.armed, isFalse, reason: 'arming is used up');
@@ -149,7 +151,17 @@ void main() {
     expect(d.fire(20), isTrue);
     expect([d.state.phase, d.state.white], ['drop', true]);
     expect(d.release(), isTrue);
-    expect(d.state, const DropState());
+    expect(d.state, const DropState(colour: presetTonight), reason: 'the colour hold stays');
+  });
+
+  test('the colour hold: on keeps colour 1 between drops, off leaves the scenes their colours', () {
+    final d = DropEngine(_on.copyWith(colour1: 'p5'));
+    expect(d.event(_beats(0, 1).first, 0), isTrue);
+    expect([d.state.phase, d.state.colour, d.state.position, d.state.white], ['idle', 'p5', '', false]);
+    d.settings = d.settings.copyWith(hold: false);
+    expect(d.state.colour, '');
+    d.settings = d.settings.copyWith(on: false, hold: true);
+    expect(d.state, const DropState(), reason: 'off puts out nothing');
   });
 
   test('off does nothing; turning off mid-drop lets go; a gap with no drop and a drop with no beats end on their own', () {

@@ -15,6 +15,9 @@ import 'music_detector.dart';
 /// - Arm Drop fires on the next downbeat (a vocal loop the detector can't
 ///   read). Fire Drop Now fires at once (an early mix-out).
 ///
+/// - With [DropSettings.hold], every colour head stays on colour 1 between
+///   drops too (no rainbow from the scenes).
+///
 /// Pure logic: no clock and no DMX. [now] is in seconds on any steady clock.
 /// Each call returns true when [state] changed.
 class DropEngine {
@@ -66,7 +69,7 @@ class DropEngine {
 
   bool _update() {
     final next = _phase == 'idle'
-        ? DropState(armed: _armed, fadeS: _fadeS)
+        ? DropState(armed: _armed, colour: _settings.on && _settings.hold ? _settings.colour1 : '', fadeS: _fadeS)
         : DropState(
             phase: _phase,
             armed: _armed,

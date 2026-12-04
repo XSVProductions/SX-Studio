@@ -17,6 +17,7 @@ class DropSettings {
   const DropSettings({
     this.on = false,
     this.auto = true,
+    this.hold = true,
     this.palette = 'accent',
     this.colour1 = presetTonight,
     this.colour2 = presetWhite,
@@ -32,6 +33,7 @@ class DropSettings {
     return DropSettings(
       on: j.boolean('on'),
       auto: j.containsKey('auto') ? j.boolean('auto') : d.auto,
+      hold: j.containsKey('hold') ? j.boolean('hold') : d.hold,
       palette: dropPalettes.containsKey(j.str('palette')) ? j.str('palette') : d.palette,
       colour1: s('colour1', d.colour1),
       colour2: s('colour2', d.colour2),
@@ -47,6 +49,10 @@ class DropSettings {
 
   /// A drop the detector hears fires the drop. Off: only Arm Drop and Fire Drop Now do.
   final bool auto;
+
+  /// Between drops too, every colour head stays on [colour1]: no rainbow from the scenes.
+  /// Off: the scenes' colours play until a build starts.
+  final bool hold;
 
   /// A key of [dropPalettes].
   /// - `single`: everything in [colour1], the hit too.
@@ -66,22 +72,34 @@ class DropSettings {
   /// How many bars the drop look holds before the scenes take over again.
   final int holdBars;
 
-  DropSettings copyWith({bool? on, bool? auto, String? palette, String? colour1, String? colour2, String? position, String? beam, int? depth, int? holdBars}) =>
-      DropSettings(
-        on: on ?? this.on,
-        auto: auto ?? this.auto,
-        palette: palette ?? this.palette,
-        colour1: colour1 ?? this.colour1,
-        colour2: colour2 ?? this.colour2,
-        position: position ?? this.position,
-        beam: beam ?? this.beam,
-        depth: depth ?? this.depth,
-        holdBars: holdBars ?? this.holdBars,
-      );
+  DropSettings copyWith({
+    bool? on,
+    bool? auto,
+    bool? hold,
+    String? palette,
+    String? colour1,
+    String? colour2,
+    String? position,
+    String? beam,
+    int? depth,
+    int? holdBars,
+  }) => DropSettings(
+    on: on ?? this.on,
+    auto: auto ?? this.auto,
+    hold: hold ?? this.hold,
+    palette: palette ?? this.palette,
+    colour1: colour1 ?? this.colour1,
+    colour2: colour2 ?? this.colour2,
+    position: position ?? this.position,
+    beam: beam ?? this.beam,
+    depth: depth ?? this.depth,
+    holdBars: holdBars ?? this.holdBars,
+  );
 
   Json toJson() => {
     'on': on,
     'auto': auto,
+    'hold': hold,
     'palette': palette,
     'colour1': colour1,
     'colour2': colour2,
@@ -123,7 +141,7 @@ class DropState {
     barsLeft: j.integer('barsLeft'),
   );
 
-  /// A key of [dropPhases]. `idle`: the engine puts nothing out.
+  /// A key of [dropPhases]. `idle`: the engine puts out [colour] only (the colour hold), or nothing.
   final String phase;
 
   /// The next downbeat fires the drop (Arm Drop).

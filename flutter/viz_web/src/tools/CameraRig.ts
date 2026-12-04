@@ -120,7 +120,12 @@ export function computeZoomThroughStep(
     // The mirror of scrolling in, so scrolling out retraces the same path.
     const padX = (bounds.maxX - bounds.minX) * 0.35;
     const padZ = (bounds.maxZ - bounds.minZ) * 0.35;
-    const maxY = Math.max(24, bounds.maxY * 5);
+    const maxY = Math.max(
+      24,
+      bounds.maxY * 5,
+      (bounds.maxZ - bounds.minZ) * 1.4,
+      (bounds.maxX - bounds.minX) * 1.4
+    );
     const backRoom = (x: number, y: number, z: number, dx: number, dy: number, dz: number) =>
       Math.max(
         0,
@@ -191,6 +196,34 @@ function rayRoomInside(
 }
 
 /**
+ * Computes a straight-down top-plan camera pose framing the entire room with
+ * stage/front (+Z) at the top of the screen and a tiny Z offset to keep a
+ * stable heading without spherical gimbal lock.
+ */
+export function computePlanViewPose(
+  bounds: RoomBounds,
+  aspect: number,
+  fovDeg: number
+): { position: Vec3; target: Vec3 } {
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+  const roomW = Math.max(2, bounds.maxX - bounds.minX);
+  const roomL = Math.max(2, bounds.maxZ - bounds.minZ);
+  const halfTan = Math.tan(
+    THREE.MathUtils.degToRad(Math.max(20, Math.min(90, fovDeg)) * 0.5)
+  );
+  const hForZ = (roomL * 0.58) / Math.max(0.1, halfTan);
+  const hForX =
+    (roomW * 0.58) / Math.max(0.1, halfTan * Math.max(0.35, aspect));
+  const maxPlanY = Math.max(24, bounds.maxY * 5, roomL * 1.4, roomW * 1.4);
+  const y = THREE.MathUtils.clamp(Math.max(10, hForZ, hForX), 10, maxPlanY);
+  return {
+    position: [cx, y, cz - 0.05],
+    target: [cx, bounds.minY + 0.2, cz],
+  };
+}
+
+/**
  * Room-bounded orbit camera with smooth preset transitions (Home, Top, Front, Side, Fit),
  * walk-dolly scroll zoom-through, double-click focus, F framing, and WASD floor slide.
  */
@@ -223,6 +256,8 @@ export class CameraRig {
   /** Setup: whether a left press on empty space may grab the floor right now. */
   private floorGrabAllowed: () => boolean = () => false;
   private placingControls = false;
+  private planMode = false;
+  private prePlanPose: { position: Vec3; target: Vec3; fovDeg: number } | null = null;
   /** A left-drag in Setup holding a floor (or ceiling) point under the cursor. */
   private floorGrab: {
     pointerId: number;
@@ -302,18 +337,125 @@ export class CameraRig {
   /**
    * Setup's placing controls. Left-drag on empty space grabs the floor and
    * slides the room under the cursor like a map, so missing an item never
-   * turns the view. Right-drag turns. Off: the usual orbit on the left button.
+   * turns the view. Right-drag turns (disabled in Plan view). Off: the usual orbit on the left button.
    */
   public setPlacingControls(on: boolean, allowed: (() => boolean) | null = null): void {
     this.placingControls = on;
     this.floorGrabAllowed = on && allowed ? allowed : () => on;
-    this.controls.mouseButtons.LEFT = on ? (-1 as unknown as THREE.MOUSE) : THREE.MOUSE.ROTATE;
-    this.controls.mouseButtons.RIGHT = on ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
-    if (!on) this.floorGrab = null;
+    this.applyControlLocks();
+    if (!on && !this.planMode) this.floorGrab = null;
   }
 
   public isPlacingControls(): boolean {
     return this.placingControls;
+  }
+
+  public isPlanView(): boolean {
+    return this.planMode;
+  }
+
+  /**
+   * Enters straight-down Plan view for placing items: left-drag slides the map,
+   * scroll glides straight down/up, and rotation/tilting are completely locked.
+   */
+  public enterPlanView(animate = true): boolean {
+    if (this.planMode) return true;
+    this.prePlanPose = this.getPose();
+    this.planMode = true;
+    this.controls.minPolarAngle = 0.001;
+    this.applyControlLocks();
+
+    const plan = computePlanViewPose(this.bounds, this.camera.aspect, this.camera.fov);
+    const endPos = new THREE.Vector3(...plan.position);
+    const endTarget = new THREE.Vector3(...plan.target);
+
+    if (!animate) {
+      this.transition = null;
+      this.zoomGoal = null;
+      this.camera.position.copy(endPos);
+      this.controls.target.copy(endTarget);
+      this.controls.maxPolarAngle = 0.08;
+      this.clampBounds();
+      this.controls.update();
+      return true;
+    }
+
+    this.zoomGoal = null;
+    this.transition = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget,
+      elapsed: 0,
+      duration: 0.32,
+    };
+    return true;
+  }
+
+  /**
+   * Exits Plan view, restoring the previous 3D camera pose and turning controls.
+   */
+  public exitPlanView(animate = true): boolean {
+    if (!this.planMode) return false;
+    this.planMode = false;
+    this.controls.minPolarAngle = 0.04;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.applyControlLocks();
+
+    const prev = this.prePlanPose;
+    this.prePlanPose = null;
+    if (prev) {
+      const endPos = new THREE.Vector3(...prev.position);
+      const endTarget = new THREE.Vector3(...prev.target);
+      if (!animate) {
+        this.transition = null;
+        this.zoomGoal = null;
+        this.camera.position.copy(endPos);
+        this.controls.target.copy(endTarget);
+        this.clampBounds();
+        this.controls.update();
+      } else {
+        this.zoomGoal = null;
+        this.transition = {
+          startPos: this.camera.position.clone(),
+          endPos,
+          startTarget: this.controls.target.clone(),
+          endTarget,
+          elapsed: 0,
+          duration: 0.32,
+        };
+      }
+    }
+    return true;
+  }
+
+  public togglePlanView(animate = true): boolean {
+    if (this.planMode) {
+      this.exitPlanView(animate);
+      return false;
+    }
+    this.enterPlanView(animate);
+    return true;
+  }
+
+  private applyControlLocks(): void {
+    if (this.planMode) {
+      this.controls.enableRotate = false;
+      this.controls.mouseButtons.LEFT = -1 as unknown as THREE.MOUSE;
+      this.controls.mouseButtons.RIGHT = -1 as unknown as THREE.MOUSE;
+      this.controls.touches.ONE = THREE.TOUCH.PAN;
+      this.controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    } else {
+      this.controls.enableRotate = true;
+      this.controls.mouseButtons.LEFT = this.placingControls
+        ? (-1 as unknown as THREE.MOUSE)
+        : THREE.MOUSE.ROTATE;
+      this.controls.mouseButtons.RIGHT = this.placingControls
+        ? THREE.MOUSE.ROTATE
+        : THREE.MOUSE.PAN;
+      this.controls.touches.ONE = THREE.TOUCH.ROTATE;
+      this.controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+    }
   }
 
   /** True while a left-drag is sliding the view over the floor. */
@@ -333,7 +475,7 @@ export class CameraRig {
   }
 
   private handleGrabDown(ev: PointerEvent): void {
-    if (!this.placingControls || ev.button !== 0 || ev.pointerType === 'touch') return;
+    if ((!this.placingControls && !this.planMode) || ev.button !== 0 || ev.pointerType === 'touch') return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (!this.controls.enabled || !this.floorGrabAllowed()) return;
     const ray = this.rayAt(ev.clientX, ev.clientY);
@@ -516,6 +658,7 @@ export class CameraRig {
       (c) => c.id.toLowerCase() === lower || c.name.toLowerCase() === lower
     );
     if (!found) return false;
+    this.clearPlanLock();
 
     const endPos = new THREE.Vector3(...found.position);
     const endTarget = new THREE.Vector3(...found.target);
@@ -544,11 +687,21 @@ export class CameraRig {
     return true;
   }
 
+  private clearPlanLock(): void {
+    if (!this.planMode) return;
+    this.planMode = false;
+    this.prePlanPose = null;
+    this.controls.minPolarAngle = 0.04;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.applyControlLocks();
+  }
+
   public applyPreset(
     name: CameraPresetName,
     animate = true,
     fitObjects?: THREE.Object3D[]
   ): void {
+    this.clearPlanLock();
     const b = this.bounds;
     const roomW = b.maxX - b.minX;
     const roomL = b.maxZ - b.minZ;
@@ -672,6 +825,9 @@ export class CameraRig {
       );
       if (t >= 1) {
         this.transition = null;
+        if (this.planMode) {
+          this.controls.maxPolarAngle = 0.08;
+        }
       }
     }
 
@@ -695,15 +851,27 @@ export class CameraRig {
       THREE.MathUtils.clamp(point[1], b.minY + 0.08, b.maxY - 0.2),
       THREE.MathUtils.clamp(point[2], b.minZ + margin, b.maxZ - margin)
     );
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    // Come in close enough to place things by eye, keeping the same heading.
-    if (offset.lengthSq() < 0.01) {
-      offset.set(0, 1.2, -2.6);
+    const endPos = new THREE.Vector3();
+    if (this.planMode) {
+      // Stay strictly straight down in Plan view while gliding closer over the double-clicked spot
+      const nextY = THREE.MathUtils.clamp(
+        Math.min(this.camera.position.y, Math.max(4.5, this.camera.position.y * 0.65)),
+        4.5,
+        Math.max(24, b.maxY * 5, (b.maxZ - b.minZ) * 1.4, (b.maxX - b.minX) * 1.4)
+      );
+      endTarget.y = b.minY + 0.2;
+      endPos.set(endTarget.x, nextY, endTarget.z - 0.05);
     } else {
-      offset.setLength(THREE.MathUtils.clamp(offset.length(), 1.8, 3.2));
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      // Come in close enough to place things by eye, keeping the same heading.
+      if (offset.lengthSq() < 0.01) {
+        offset.set(0, 1.2, -2.6);
+      } else {
+        offset.setLength(THREE.MathUtils.clamp(offset.length(), 1.8, 3.2));
+      }
+      endPos.copy(endTarget).add(offset);
+      endPos.y = Math.max(b.minY + 0.45, Math.min(b.maxY - 0.2, endPos.y));
     }
-    const endPos = endTarget.clone().add(offset);
-    endPos.y = Math.max(b.minY + 0.45, Math.min(b.maxY - 0.2, endPos.y));
 
     if (!animate) {
       this.transition = null;
@@ -790,8 +958,14 @@ export class CameraRig {
     // Never below the floor or flung far away.
     const padX = (b.maxX - b.minX) * 0.35;
     const padZ = (b.maxZ - b.minZ) * 0.35;
+    const maxY = Math.max(
+      24,
+      b.maxY * 5,
+      (b.maxZ - b.minZ) * 1.4,
+      (b.maxX - b.minX) * 1.4
+    );
     const cx = THREE.MathUtils.clamp(c.x, b.minX - padX, b.maxX + padX) - c.x;
-    const cy = THREE.MathUtils.clamp(c.y, b.minY + 0.3, Math.max(24, b.maxY * 5)) - c.y;
+    const cy = THREE.MathUtils.clamp(c.y, b.minY + 0.3, maxY) - c.y;
     const cz = THREE.MathUtils.clamp(c.z, b.minZ - padZ, b.maxZ + padZ) - c.z;
     if (cx !== 0 || cy !== 0 || cz !== 0) {
       c.x += cx;

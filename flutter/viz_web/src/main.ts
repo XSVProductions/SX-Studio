@@ -85,6 +85,7 @@ import { RecorderTools } from './tools/RecorderTools';
 import {
   formatTransformReadoutText,
   SetupTools,
+  type AttachedTargetRef,
   type LiveTransformReadout,
   type NudgeKey,
 } from './tools/SetupTools';
@@ -510,6 +511,7 @@ class VizApp {
         phase: this.mockAnimator?.getCurrentPhaseName() ?? 'live',
         recording: this.recorder.isRecording(),
         presentationMode: this.presentationMode,
+        planView: Boolean(this.cameraRig?.isPlanView()),
         flythroughPlaying: this.flythrough.isPlaying(),
         flythroughKeys: this.flythrough.getKeyCount(),
         objectCount: this.venueObjects?.getObjectCount() ?? 0,
@@ -578,6 +580,9 @@ class VizApp {
         inRangeCount: this.lastAimSolved.filter((s) => s.inRange).length,
       }),
       getCameraPose: () => this.cameraRig?.getPose() ?? null,
+      setPlanView: (enabled: boolean, animate = true) =>
+        this.setPlanView(enabled, animate),
+      isPlanView: () => Boolean(this.cameraRig?.isPlanView()),
       captureSnapshot: (triggerDownload = true) =>
         this.captureSnapshotNow(triggerDownload),
       startRecording: (fps?: number) => this.startVideoRecording(fps),
@@ -849,9 +854,11 @@ class VizApp {
         this.picker?.setEnabled(!dragging && this.active && !this.contextLost);
       },
       onDrag: () => {
-        // Local-only smooth drag; no per-frame bridge spam (Flutter applies commit only)
+        // Local-only smooth drag; sync instanced fixture buffers immediately without bridge spam
+        this.rig?.syncTransformImmediate();
       },
       onCommit: (payload) => {
+        this.rig?.syncTransformImmediate();
         this.bridge.send({ type: 'gizmo.commit', ...payload });
         this.scheduleShadowRefresh();
       },
@@ -905,6 +912,10 @@ class VizApp {
         if (this.mode !== 'setup' || this.aimMode || this.presentationMode) return;
         this.picker?.pickAtClientCoords(clientX, clientY, false);
       },
+      hitTestAttachedFixture: (raycaster, fixtureKey) =>
+        this.rig?.raycastFixture(raycaster, fixtureKey) ?? null,
+      hitTestOtherPickable: (raycaster, attached) =>
+        this.hitTestOtherPickableItem(raycaster, attached),
       onAxisTooltip: (text) => {
         this.showGizmoAxisTooltip(text);
       },
@@ -1254,11 +1265,15 @@ class VizApp {
       case 'mode.set': {
         this.mode = msg.mode;
         const isSetup = this.mode === 'setup';
+        if (!isSetup && this.cameraRig?.isPlanView()) {
+          this.cameraRig.exitPlanView(false);
+        }
         this.venue?.setSetupMode(isSetup);
         this.rig?.setSetupMode(isSetup);
         this.setupTools?.setMode(this.mode);
         this.syncPlacingControls();
         this.syncSetupAttachment();
+        this.updateHazeBarButtons();
         this.updateHudActiveButtons();
         break;
       }
@@ -1531,6 +1546,107 @@ class VizApp {
       return;
     }
     this.cameraRig.applyNamedCamera(name, true);
+    this.updateHazeBarButtons();
+    this.updateHudActiveButtons();
+  }
+
+  private setPlanView(enabled: boolean, animate = true): boolean {
+    if (!this.cameraRig) return false;
+    if (enabled) {
+      if (this.flythrough.isPlaying()) {
+        this.flythrough.stop();
+        this.emitFlythroughState();
+        this.updatePathPopoverUi();
+      }
+      this.cameraRig.enterPlanView(animate);
+    } else {
+      this.cameraRig.exitPlanView(animate);
+    }
+    this.updateHazeBarButtons();
+    this.updateHudActiveButtons();
+    return this.cameraRig.isPlanView();
+  }
+
+  private togglePlanView(animate = true): boolean {
+    if (!this.cameraRig) return false;
+    return this.setPlanView(!this.cameraRig.isPlanView(), animate);
+  }
+
+  private hitTestOtherPickableItem(
+    raycaster: THREE.Raycaster,
+    attached: AttachedTargetRef
+  ): number | null {
+    let best: number | null = null;
+    const consider = (dist: number | null) => {
+      if (dist !== null && (best === null || dist < best)) {
+        best = dist;
+      }
+    };
+
+    // 1. Other fixtures (always checked first, e.g. heads hung on the selected truss)
+    if (this.rig) {
+      consider(
+        this.rig.raycastOtherFixture(
+          raycaster,
+          attached.kind === 'fixture' ? (attached.fixtureKey ?? null) : null
+        )
+      );
+    }
+
+    // 2. Other venue objects and LED screens
+    const objTargets: THREE.Object3D[] = [
+      ...(this.venueObjects?.getPickableObjects() ?? []),
+      ...(this.ledScreens?.getAimableObjects() ?? []),
+    ];
+    if (objTargets.length > 0) {
+      const hits = raycaster.intersectObjects(objTargets, true);
+      for (const hit of hits) {
+        if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+        let cur: THREE.Object3D | null = hit.object;
+        let objectId: string | undefined;
+        while (cur && !objectId) {
+          if (typeof cur.userData?.venueObjectId === 'string') {
+            objectId = cur.userData.venueObjectId;
+          }
+          cur = cur.parent;
+        }
+        if (
+          objectId &&
+          (attached.kind !== 'object' || attached.objectId !== objectId)
+        ) {
+          consider(hit.distance);
+          break;
+        }
+      }
+    }
+
+    // 3. Other trusses/structures in Setup mode
+    if (this.mode === 'setup' && this.venue) {
+      const structTargets = this.venue.getPickableStructures();
+      if (structTargets.length > 0) {
+        const hits = raycaster.intersectObjects(structTargets, true);
+        for (const hit of hits) {
+          if (!(hit.object instanceof THREE.Mesh) || !hit.object.visible) continue;
+          let cur: THREE.Object3D | null = hit.object;
+          let structId: string | undefined;
+          while (cur && !structId) {
+            if (typeof cur.userData?.structureId === 'string') {
+              structId = cur.userData.structureId;
+            }
+            cur = cur.parent;
+          }
+          if (
+            structId &&
+            (attached.kind !== 'structure' || attached.structureId !== structId)
+          ) {
+            consider(hit.distance);
+            break;
+          }
+        }
+      }
+    }
+
+    return best;
   }
 
   private handleStructurePicked(structureId: string): void {
@@ -2173,7 +2289,8 @@ class VizApp {
       if (this.venue) {
         const bounds = this.venue.getRoomBounds();
         this.venue.setCeilingRiggingVisible(
-          this.cameraRig.camera.position.y < bounds.maxY - 0.05
+          !this.cameraRig.isPlanView() &&
+            this.cameraRig.camera.position.y < bounds.maxY - 0.05
         );
       }
     }
@@ -2421,6 +2538,13 @@ class VizApp {
       btn.onclick = () => this.handleInbound({ type: 'tool.set', tool: tk });
       modeRow.appendChild(btn);
     }
+    const planHudBtn = document.createElement('button');
+    planHudBtn.className = 'hud-btn';
+    planHudBtn.dataset.toggle = 'plan';
+    planHudBtn.textContent = 'Plan';
+    planHudBtn.title = 'Straight-down plan view for placing items (press again or Esc to go back)';
+    planHudBtn.onclick = () => this.togglePlanView(true);
+    modeRow.appendChild(planHudBtn);
     hud.appendChild(modeRow);
 
     const actRow = document.createElement('div');
@@ -2645,6 +2769,18 @@ class VizApp {
       };
       bar.appendChild(homeBtn);
     } else {
+      const planBtn = document.createElement('button');
+      planBtn.type = 'button';
+      planBtn.className = 'haze-bar-btn';
+      planBtn.dataset.action = 'plan';
+      planBtn.textContent = 'Plan';
+      planBtn.title = 'Straight-down plan view for placing items (press again or Esc to go back)';
+      planBtn.style.display = this.mode === 'setup' ? '' : 'none';
+      planBtn.onclick = () => {
+        this.togglePlanView(true);
+      };
+      bar.appendChild(planBtn);
+
       const aimBtn = document.createElement('button');
       aimBtn.type = 'button';
       aimBtn.className = 'haze-bar-btn';
@@ -2731,6 +2867,9 @@ class VizApp {
           'active',
           !hazerAuto && btn.dataset.hazePreset === this.hazePreset
         );
+      } else if (btn.dataset.action === 'plan') {
+        btn.style.display = this.mode === 'setup' ? '' : 'none';
+        btn.classList.toggle('active', Boolean(this.cameraRig?.isPlanView()));
       } else if (btn.dataset.action === 'aim') {
         btn.style.display = this.hideWebAim ? 'none' : '';
         btn.classList.toggle('active', this.aimMode);
@@ -3512,6 +3651,7 @@ class VizApp {
     addRow('Double-click', 'Go there', 'Double-click any spot or item to glide up close to it');
     addRow('F', 'Frame item', 'Fit the camera neatly around the selected fixture, truss, or object');
     addRow('W A S D', 'Slide over floor', 'Slide the camera over the floor to reach the far wall (Shift faster)');
+    addRow('Plan / Esc', 'Top-down plan', 'Toggle straight-down plan view for placing items; press again or Esc to go back');
     addRow('Two fingers', 'Touch', 'On a touch screen, one finger turns and two fingers slide and zoom');
 
     panel.appendChild(body);
@@ -3652,6 +3792,7 @@ class VizApp {
           aimMode: this.aimMode,
           aimInteractionMode: this.aimInteractionMode,
           presentationMode: this.presentationMode,
+          planView: Boolean(this.cameraRig?.isPlanView()),
           renderRunning: Boolean(this.offlineTracer?.isRunning()),
           renderModalOpen: this.renderModalEl?.style.display === 'flex',
           hasSetupSelection: Boolean(this.setupTools?.hasSelection()),
@@ -3677,6 +3818,10 @@ class VizApp {
         case 'exitPresentation':
           ev.preventDefault();
           this.setPresentationMode(false);
+          break;
+        case 'exitPlanView':
+          ev.preventDefault();
+          this.setPlanView(false);
           break;
         case 'aimNudge':
           ev.preventDefault();
@@ -3726,6 +3871,8 @@ class VizApp {
         btn.classList.toggle('active', btn.dataset.tool === this.tool);
       } else if (btn.dataset.toggle === 'setup') {
         btn.classList.toggle('active', this.mode === 'setup');
+      } else if (btn.dataset.toggle === 'plan') {
+        btn.classList.toggle('active', Boolean(this.cameraRig?.isPlanView()));
       } else if (btn.dataset.toggle === 'labels') {
         btn.classList.toggle('active', this.labelMode !== 'off');
       } else if (btn.dataset.toggle === 'line') {

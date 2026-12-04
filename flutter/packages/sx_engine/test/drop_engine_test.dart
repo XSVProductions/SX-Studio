@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/player/player_core.dart';
+import 'package:sx_engine/src/player/player_files.dart';
 import 'package:test/test.dart';
 
 const _bpm = 120.0; // a beat every 0.5 s
@@ -44,6 +47,74 @@ List<MusicEvent> _buildAndDrop() => [
 DropState _at(List<(double, DropState)> states, double t) => states.lastWhere((s) => s.$1 <= t + 1e-9, orElse: () => (0, const DropState())).$2;
 
 void main() {
+  test('the SX Player arms on the VirtualDJ bar, ignores its detector echo, and fires without audio', () {
+    final player = PlayerCore(PlayerFiles({}));
+    DropState state() => DropState.fromJson((player.status()['drop'] as Map).cast<String, Object?>());
+    void external(int pos, double now, {bool echo = false}) =>
+        player.os2lMessage(jsonEncode({'evt': 'beat', 'pos': pos, 'bpm': 120, if (echo) 'origin': 'sx-audio'}), now);
+    player.apply(const DropSettingsCommand(DropSettings(on: true, holdBars: 1)), 0);
+    expect(state().colour, presetTonight);
+    player.apply(const DropArmCommand(true), 0);
+    external(3, 500);
+    expect(state().armed, isTrue);
+    external(4, 990, echo: true);
+    expect(state().phase, 'idle');
+    external(4, 1000);
+    expect(state().phase, 'drop');
+    expect(state().white, isTrue);
+    expect(state().armed, isFalse);
+    player.frame(1501);
+    expect(state().white, isFalse);
+    player.apply(const BlackoutCommand(true), 1550);
+    player.apply(const DropFireCommand(), 1551);
+    expect(state().phase, 'idle');
+    player.apply(const BlackoutCommand(false), 1600);
+    player.apply(const DropFireCommand(), 1601);
+    expect(state().phase, 'drop');
+  });
+
+  test('the SX Player feeds the same detector events into the drop layer', () {
+    final player = PlayerCore(PlayerFiles({}));
+    player.apply(const DropSettingsCommand(DropSettings(on: true)), 0);
+    player.apply(const DropArmCommand(true), 0);
+    player.apply(const DropMusicCommand(MusicEvent(1, MusicEventKind.beat, value: 120, bar: 1)), 1000);
+    expect(DropState.fromJson((player.status()['drop'] as Map).cast<String, Object?>()).phase, 'drop');
+    player.apply(const AllOffCommand(), 1100);
+    expect(DropState.fromJson((player.status()['drop'] as Map).cast<String, Object?>()).phase, 'idle');
+  });
+
+  test('drop routes save only SX metadata and refuse a trigger when the Player is stopped', () async {
+    final root = Directory.systemTemp.createTempSync('sx-drop-test-');
+    final show = Directory('${root.path}/show')..createSync();
+    final e = Engine(
+      EngineConfig(token: 'test', showPath: show.path, settingsDir: '${root.path}/settings', dmx: const FakeDmxSpec()),
+      sx: const NoSxApp(),
+    );
+    try {
+      Future<Json> call(String path, [Json body = const {}]) => runRoute(e.api.find(path)!, ApiRequest(body: body, query: const {}, fromPhone: true));
+      expect((await call('/api/drop')).obj('settings').boolean('hold'), isTrue);
+      expect(
+        (await call('/api/drop/save', {
+          'settings': {'on': true, 'depth': 35},
+        })).boolean('ok'),
+        isTrue,
+      );
+      expect(
+        (await call('/api/drop/save', {
+          'settings': {'holdBars': 3},
+        })).boolean('ok'),
+        isTrue,
+      );
+      final settings = DropSettings.fromJson((await call('/api/drop')).obj('settings'));
+      expect((settings.on, settings.depth, settings.holdBars, settings.hold), (true, 35, 3, true));
+      expect(show.listSync().whereType<File>().map((file) => file.uri.pathSegments.last), ['sx_drop.json']);
+      expect((await call('/api/drop/fire')).boolean('ok'), isFalse);
+    } finally {
+      await e.stop();
+      root.deleteSync(recursive: true);
+    }
+  });
+
   test('a build climbs a stage at a time in colour 1, the gap goes dark, the drop snaps with a white hit and holds', () {
     final d = DropEngine(_on.copyWith(depth: 100, holdBars: 2));
     final states = _run(d, _buildAndDrop(), until: 16);

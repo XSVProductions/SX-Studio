@@ -19,3 +19,8 @@ DropSettings readDropSettings(ShowEnv env) {
     throw ToolError('The drop settings could not be read.');
   }
 }
+
+/// Writes metadata used only by SX Studio.
+void writeDropSettings(ShowEnv env, DropSettings settings) {
+  writeTextSafely(env.path(dropSettingsFile), const JsonEncoder.withIndent('  ').convert(settings.toJson()), bom: false);
+}

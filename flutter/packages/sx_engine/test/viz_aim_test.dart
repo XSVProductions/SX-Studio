@@ -64,6 +64,14 @@ Channel = utilt
       const [],
     );
     var saved = VizVenue.fromJson((await client.saveVizVenue(venue, 0)).obj('venue'));
+    final click = await client.vizAim(venueId: _venue, rigId: 'main', target: _target, fixtures: [_a]);
+    final clickBytes = click.list('aimed', (j) => j).single.list('channels', (j) => j.integer('value'));
+    const target = PresetTarget(venueId: _venue, x: 0, y: 0, z: 3);
+    final preset = await client.presetAimPosition('movers', target, rigId: 'main');
+    expect(preset.target, target);
+    expect(preset.heads['100'], PresetPos(clickBytes[0] * 256 + clickBytes[1], clickBytes[2] * 256 + clickBytes[3]));
+    expect(env.file('sx_presets.json').existsSync(), isFalse, reason: 'floor picking returns an unsaved preset');
+
     AimPoint point(AimMode mode, {bool corner = false, bool confirmed = true}) => AimPoint(
       mode: mode,
       show: (engine.show()).root,

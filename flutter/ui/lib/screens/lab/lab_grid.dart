@@ -12,12 +12,13 @@ import 'lab_live.dart' show buttonStripe;
 const _rowHeight = 62.0;
 const _gap = 8.0;
 const _cellHeight = _rowHeight - _gap;
-const labGridNames = {'widget_tempo': 'Tempo', 'widget_faders': 'Faders', 'widget_hotkeys': 'Hotkeys', 'widget_3d': '3D view'};
+const labGridNames = {'widget_tempo': 'Tempo', 'widget_faders': 'Faders', 'widget_hotkeys': 'Hotkeys', 'widget_3d': '3D view', 'widget_drop': 'Drop engine'};
 const _widgetNotes = {
   'widget_tempo': 'Tap tempo and BPM. Shows while the player runs.',
   'widget_faders': 'Speed and dimmer faders. Shows while the player runs.',
   'widget_hotkeys': 'Shortcuts for looks and cue lists.',
   'widget_3d': 'Live preview of the stage.',
+  'widget_drop': 'Arm and fire the drop, and see its current state.',
 };
 const _liveWidgetHeights = {'widget_tempo': 3, 'widget_faders': 3, 'widget_hotkeys': 2};
 
@@ -29,7 +30,7 @@ PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, re
   final inherited = phone && profile == null ? layout.desktop : null;
   final columns = phone ? 1 : 12;
   final sections = <PlayerGridSection>[];
-  final wanted = {...labGridNames.keys.take(3), ...pages.keys, 'widget_3d'};
+  final wanted = {...labGridNames.keys.take(3), ...pages.keys, 'widget_3d', 'widget_drop'};
   var bottom = 0;
   void add(PlayerGridSection section) {
     sections.add(section);
@@ -55,7 +56,11 @@ PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, re
   for (final id in order.where(wanted.contains)) {
     final page = pages[id], from = inheritedOrder?.where((section) => section.id == id).firstOrNull;
     if (page == null) {
-      final height = id == 'widget_3d' ? 7 : 1;
+      final height = switch (id) {
+        'widget_3d' => 7,
+        'widget_drop' => 2,
+        _ => 1,
+      };
       add(PlayerGridSection(id: id, y: bottom, w: columns, h: height, hidden: from?.hidden ?? false));
       continue;
     }

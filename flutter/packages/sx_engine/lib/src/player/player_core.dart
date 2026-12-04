@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:sx_api/sx_api.dart' show CueList, FxSlot;
+import 'package:sx_api/sx_api.dart' show CueList, DropSettings, FxSlot;
 
+import '../audio/drop_engine.dart';
+import '../audio/music_detector.dart';
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
 import 'effects.dart';
@@ -518,15 +520,24 @@ class PlayerCore {
     _cue = null;
     _aimOverride = const {};
     presetLayers.clear();
+    _dropEngine.release();
+    _applyDrop(_lastNow);
   }
 
-  void blackout(bool on) => _blackout = on;
+  void blackout(bool on) {
+    _blackout = on;
+    if (on) {
+      _dropEngine.release();
+      _applyDrop(_lastNow);
+    }
+  }
 
   /// The frame at [now]: every playing button, the last pressed winning.
   /// Port of `Frame`.
   Uint8List frame(double now) {
     _lastNow = now;
     _cueFollow(now);
+    if (_dropEngine.tick(now / 1000)) _applyDrop(now);
     final f = Uint8List(dmxFrameSize);
     final b = _beatAt(now);
     _lastB = b;
@@ -589,6 +600,27 @@ class PlayerCore {
 
   // ---------------------------------------------------------------- effects
   final presetLayers = PlayerPresetLayers();
+  final _dropEngine = DropEngine(const DropSettings());
+  double _detectorBeatAt = -1e9, _lastDropBeat = -1e9;
+  int _os2lPosition = 0;
+
+  void _applyDrop(double now) => presetLayers.drop(_dropEngine.state, now);
+
+  void _dropMusic(MusicEvent event, double now) {
+    if (event.kind == MusicEventKind.beat) _detectorBeatAt = now;
+    _feedDrop(event, now);
+  }
+
+  void _feedDrop(MusicEvent event, double now) {
+    if (_blackout || !_dropEngine.settings.on) return;
+    if (event.kind == MusicEventKind.beat) {
+      // A detector starting while VirtualDJ is connected can race the last fallback beat.
+      if (now - _lastDropBeat < 120) return;
+      _lastDropBeat = now;
+    }
+    if (_dropEngine.event(event, now / 1000)) _applyDrop(now);
+  }
+
   var _fxRig = const FxRig();
   var _fx = const <FxSlot>[];
 
@@ -859,6 +891,7 @@ class PlayerCore {
     'reconn': reconnects,
     'warn': [..._warns],
     'cue': ?_cueStatus(),
+    if (_dropEngine.settings.on) 'drop': _dropEngine.state.toJson(),
     if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
     if (presetLayers.playing.isNotEmpty) 'playingPresets': presetLayers.playing.map((ref) => ref.toJson()).toList(),
   };
@@ -926,6 +959,18 @@ class PlayerCore {
           presetLayers.cue(refs, now, fade);
         case PresetPreviewCommand(:final preset, :final leaseMs):
           presetLayers.preview(preset, now, leaseMs: leaseMs);
+        case DropSettingsCommand(:final settings):
+          _dropEngine.settings = settings;
+          _applyDrop(now);
+        case DropMusicCommand(:final event):
+          _dropMusic(event, now);
+        case DropArmCommand(:final on):
+          if (!_blackout && _dropEngine.arm(on ?? !_dropEngine.state.armed)) _applyDrop(now);
+        case DropFireCommand():
+          if (!_blackout) {
+            _dropEngine.tempo(_bpm);
+            if (_dropEngine.fire(now / 1000)) _applyDrop(now);
+          }
         case DropLayerCommand(:final state):
           presetLayers.drop(state, now);
         case MiniEffectsCommand(:final enabled, :final ids, :final active, :final groups):
@@ -976,8 +1021,17 @@ class PlayerCore {
     final evt = jsonStr(j, 'evt');
     if (evt == 'beat') {
       final bs = jsonStr(j, 'bpm');
-      extBeat(now, (bs == null ? null : csDouble(bs)) ?? 0);
+      final bpm = (bs == null ? null : csDouble(bs)) ?? 0.0;
+      extBeat(now, bpm);
       os2lBeats++;
+      // The detector's direct event has its own bar. Suppress its OS2L echo.
+      if (jsonStr(j, 'origin') != 'sx-audio') {
+        final pos = int.tryParse(jsonStr(j, 'pos') ?? '') ?? _os2lPosition;
+        _os2lPosition = pos + 1;
+        if (now - _detectorBeatAt > 2 * _per()) {
+          _feedDrop(MusicEvent(now / 1000, MusicEventKind.beat, value: bpm, bar: pos % 4 + 1), now);
+        }
+      }
     } else if (evt == 'btn') {
       final name = jsonStr(j, 'name'), state = jsonStr(j, 'state');
       if (name == null || name.isEmpty) return;

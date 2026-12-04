@@ -3,6 +3,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../player/player_links.dart';
 import '../../show/show_env.dart';
 import '../../tools/cues.dart';
+import '../../tools/drop_control.dart';
 import '../../tools/effects.dart';
 import '../edit_revision.dart';
 import '../engine.dart';
@@ -16,6 +17,15 @@ void registerCuesRoutes(Engine e) {
     settingsFolder: e.settingsFolder,
     player: () => e.find<PlayerControl>(),
     effects: () => e.find<EffectsControl>(),
+    onDrop: (fire) {
+      final drop = e.find<DropControl>();
+      if (drop == null) throw ToolError('The drop engine is unavailable.');
+      if (fire) {
+        drop.fire();
+      } else {
+        drop.arm(null);
+      }
+    },
     ownPages: () => e.find<PlayerLayoutSource>()?.customPages ?? const [],
   );
   e.provide<CueControl>(cues);

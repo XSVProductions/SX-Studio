@@ -10,6 +10,7 @@ import '../dmx/nova.dart';
 import '../ps_compat.dart';
 import '../server/engine.dart';
 import '../show/show_env.dart';
+import '../tools/drop_control.dart';
 import '../tools/preset_player.dart';
 import 'effects.dart';
 import 'player_commands.dart';
@@ -233,6 +234,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         pl.onMiniEffect = mini?.miniEdit;
         mini?.playerStarted();
         e.find<PresetPlayer>()?.playerStarted();
+        e.find<DropControl>()?.playerStarted(root);
         e.find<PlayerCuesLink>()?.playerStarted();
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {

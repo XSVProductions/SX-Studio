@@ -31,7 +31,7 @@ const cuesNeedPlayer = 'Cues play on the SX Player only. Start it on the SX Play
 
 /// The Cues tab's state and the link to the player.
 class CueControl implements PlayerCuesLink {
-  CueControl({required this.show, required this.settingsFolder, required this.player, this.ownPages, this.effects}) {
+  CueControl({required this.show, required this.settingsFolder, required this.player, this.ownPages, this.effects, this.onDrop}) {
     final (l, k) = _read();
     _lists = l;
     _keys = k;
@@ -48,6 +48,7 @@ class CueControl implements PlayerCuesLink {
   final List<PlayerPageSpec> Function()? ownPages;
 
   final EffectsControl? Function()? effects;
+  final void Function(bool fire)? onDrop;
 
   late List<CueList> _lists;
   late List<Hotkey> _keys;
@@ -250,6 +251,11 @@ class CueControl implements PlayerCuesLink {
         back(k.list);
       case 'release':
         release();
+      case 'dropArm':
+      case 'dropFire':
+        final drop = onDrop;
+        if (drop == null) throw ToolError('The drop engine is unavailable.');
+        drop(k.does == 'dropFire');
       case 'effect':
         if (player()?.running != true) throw ToolError(cuesNeedPlayer);
         final control = effects?.call();

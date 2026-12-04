@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:sx_api/sx_api.dart';
@@ -50,13 +51,29 @@ class _Track {
     return out;
   }
 
-  void apply(Uint8List frame, double now) {
-    for (final e in _atTime(now).entries) {
+  void apply(Uint8List frame, double now, {List<List<int>> directColour = const []}) {
+    final values = _atTime(now);
+    if (values.isEmpty) return;
+    int peak(List<int> group) => group.fold(0, (peak, ch) => math.max(peak, frame[ch]));
+    final colourLevels = [
+      for (final group in directColour)
+        if (group.any((ch) => values.containsKey((ch, -1)))) (group, peak(group)),
+    ];
+    for (final e in values.entries) {
       final (coarse, fine) = e.key;
       final combined = fine < 0 ? frame[coarse] : (frame[coarse] << 8) | frame[fine];
       final value = (combined * e.value.gain + e.value.offset).round().clamp(0, fine < 0 ? 255 : 65535);
       frame[coarse] = fine < 0 ? value : value >> 8;
       if (fine >= 0) frame[fine] = value & 255;
+    }
+    // Some RGB fixtures have no intensity channel. Keep their scene brightness
+    // when changing palette, so idle colour hold cannot light a dark fixture.
+    for (final (group, level) in colourLevels) {
+      final after = peak(group);
+      if (after <= 0 || after == level) continue;
+      for (final ch in group) {
+        frame[ch] = (frame[ch] * level / after).round();
+      }
     }
   }
 }
@@ -81,6 +98,15 @@ class PresetPlayback {
           if (presetChannel(h.caps, axis.$2) case final fine when fine >= 0) h.addr + coarse: h.addr + fine,
     },
   };
+
+  late final _directColour = <List<int>>[
+    for (final h in rig.heads)
+      if (presetChannel(h.caps, ['dimmer', 'master_dimmer', 'intensity']) < 0)
+        [
+          for (final offset in h.caps.rgb.values.expand((channels) => channels).toSet())
+            if (h.addr + offset > 0 && h.addr + offset <= dmxFrameSize) h.addr + offset - 1,
+        ],
+  ];
 
   late final snapChannels = {
     for (final h in rig.heads)
@@ -227,10 +253,10 @@ class PlayerPresetLayers {
       _draft = null;
       _preview.clear();
     }
-    _cues.apply(frame, now);
-    _drop.apply(frame, now);
+    _cues.apply(frame, now, directColour: _catalog._directColour);
+    _drop.apply(frame, now, directColour: _catalog._directColour);
     _levels.apply(frame, now);
-    _preview.apply(frame, now);
+    _preview.apply(frame, now, directColour: _catalog._directColour);
   }
 
   void clear() {

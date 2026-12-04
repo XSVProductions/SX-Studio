@@ -22,6 +22,7 @@ import 'sx.dart';
 import 'update.dart';
 import 'config.dart';
 import 'dmx_output.dart';
+import 'drop.dart';
 import 'compare.dart';
 import 'show_file.dart';
 import 'fixture_list.dart';
@@ -58,6 +59,7 @@ void registerRoutes(Engine e) {
   registerConfigRoutes(e);
   registerDmxOutputRoutes(e);
   registerMusicRoutes(e);
+  registerDropRoutes(e);
   registerCompareRoutes(e);
   registerShowFileRoutes(e);
   registerFixtureListRoutes(e);

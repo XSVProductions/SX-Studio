@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../audio/audio_input.dart';
 import '../../audio/music_runner.dart';
+import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
 import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
@@ -29,6 +30,7 @@ void registerMusicRoutes(Engine e) {
       return r == null ? 7350 : readOs2lSetup(r).port;
     },
     playerRunning: () => e.find<PlayerControl>()?.running ?? false,
+    onEvent: (event) => e.find<PlayerControl>()?.send(DropMusicCommand(event)),
   );
   e.provide<MusicRunner>(runner);
   e.onStop(runner.stop);

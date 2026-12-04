@@ -11,6 +11,7 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../cues/hotkeys.dart';
+import '../drop/drop_card.dart';
 import '../viz/live_viz_dock.dart';
 import 'compare_card.dart';
 import 'hand_later.dart';
@@ -1162,7 +1163,9 @@ class _LabScreenState extends State<LabScreen> {
                     )
                   : null,
               children: [
+                if (!_arranging && sxPhone(context)) const DropCard(compact: true),
                 if (!_arranging || !sxPhone(context)) _top(),
+                if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
                 if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
@@ -1182,6 +1185,7 @@ class _LabScreenState extends State<LabScreen> {
                       if (_running) 'widget_tempo': tempo,
                       if (_running && faders != null) 'widget_faders': faders,
                       'widget_hotkeys': const HotkeysCard(tab: 'lab'),
+                      'widget_drop': DropCard(compact: true, showTriggers: !sxPhone(context)),
                       if (docked && !_arranging)
                         'widget_3d': LiveVizDock(
                           key: ValueKey(scene),

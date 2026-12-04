@@ -130,6 +130,21 @@ void main() {
     expect([after[0], after[4], after[5], after[6]], [80, 15, 200, 100]);
   });
 
+  test('a held palette preserves scene brightness on RGB fixtures without a dimmer', () {
+    final env = _show();
+    final fixture = env.file('fixtures/PAR.txt');
+    fixture.writeAsStringSync(fixture.readAsStringSync().replaceFirst('Channel = dimmer\r\n\r\n', ''));
+    final layers = PlayerPresetLayers();
+    layers.catalog(PresetPlayback(presetRig(env), {'red': const Preset(id: 'red', kind: 'color', hex: 'ff0000')}), 0);
+    layers.drop(const DropState(colour: 'red'), 0);
+    final dark = Uint8List(dmxFrameSize);
+    layers.apply(dark, 0);
+    expect(dark.sublist(20, 24), [0, 0, 0, 0]);
+    final dimBlue = Uint8List(dmxFrameSize)..[22] = 100;
+    layers.apply(dimBlue, 0);
+    expect(dimBlue.sublist(20, 24), [100, 0, 0, 0]);
+  });
+
   test('cue GO follows IDs, missing presets leave scenes playing, and hotkeys release their own overlays', () {
     final env = _show();
     final rig = presetRig(env);

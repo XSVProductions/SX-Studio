@@ -228,6 +228,8 @@ String hotkeyLabel(Hotkey k, List<CueList> lists, [List<FxSlot> effects = const 
     'go' => 'GO $list',
     'back' => 'Back $list',
     'release' => 'Release cues',
+    'dropArm' => 'Arm Drop',
+    'dropFire' => 'Fire Drop Now',
     'effect' => fxKinds[effects.where((s) => s.id == k.effectId).firstOrNull?.kind] ?? 'Unassigned effect',
     _ => [...k.looks, for (final ref in k.presets) presets[ref.preset] ?? 'Missing preset'].join(', '),
   };

@@ -1,3 +1,4 @@
+import 'client.dart';
 import 'json.dart';
 import 'presets.dart';
 
@@ -195,3 +196,37 @@ class DropState {
 }
 
 bool _same(Json a, Json b) => a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
+
+/// The Drop card's saved settings, transport and available looks.
+class DropInfo {
+  const DropInfo({
+    this.settings = const DropSettings(),
+    this.state = const DropState(),
+    this.presets = const [],
+    this.playing = false,
+    this.blackout = false,
+    this.detectorSection = '',
+  });
+  factory DropInfo.fromJson(Json j) => DropInfo(
+    settings: DropSettings.fromJson(j.obj('settings')),
+    state: DropState.fromJson(j.obj('state')),
+    presets: j.list('presets', Preset.fromJson),
+    playing: j.boolean('playing'),
+    blackout: j.boolean('blackout'),
+    detectorSection: j.str('detectorSection'),
+  );
+  final DropSettings settings;
+  final DropState state;
+  final List<Preset> presets;
+  final bool playing, blackout;
+  final String detectorSection;
+}
+
+extension DropApi on SxClient {
+  Future<DropInfo> drop({bool presets = false}) => get('/api/drop', DropInfo.fromJson, query: {if (presets) 'presets': '1'});
+
+  /// Only fields sent in [changes] change, so two screens can set different controls.
+  Future<DropInfo> dropSave(Json changes) => post('/api/drop/save', {'settings': changes}, DropInfo.fromJson);
+  Future<DropInfo> dropArm(bool on) => post('/api/drop/arm', {'on': on}, DropInfo.fromJson);
+  Future<DropInfo> dropFire() => post('/api/drop/fire', const {}, DropInfo.fromJson);
+}

@@ -65,6 +65,11 @@ class DropEngine {
 
   DropState get state => _state;
 
+  /// Uses the player's current tempo when firing manually without detector beats.
+  void tempo(double bpm) {
+    if (bpm.isFinite && bpm >= 40 && bpm <= 250) _beatS = 60 / bpm;
+  }
+
   int get _holdBeats => _settings.holdBars * 4;
 
   bool _update() {
@@ -136,7 +141,7 @@ class DropEngine {
     if (!_settings.on) return false;
     switch (e.kind) {
       case MusicEventKind.beat:
-        if (e.value > 0) _beatS = 60 / e.value;
+        tempo(e.value);
         if (_armed && e.bar == 1) {
           _drop(now);
         } else if (_phase == 'drop' && now - _dropAt > _beatS / 2) {

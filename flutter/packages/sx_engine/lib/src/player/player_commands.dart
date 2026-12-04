@@ -1,5 +1,6 @@
 import 'package:sx_api/sx_api.dart';
 
+import '../audio/music_detector.dart';
 import 'effects.dart';
 import 'preset_layers.dart';
 import 'sx_show.dart';
@@ -198,6 +199,25 @@ class PresetPreviewCommand extends PlayerCommand {
 }
 
 /// Applies the drop engine's latest state to the preset stack.
+class DropSettingsCommand extends PlayerCommand {
+  const DropSettingsCommand(this.settings);
+  final DropSettings settings;
+}
+
+class DropMusicCommand extends PlayerCommand {
+  const DropMusicCommand(this.event);
+  final MusicEvent event;
+}
+
+class DropArmCommand extends PlayerCommand {
+  const DropArmCommand([this.on]);
+  final bool? on;
+}
+
+class DropFireCommand extends PlayerCommand {
+  const DropFireCommand();
+}
+
 class DropLayerCommand extends PlayerCommand {
   const DropLayerCommand(this.state);
   final DropState state;

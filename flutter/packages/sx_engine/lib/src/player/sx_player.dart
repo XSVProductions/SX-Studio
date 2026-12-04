@@ -409,7 +409,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     }
     core.apply(m as PlayerCommand, now());
     applied++;
-    sendStatus();
+    if (m is! DropMusicCommand) sendStatus();
   });
 
   if (isWindows) win.fineTimers(true);

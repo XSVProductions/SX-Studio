@@ -123,6 +123,8 @@ const hotkeyDoes = {
   'back': 'Back a cue',
   'release': 'Release the cue list',
   'effect': 'Toggle an effect',
+  'dropArm': 'Arm or disarm the drop',
+  'dropFire': 'Fire the drop now',
 };
 
 /// The keys a hotkey can be: a letter, a digit, space, or F1 to F12.

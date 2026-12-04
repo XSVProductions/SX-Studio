@@ -34,6 +34,7 @@ import {
   fixtureKeyString,
   HAZE_PRESET_VALUES,
   hazeValueToPreset,
+  pruneSelectionForScene,
   resolveFixtureRecordToState,
   type AimInteractionMode,
   type AimSolvedFixture,
@@ -952,6 +953,16 @@ class VizApp {
   private loadScene(spec: VenueSceneSpec, resetInterpolation = false): void {
     this.currentSceneSpec = spec;
     this.liveStates.clear();
+
+    const pruned = pruneSelectionForScene(
+      this.selectedIds,
+      this.selectedStructureId,
+      this.selectedObjectId,
+      spec
+    );
+    this.selectedIds = pruned.selectedIds;
+    this.selectedStructureId = pruned.selectedStructureId;
+    this.selectedObjectId = pruned.selectedObjectId;
 
     this.fallback2d.setScene(spec);
     this.fallback2d.setSelection(this.selectedIds);
@@ -3793,6 +3804,7 @@ class VizApp {
           aimInteractionMode: this.aimInteractionMode,
           presentationMode: this.presentationMode,
           planView: Boolean(this.cameraRig?.isPlanView()),
+          popoverOpen: this.pathPopoverOpen || this.renderPopoverOpen,
           renderRunning: Boolean(this.offlineTracer?.isRunning()),
           renderModalOpen: this.renderModalEl?.style.display === 'flex',
           hasSetupSelection: Boolean(this.setupTools?.hasSelection()),
@@ -3809,6 +3821,13 @@ class VizApp {
         case 'closeRenderModal':
           ev.preventDefault();
           this.hideRenderModal();
+          break;
+        case 'closePopovers':
+          ev.preventDefault();
+          this.pathPopoverOpen = false;
+          this.renderPopoverOpen = false;
+          this.updateChromeVisibility();
+          this.updateMediaBarUi();
           break;
         case 'cancelCalibration':
           ev.preventDefault();

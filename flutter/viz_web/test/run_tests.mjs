@@ -3071,6 +3071,190 @@ runTest('Setup ease 2: instanced head raycast/drag (hybrid_8), truss arrow vs hu
   }
 });
 
+runTest('Sweep regressions: Esc closes popovers, portrait Plan view fits full room, adaptSceneEnvelope guards optional fields, touch multi-pointer cancels drag, deleted items prune selection', () => {
+  // 1. Esc closes open Render / Path popovers
+  const escPopover = keyRouterMod.routeVizKeyDown(
+    'Escape',
+    { shift: false, alt: false, ctrl: false, meta: false },
+    {
+      mode: 'live',
+      aimMode: false,
+      aimInteractionMode: 'live',
+      presentationMode: false,
+      planView: false,
+      popoverOpen: true,
+      renderRunning: false,
+      renderModalOpen: false,
+      hasSetupSelection: false,
+      isTypingTarget: false,
+      defaultPrevented: false,
+    }
+  );
+  assert.deepEqual(escPopover, { type: 'closePopovers' });
+
+  // 2. Portrait phone (390x844, aspect ~0.462) Plan view rises high enough to fit full 18m room width without clipping
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const phoneAspect = 390 / 844;
+  const phonePlan = cameraRigMod.computePlanViewPose(bounds, phoneAspect, 50);
+  const halfTan = Math.tan(THREE.MathUtils.degToRad(25));
+  const visibleHalfWidthAtFloor = phonePlan.position[1] * halfTan * phoneAspect;
+  assert.ok(
+    visibleHalfWidthAtFloor >= 9.0,
+    `Portrait Plan view must show >= 9 m half-width (full 18 m hall), got ${visibleHalfWidthAtFloor.toFixed(2)} m at y=${phonePlan.position[1].toFixed(2)}`
+  );
+
+  // 3. adaptSceneEnvelope safely handles missing model.size and omitted fixture.visible (defaults to visible)
+  const adapted = protocol.adaptSceneEnvelope({
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    sceneRevision: 1,
+    scene: {
+      venueId: 'v1',
+      rigId: 'r1',
+      name: 'Hall',
+      room: { width: 18, length: 24, height: 4.5, danceFloorWidth: 8.5, danceFloorLength: 8.5 },
+      structures: [
+        { id: 't1', name: 'Truss', kind: 'truss', position: [0, 3.5, 0], rotation: [0, 0, 0, 1], size: [8, 0.29, 0.29] },
+      ],
+      objects: [],
+      fixtures: [
+        { fixtureId: 'fx_a', member: 0, name: 'Head A', modelId: 'm1', position: [0, 3.35, 0], rotation: [0, 0, 0, 1], address: 1 },
+      ],
+      models: [{ id: 'm1', name: 'Hybrid', category: 'moving_head', panRangeDeg: 540, tiltRangeDeg: 270, minBeamDeg: 5, maxBeamDeg: 28, maxFlux: 16, rangeM: 16, castsShadow: true }],
+      focusPoints: [],
+      cameras: [],
+      diagnostics: [],
+    },
+  });
+  assert.equal(adapted.fixtures.length, 1);
+  assert.equal(adapted.fixtures[0].hiddenByRig, false);
+
+  // 4. Multi-touch cancels Setup single-finger body AND active gizmo drags, reverting pose with zero commits and re-enabling OrbitControls
+  assert.equal(typeof setup.shouldCancelTouchDrag, 'function', 'shouldCancelTouchDrag must be exported');
+  assert.equal(setup.shouldCancelTouchDrag(1), false);
+  assert.equal(setup.shouldCancelTouchDrag(2), true);
+
+  {
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const canvasListeners = new Map();
+    const winListeners = new Map();
+    const addL = (map) => (type, fn, opts) => {
+      if (!map.has(type)) map.set(type, []);
+      map.get(type).push({ fn, capture: Boolean(typeof opts === 'object' ? opts?.capture : opts) });
+    };
+    const remL = (map) => (type, fn) => {
+      const list = map.get(type);
+      if (!list) return;
+      const idx = list.findIndex((e) => e.fn === fn);
+      if (idx >= 0) list.splice(idx, 1);
+    };
+    const fireCanvas = (type, ev) => {
+      const list = (canvasListeners.get(type) || []).slice();
+      for (const e of list.filter((x) => x.capture)) e.fn(ev);
+      for (const e of list.filter((x) => !x.capture)) e.fn(ev);
+    };
+    const fireWin = (type, ev) => {
+      for (const e of (winListeners.get(type) || []).slice()) e.fn(ev);
+    };
+    const doc = { addEventListener() {}, removeEventListener() {}, pointerLockElement: null };
+    globalThis.document = doc;
+    globalThis.window = { addEventListener: addL(winListeners), removeEventListener: remL(winListeners) };
+    const canvas = {
+      style: {},
+      ownerDocument: doc,
+      addEventListener: addL(canvasListeners),
+      removeEventListener: remL(canvasListeners),
+      getRootNode: () => doc,
+      setPointerCapture() {},
+      releasePointerCapture() {},
+      hasPointerCapture: () => false,
+      focus() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844, right: 390, bottom: 844 }),
+      clientWidth: 390,
+      clientHeight: 844,
+    };
+    try {
+      const cam = new THREE.PerspectiveCamera(50, 390 / 844, 0.12, 120);
+      cam.position.set(0, 3.35, -10.56);
+      cam.lookAt(0, 1.45, 2.4);
+      cam.updateMatrixWorld(true);
+      let draggingState = false;
+      let commits = 0;
+      const st = new setup.SetupTools(cam, canvas, {
+        onDraggingChanged: (d) => { draggingState = d; },
+        onDrag: () => {},
+        onCommit: () => { commits++; },
+        onStructureTransform: (p) => { if (p.commit) commits++; },
+      });
+      // Verify simplifyGizmo actually removed -Y arrow/picker cones and slimmed pickers perpendicular to axis
+      const tc = st.transformControls;
+      for (const grp of [tc._gizmo.gizmo.translate, tc._gizmo.picker.translate]) {
+        for (const ch of grp.children) {
+          if (ch.name === 'Y' && ch.geometry) {
+            ch.geometry.computeBoundingBox();
+            assert.ok(
+              ch.geometry.boundingBox.max.y >= 0.05,
+              `Expected -Y child to be removed, found max.y=${ch.geometry.boundingBox.max.y}`
+            );
+          }
+        }
+      }
+      const xPicker = tc._gizmo.picker.translate.children.find((c) => c.name === 'X');
+      assert.ok(xPicker && Math.abs(xPicker.scale.x - 1) < 1e-6 && xPicker.scale.y < 0.75 && xPicker.scale.z < 0.75);
+
+      const trussGroup = new THREE.Group();
+      trussGroup.position.set(0, 3.5, -3.2);
+      const testScene = new THREE.Scene();
+      testScene.add(st.group, trussGroup);
+      const trussSpec = { id: 'truss_back', name: 'Back Truss', position: [0, 3.5, -3.2], length: 11.2, orientation: 'x', size: 0.29 };
+      st.setMode('setup');
+      st.setTool('move');
+      st.attachStructure({ group: trussGroup, spec: trussSpec });
+      st.transformHelper.updateMatrixWorld(true);
+
+      // Simulate finger 1 starting a gizmo drag on +Y, then finger 2 touching down for two-finger pinch
+      const p1 = { pointerId: 1, pointerType: 'touch', button: 0, clientX: 195, clientY: 315, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, stopImmediatePropagation() {} };
+      const p2 = { pointerId: 2, pointerType: 'touch', button: 0, clientX: 245, clientY: 365, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, stopImmediatePropagation() {} };
+      fireCanvas('pointerdown', p1);
+      // Force active gizmo drag state (as happens when finger 1 lands on +Y arrow) and nudge y slightly
+      tc.axis = 'Y';
+      tc.pointerDown({ x: 0, y: 0.25, button: 0 });
+      trussGroup.position.y = 4.1;
+      assert.equal(draggingState, true, 'Expected finger 1 on arrow to start dragging');
+
+      // Finger 2 lands -> must cancel active gizmo drag, revert truss y to 3.5, emit 0 commits, and re-enable OrbitControls (draggingState === false)
+      fireCanvas('pointerdown', p2);
+      assert.equal(draggingState, false, 'Two-finger touch must release dragging lock so OrbitControls can pinch-zoom');
+      assert.equal(commits, 0, 'Two-finger touch must not emit accidental transform commit');
+      assert.ok(Math.abs(trussGroup.position.y - 3.5) < 1e-4, `Expected truss y reverted to 3.5, got ${trussGroup.position.y}`);
+
+      fireWin('pointerup', p1);
+      fireWin('pointerup', p2);
+      assert.equal(tc.enabled, true, 'Gizmo re-enables cleanly once all touches lift');
+      st.dispose();
+    } finally {
+      globalThis.window = prevWin;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  }
+
+  // 5. pruneSelectionForScene clears deleted fixtures, structures, and objects while preserving surviving ones
+  assert.equal(typeof protocol.pruneSelectionForScene, 'function', 'pruneSelectionForScene must be exported');
+  const pruned = protocol.pruneSelectionForScene(
+    [{ fixtureId: 'fx_a', member: 0 }, { fixtureId: 'fx_deleted', member: 0 }],
+    'truss_deleted',
+    'obj_deleted',
+    adapted
+  );
+  assert.deepEqual(pruned.selectedIds, [{ fixtureId: 'fx_a', member: 0 }]);
+  assert.equal(pruned.selectedStructureId, null);
+  assert.equal(pruned.selectedObjectId, null);
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

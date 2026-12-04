@@ -472,6 +472,15 @@ export function shouldOtherItemBeatAttachedBody(
   return otherDist <= bodyDist + bias;
 }
 
+/**
+ * Multi-touch gestures (two-finger pinch/pan on phones and tablets) must always
+ * cancel single-finger Setup item dragging so the camera zooms/pans cleanly
+ * without accidentally moving a truss or fixture.
+ */
+export function shouldCancelTouchDrag(activeTouchCount: number): boolean {
+  return activeTouchCount >= 2;
+}
+
 export interface SetupToolsCallbacks {
   onDraggingChanged(dragging: boolean): void;
   onDrag(payload: GizmoTransformPayload): void;
@@ -542,11 +551,17 @@ export class SetupTools {
   private readonly bodyRaycaster = new THREE.Raycaster();
   private readonly bodyNdc = new THREE.Vector2();
   private readonly dragHit = new THREE.Vector3();
+  private readonly activeTouchIds = new Set<number>();
+  private readonly gizmoDragStartPos = new THREE.Vector3();
+  private readonly gizmoDragStartQuat = new THREE.Quaternion();
+  private suppressNextGizmoCommit = false;
   private bodyDrag: {
     pointerId: number;
     startX: number;
     startY: number;
     plane: THREE.Plane;
+    startPos: THREE.Vector3;
+    isTouch: boolean;
     offsetX: number;
     offsetZ: number;
     active: boolean;
@@ -590,9 +605,20 @@ export class SetupTools {
     this.transformControls.addEventListener('dragging-changed', (ev) => {
       const dragging = Boolean(ev.value);
       this.isDragging = dragging;
+      if (dragging) {
+        const obj = this.getAttachedObject3D();
+        if (obj) {
+          this.gizmoDragStartPos.copy(obj.position);
+          this.gizmoDragStartQuat.copy(obj.quaternion);
+        }
+      }
       this.callbacks.onDraggingChanged(dragging);
       if (!dragging && this.attached) {
-        this.emitCurrentTransform(true, true);
+        if (this.suppressNextGizmoCommit) {
+          this.suppressNextGizmoCommit = false;
+        } else {
+          this.emitCurrentTransform(true, true);
+        }
       }
       if (!dragging) {
         this.callbacks.onTransformReadout?.(null);
@@ -652,8 +678,20 @@ export class SetupTools {
           group.remove(child);
           continue;
         }
-        if (dropDownY && child.name === 'Y' && child.position.y < -0.1) {
-          group.remove(child);
+        if (dropDownY && child.name === 'Y') {
+          if (child.position.y < -0.1) {
+            group.remove(child);
+            continue;
+          }
+          const mesh = child as THREE.Mesh;
+          if (mesh.geometry) {
+            mesh.geometry.computeBoundingBox();
+            const bb = mesh.geometry.boundingBox;
+            if (bb && bb.max.y < 0.05 && bb.min.y < -0.1) {
+              group.remove(child);
+              continue;
+            }
+          }
         }
       }
     };
@@ -661,13 +699,19 @@ export class SetupTools {
     const moveKeep = new Set(['X', 'Y', 'Z']);
     filterGroup(g.gizmo?.translate, moveKeep, true);
     filterGroup(g.picker?.translate, moveKeep, true);
-    // Slim the invisible move-arrow hit cones so they hug the visible arrows
-    // without engulfing heads hung nearby on a selected truss.
+    // Slim the invisible move-arrow hit cones perpendicular to each axis so they
+    // hug the visible arrows without engulfing heads hung nearby on a selected truss.
     if (g.picker?.translate) {
       for (const child of g.picker.translate.children) {
-        if (child.name === 'X' || child.name === 'Y' || child.name === 'Z') {
+        if (child.name === 'X') {
+          child.scale.y *= 0.68;
+          child.scale.z *= 0.68;
+        } else if (child.name === 'Y') {
           child.scale.x *= 0.68;
           child.scale.z *= 0.68;
+        } else if (child.name === 'Z') {
+          child.scale.x *= 0.68;
+          child.scale.y *= 0.68;
         }
       }
     }
@@ -808,7 +852,50 @@ export class SetupTools {
     return nearestIn(visualGroup) ?? nearestIn(pickerGroup);
   }
 
+  private cancelBodyDrag(): void {
+    const drag = this.bodyDrag;
+    if (!drag) return;
+    this.bodyDrag = null;
+    if (drag.active) {
+      const obj = this.getAttachedObject3D();
+      if (obj) {
+        obj.position.copy(drag.startPos);
+        this.emitCurrentTransform(false, false);
+      }
+      this.isDragging = false;
+      this.domElement.style.cursor = '';
+      this.callbacks.onTransformReadout?.(null);
+      this.callbacks.onDraggingChanged(false);
+    }
+  }
+
+  private cancelActiveGizmoDrag(): void {
+    const tc = this.transformControls as unknown as {
+      dragging?: boolean;
+      pointerUp?: (pointer: { x: number; y: number; button: number }) => void;
+    };
+    if (!tc.dragging) return;
+    this.suppressNextGizmoCommit = true;
+    const obj = this.getAttachedObject3D();
+    if (obj) {
+      obj.position.copy(this.gizmoDragStartPos);
+      obj.quaternion.copy(this.gizmoDragStartQuat);
+      this.emitCurrentTransform(false, false);
+    }
+    tc.pointerUp?.call(this.transformControls, { x: 0, y: 0, button: 0 });
+    this.callbacks.onAxisTooltip?.(null);
+  }
+
   private handleBodyPointerDown(ev: PointerEvent): void {
+    if (ev.pointerType === 'touch') {
+      this.activeTouchIds.add(ev.pointerId);
+      if (shouldCancelTouchDrag(this.activeTouchIds.size)) {
+        this.cancelBodyDrag();
+        this.cancelActiveGizmoDrag();
+        this.transformControls.enabled = false;
+        return;
+      }
+    }
     if (
       this.mode !== 'setup' ||
       ev.button !== 0 ||
@@ -886,8 +973,11 @@ export class SetupTools {
       }
     }
 
-    // Prevent OrbitControls from hijacking a direct floor-slide drag on the selected body
-    ev.stopImmediatePropagation();
+    // Prevent OrbitControls from hijacking a mouse floor-slide drag; for touch,
+    // allow pointerdown through so a second finger can start pinch/pan cleanly.
+    if (ev.pointerType !== 'touch') {
+      ev.stopImmediatePropagation();
+    }
     try {
       this.domElement.focus({ preventScroll: true });
     } catch {
@@ -899,6 +989,8 @@ export class SetupTools {
       startX: ev.clientX,
       startY: ev.clientY,
       plane,
+      startPos: obj.position.clone(),
+      isTouch: ev.pointerType === 'touch',
       offsetX: obj.position.x - this.dragHit.x,
       offsetZ: obj.position.z - this.dragHit.z,
       active: false,
@@ -910,6 +1002,10 @@ export class SetupTools {
   private handleBodyPointerMove(ev: PointerEvent): void {
     const drag = this.bodyDrag;
     if (!drag || ev.pointerId !== drag.pointerId || !this.attached) return;
+    if (drag.isTouch && shouldCancelTouchDrag(this.activeTouchIds.size)) {
+      this.cancelBodyDrag();
+      return;
+    }
 
     if (!drag.active) {
       if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < 4) {
@@ -928,10 +1024,23 @@ export class SetupTools {
   }
 
   private handleBodyPointerUp(ev: PointerEvent): void {
+    if (ev.pointerType === 'touch') {
+      this.activeTouchIds.delete(ev.pointerId);
+    }
     const drag = this.bodyDrag;
-    if (!drag || ev.pointerId !== drag.pointerId) return;
+    if (!drag || ev.pointerId !== drag.pointerId) {
+      if (ev.pointerType === 'touch' && this.activeTouchIds.size === 0 && !this.isDragging && !this.bodyDrag) {
+        this.syncGizmoState();
+      }
+      return;
+    }
     this.bodyDrag = null;
-    if (!drag.active) return;
+    if (!drag.active) {
+      if (ev.pointerType === 'touch' && this.activeTouchIds.size === 0) {
+        this.syncGizmoState();
+      }
+      return;
+    }
 
     this.isDragging = false;
     this.domElement.style.cursor = '';

@@ -529,6 +529,47 @@ class AimShow {
     return out;
   }
 
+  /// Dance floor only: OffsetPan and OffsetTilt back to 0 in every movement
+  /// that Apply does not aim, so no offset from an old venue or a hand tweak
+  /// is left anywhere. The Room aim's movements (AROUND ROOM, GRAND ENTRANCE,
+  /// ROOM CHECK) keep theirs, and a movement the user left out of the
+  /// selection keeps its own. Nothing else in a file changes. New in SX Studio.
+  List<String> clearOtherOffsets(WriteJournal j) {
+    if (mode == AimMode.room) return const [];
+    final aimed = {for (final f in targetGpjs()) f.toLowerCase()};
+    const keep = ['Around Room*', 'Grand Entrance*', 'ROOM CHECK*'];
+    final offset = RegExp(r'^(Offset(?:Pan|Tilt)) = (.*)$', caseSensitive: false);
+    final dir = Directory(gdir);
+    if (!dir.existsSync()) return const [];
+    final names = psSorted<String>(
+      [
+        for (final f in dir.listSync(followLinks: false).whereType<File>())
+          if (p.extension(f.path).toLowerCase() == '.gpj') p.basename(f.path),
+      ],
+      [(n) => n],
+    );
+    final out = <String>[];
+    for (final f in names) {
+      if (aimed.contains(f.toLowerCase()) || likeAny(f, keep)) continue;
+      final path = '$gdir/$f';
+      final bom = hasBom(File(path).readAsBytesSync());
+      final text = readText(path);
+      final nl = text.contains('\r\n') ? '\r\n' : '\n';
+      final lines = text.split(RegExp(r'\r?\n'));
+      var n = 0;
+      for (var i = 0; i < lines.length; i++) {
+        final m = offset.firstMatch(lines[i]);
+        if (m == null || (double.tryParse(m[2]!.trim()) ?? 0) == 0) continue;
+        lines[i] = '${m[1]} = 0';
+        n++;
+      }
+      if (n == 0) continue;
+      j.write(path, lines.join(nl), bom: bom);
+      out.add('  ${f.padRight(46)} ${'$n'.padLeft(3)} offsets back to 0 (not aimed)');
+    }
+    return out;
+  }
+
   /// The normal floor's four corners, front-left first.
   static List<Pt> _corners(PanTilt h, PanTilt r) => [
     ((h.$1 - r.$1).toDouble(), (h.$2 + r.$2).toDouble()),

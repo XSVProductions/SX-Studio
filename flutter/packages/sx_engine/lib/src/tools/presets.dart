@@ -30,24 +30,27 @@ const presetStarters = [
   (name: 'Prism wall', kind: 'beam', scene: 'BEAM WALL'),
 ];
 
-typedef _Book = ({int rev, List<Preset> presets});
+typedef _Book = ({int rev, int next, List<Preset> presets});
 
 _Book _read(ShowEnv env) {
   final f = env.file(_file);
-  if (!f.existsSync()) return (rev: 0, presets: const []);
+  if (!f.existsSync()) return (rev: 0, next: 1, presets: const []);
   final text = readText(f.path);
-  if (text.trim().isEmpty) return (rev: 0, presets: const []);
+  if (text.trim().isEmpty) return (rev: 0, next: 1, presets: const []);
   try {
     final j = jsonDecode(text);
     if (j is! Map) throw const FormatException();
     final m = j.cast<String, Object?>();
-    return (
-      rev: m.integer('rev'),
-      presets: [
-        for (final p in m.list('presets', Preset.fromJson))
-          if (p.id.isNotEmpty && !p.builtIn && p.id != presetWhite && p.id != presetTonight) p,
-      ],
-    );
+    final items = [
+      for (final preset in m.list('presets', Preset.fromJson))
+        if (preset.id.isNotEmpty && !preset.builtIn && preset.id != presetWhite && preset.id != presetTonight) preset,
+    ];
+    var next = m.integer('next');
+    for (final item in items) {
+      final number = int.tryParse(item.id.startsWith('p') ? item.id.substring(1) : '') ?? 0;
+      if (number >= next) next = number + 1;
+    }
+    return (rev: m.integer('rev'), next: next < 1 ? 1 : next, presets: items);
   } on FormatException {
     throw ToolError("$_file in the show folder can't be read. NOTHING was changed.");
   }
@@ -56,6 +59,7 @@ _Book _read(ShowEnv env) {
 void _write(ShowEnv env, _Book b) {
   final j = {
     'rev': b.rev,
+    'next': b.next,
     'presets': [for (final p in b.presets) p.toJson()],
   };
   writeTextSafely(env.path(_file), const JsonEncoder.withIndent('  ').convert(j), bom: false);
@@ -117,15 +121,6 @@ _Book _forSave(ShowEnv env, int rev) {
   return b;
 }
 
-String _nextId(List<Preset> ps) {
-  var n = 0;
-  for (final p in ps) {
-    final m = RegExp(r'^p(\d+)$').firstMatch(p.id);
-    if (m != null) n = n > int.parse(m[1]!) ? n : int.parse(m[1]!);
-  }
-  return 'p${n + 1}';
-}
-
 void _checkName(List<Preset> ps, Preset p) {
   if (p.name.isEmpty) throw ToolError('Give the preset a name. NOTHING was changed.');
   final clash = ps.where((o) => o.id != p.id && o.kind == p.kind && o.name.toLowerCase() == p.name.toLowerCase()).firstOrNull;
@@ -140,9 +135,10 @@ PresetBook presetSave(ShowEnv env, int rev, Preset p, {String? settingsFolder}) 
     throw ToolError("${p.name.isEmpty ? 'That preset' : p.name} is built in and can't be changed. NOTHING was changed.");
   }
   final list = [...b.presets];
+  var next = b.next;
   final Preset fixed;
   if (p.id.isEmpty) {
-    fixed = Preset.fromJson({...p.toJson(), 'id': _nextId(list)});
+    fixed = Preset.fromJson({...p.toJson(), 'id': 'p${next++}'});
     _checkName(list, fixed);
     list.add(fixed);
   } else {
@@ -153,7 +149,7 @@ PresetBook presetSave(ShowEnv env, int rev, Preset p, {String? settingsFolder}) 
     _checkName(list, fixed);
     list[i] = fixed;
   }
-  _write(env, (rev: b.rev + 1, presets: list));
+  _write(env, (rev: b.rev + 1, next: next, presets: list));
   return presetBook(env, settingsFolder: settingsFolder);
 }
 
@@ -165,7 +161,7 @@ PresetBook presetDelete(ShowEnv env, int rev, String id, {String? settingsFolder
   final n = list.length;
   list.removeWhere((p) => p.id == id);
   if (list.length == n) throw ToolError('That preset is gone. Reload to see the presets. NOTHING was changed.');
-  _write(env, (rev: b.rev + 1, presets: list));
+  _write(env, (rev: b.rev + 1, next: b.next, presets: list));
   return presetBook(env, settingsFolder: settingsFolder);
 }
 
@@ -177,14 +173,15 @@ PresetBook presetStartersAdd(ShowEnv env, int rev, List<String> names, {String? 
   final want = names.isEmpty ? book.starters : [for (final n in names) n];
   final list = [...b.presets];
   final added = <String>[];
+  var next = b.next;
   for (final s in presetStarters) {
     if (!want.any((n) => n.toLowerCase() == s.name.toLowerCase()) || !book.starters.contains(s.name)) continue;
     final p = presetFromScene(env, s.kind, 'movers', s.scene, settingsFolder: settingsFolder);
-    list.add(p.copyWith(id: _nextId(list), name: s.name));
+    list.add(p.copyWith(id: 'p${next++}', name: s.name));
     added.add(s.name);
   }
   if (added.isEmpty) throw ToolError('No starter presets to add. NOTHING was changed.');
-  _write(env, (rev: b.rev + 1, presets: list));
+  _write(env, (rev: b.rev + 1, next: next, presets: list));
   return presetBook(env, settingsFolder: settingsFolder);
 }
 

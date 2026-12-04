@@ -644,6 +644,7 @@ class PlayerCore {
     if (c == null) return;
     final cue = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
     _startFade(cue?.fade ?? 0, now);
+    presetLayers.cue(const [], now, cue?.fade ?? 0);
     _plays.removeWhere((p) => c.owned.contains(p.slot));
     _cue = null;
   }
@@ -675,6 +676,7 @@ class PlayerCore {
       }
     }
     _cue = _CueRun(l.id, i, now, secs);
+    presetLayers.cue(cue.presets, now, cue.fade);
     _snapJumps(secs);
     final name = cue.name.isEmpty ? 'Cue ${i + 1}' : cue.name;
     if (errs.isNotEmpty) lastError = '$name: ${errs.join(', ')}';
@@ -696,7 +698,7 @@ class PlayerCore {
 
   /// A hotkey: the buttons called [titles] on together, or all off when they
   /// all are on already. New in SX Studio.
-  void stack(List<String> titles, double fade, bool only, double now) {
+  void stack(List<String> titles, double fade, bool only, double now, {bool? turnOff}) {
     final secs = <String>{};
     final errs = <String>[];
     for (final t in titles) {
@@ -709,7 +711,7 @@ class PlayerCore {
     }
     if (secs.isNotEmpty) {
       _startFade(fade, now);
-      if (secs.every(isOn)) {
+      if (turnOff ?? secs.every(isOn)) {
         _plays.removeWhere((p) => secs.contains(p.slot));
       } else {
         if (only) _plays.removeWhere((p) => !secs.contains(p.slot));
@@ -857,6 +859,7 @@ class PlayerCore {
     'reconn': reconnects,
     'warn': [..._warns],
     'cue': ?_cueStatus(),
+    if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
   };
 
   // ---------------------------------------------------------------- commands
@@ -937,10 +940,15 @@ class PlayerCore {
               if (k >= 0 && k < fv.length && !_moved.contains(k)) fv[k] = 1;
             }
           }
-        case CuesCommand(:final lists):
+        case CuesCommand(:final lists, :final keys):
+          presetLayers.syncHotkeys(keys, now);
           _cueLists = {for (final l in lists) l.id: l};
           final c = _cue;
-          if (c != null && (_cueLists[c.list]?.cues.length ?? 0) <= c.n) _cue = null; // its cue is gone
+          if (c != null) {
+            final active = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
+            if (active == null) _cue = null;
+            presetLayers.cue(active?.presets ?? const [], now, 0);
+          }
         case CueGoCommand(:final list, :final n):
           lastError = '';
           cueGo(list, n, now);
@@ -949,9 +957,10 @@ class PlayerCore {
           cueBack(list, now);
         case CueReleaseCommand():
           cueRelease(now);
-        case StackCommand(:final titles, :final fade, :final only):
+        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets):
           lastError = '';
-          stack(titles, fade, only, now);
+          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade);
+          stack(titles, fade, only, now, turnOff: turnOff);
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }

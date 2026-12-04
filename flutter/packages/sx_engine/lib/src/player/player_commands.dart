@@ -220,7 +220,8 @@ class EffectsCommand extends PlayerCommand {
 /// The cue lists, sent when the player starts and after each save. A list
 /// playing carries on with its new cues. New in SX Studio.
 class CuesCommand extends PlayerCommand {
-  const CuesCommand(this.lists);
+  const CuesCommand(this.lists, [this.keys = const []]);
+  final List<Hotkey> keys;
   final List<CueList> lists;
 }
 
@@ -246,7 +247,9 @@ class CueReleaseCommand extends PlayerCommand {
 /// they all are already, fading over [fade] seconds. With [only] every other
 /// button goes off. New in SX Studio.
 class StackCommand extends PlayerCommand {
-  const StackCommand(this.titles, this.fade, this.only);
+  const StackCommand(this.titles, this.fade, this.only, {this.key = '', this.presets = const []});
+  final String key;
+  final List<PresetRef> presets;
   final List<String> titles;
   final double fade;
   final bool only;

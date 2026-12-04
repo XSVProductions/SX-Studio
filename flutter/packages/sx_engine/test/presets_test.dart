@@ -130,6 +130,48 @@ void main() {
     expect([after[0], after[4], after[5], after[6]], [80, 15, 200, 100]);
   });
 
+  test('cue GO follows IDs, missing presets leave scenes playing, and hotkeys release their own overlays', () {
+    final env = _show();
+    final rig = presetRig(env);
+    var book = presetBook(env);
+    book = presetSave(env, book.rev, const Preset(id: '', name: 'Set pan', kind: 'position', heads: {'11': PresetPos(40000, 0)}));
+    final id = book.presets.last.id;
+    final ref = PresetRef('movers', id);
+    final cue = Cue(looks: const ['Wall'], presets: [ref], fade: 0);
+    expect(Cue.fromJson(cue.toJson()), cue);
+    expect(Cue.fromJson(const {}).presets, isEmpty);
+    final key = Hotkey(key: 'b', presets: [ref]);
+    expect(Hotkey.fromJson(key.toJson()), key);
+    final player = PlayerCore(PlayerFiles({'11': 1, '12': 11}));
+    player.addButton('page0_button0', env.path('scenes/BEAM WALL.scex'), 'Wall', 0, false, -1, null, 1, -1, 1, -1, 0, 0);
+    int pan() {
+      final frame = player.frame(50);
+      return 256 * frame[0] + frame[1];
+    }
+
+    final list = CueList(id: 'c1', name: 'Preset cue', cues: [cue]);
+    player.apply(PresetCatalogCommand(PresetPlayback(rig, presetsById(env))), 0);
+    player.apply(CuesCommand([list], [key]), 0);
+    player.apply(const CueGoCommand('c1'), 0);
+    expect(pan(), 40000);
+    player.apply(const CueReleaseCommand(), 0);
+    expect(pan(), 0);
+    final stack = StackCommand(const [], 0, false, key: key.key, presets: key.presets);
+    player.apply(stack, 0);
+    expect(pan(), 40000);
+    player.apply(stack, 0);
+    expect(pan(), 0);
+    player.apply(stack, 0);
+    player.apply(CuesCommand([list]), 0);
+    expect(pan(), 0, reason: 'deleting an active preset hotkey clears its overlay');
+    book = presetDelete(env, book.rev, id);
+    book = presetSave(env, book.rev, const Preset(id: '', name: 'Replacement', kind: 'position', heads: {'11': PresetPos(50000, 0)}));
+    expect(book.presets.last.id, isNot(id), reason: 'a deleted preset ID is never reused');
+    player.apply(PresetCatalogCommand(PresetPlayback(rig, presetsById(env))), 0);
+    player.apply(const CueGoCommand('c1'), 0);
+    expect(pan(), 95 * 256 + 211, reason: 'the scene continues without the missing preset');
+  });
+
   test('every show has White and Tonight\'s Color, which follows the Tonight\'s Color tab', () {
     final env = _show();
     var book = presetBook(env);

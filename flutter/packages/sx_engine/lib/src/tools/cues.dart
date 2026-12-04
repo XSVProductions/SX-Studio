@@ -11,6 +11,7 @@ import '../server/edit_revision.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'effects.dart';
+import 'presets.dart';
 
 // THE CUES TAB: lists of looks stepped through with GO, for the formalities
 // (see the cue lists in `player/player_core.dart`), and hotkeys that turn
@@ -146,6 +147,12 @@ class CueControl implements PlayerCuesLink {
       for (final s in PlayerStatus(st ?? const {}).on)
         if (bySec[s.toLowerCase()] case final t? when t.isNotEmpty) t,
     ];
+    Map<String, String> presetNames = const {};
+    try {
+      presetNames = {for (final p in presetsById(show()).values) p.id: p.name};
+    } on Exception {
+      // A missing show or unavailable preset book does not stop a cue from playing.
+    }
     return CuesInfo(
       lists: lists,
       keys: keys,
@@ -153,6 +160,8 @@ class CueControl implements PlayerCuesLink {
       playing: playing,
       pages: pages,
       effects: effects?.call()?.slots ?? const [],
+      presetNames: presetNames,
+      presetKeysOn: st?.strList('presetKeysOn') ?? const [],
       on: on,
       revision: configurationRevision(_config(_lists, _keys)),
       error: st == null ? '' : '${st['err'] ?? ''}',
@@ -167,6 +176,9 @@ class CueControl implements PlayerCuesLink {
     for (final l in lists) {
       if (!RegExp(r'^c\d{1,6}$').hasMatch(l.id) || !ids.add(l.id)) throw ToolError('A cue list has a bad id: ${l.id}.');
       if (l.name.isEmpty) throw ToolError('Give every cue list a name.');
+      for (final cue in l.cues) {
+        _checkPresets(cue.presets);
+      }
       if (l.cues.length > cueMax) throw ToolError('${l.name}: at most $cueMax cues.');
     }
     final used = <String>{};
@@ -179,7 +191,10 @@ class CueControl implements PlayerCuesLink {
           !_keys.any((old) => old.key == k.key && old.does == 'effect' && old.effectId == k.effectId)) {
         throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its effect.');
       }
-      if (k.does == 'looks' && k.looks.isEmpty) throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its buttons.');
+      if (k.does == 'looks') {
+        _checkPresets(k.presets);
+        if (k.looks.isEmpty && k.presets.isEmpty) throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its buttons or presets.');
+      }
     }
     if (keys.length > 60) throw ToolError('At most 60 hotkeys.');
     Directory(settingsFolder).createSync(recursive: true);
@@ -189,6 +204,13 @@ class CueControl implements PlayerCuesLink {
     _keys = List.of(keys);
     _push();
     return info();
+  }
+
+  void _checkPresets(List<PresetRef> refs) {
+    if (refs.length > 24) throw ToolError('Use up to 24 presets in one cue or hotkey.');
+    if (refs.any((ref) => ref.preset.isEmpty || ref.preset.length > 80 || ref.group.length > 120)) {
+      throw ToolError('Choose a preset and a valid fixture group.');
+    }
   }
 
   CueList _list(String id) => _lists.where((l) => l.id == id).firstOrNull ?? (throw ToolError('That cue list is gone. Reload the page.'));
@@ -233,7 +255,7 @@ class CueControl implements PlayerCuesLink {
         if (control?.slotById(k.effectId) == null) throw ToolError('That effect was removed. Pick another effect for this hotkey.');
         control!.change(k.effectId, (s) => s.copyWith(on: !s.on));
       default:
-        _send(StackCommand(k.looks, k.fade, k.only));
+        _send(StackCommand(k.looks, k.fade, k.only, key: k.key, presets: k.presets));
     }
   }
 
@@ -255,7 +277,7 @@ class CueControl implements PlayerCuesLink {
 
   void _push() {
     final pl = player();
-    if (pl != null && pl.running) pl.send(CuesCommand(lists));
+    if (pl != null && pl.running) pl.send(CuesCommand(lists, keys));
   }
 
   @override

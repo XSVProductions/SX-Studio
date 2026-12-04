@@ -120,6 +120,8 @@ class PlayerPresetLayers {
   PresetPlayback _catalog = PresetPlayback((heads: [], groups: {}), {});
   final _cues = _Track(), _preview = _Track(), _drop = _Track(), _levels = _Track();
   List<PresetRef> _cueRefs = const [];
+  final _hotkeys = <String, List<PresetRef>>{};
+  List<String> get hotkeysOn => _hotkeys.keys.toList();
   Preset? _draft;
   double _previewUntil = 0;
   DropState _dropState = const DropState();
@@ -141,9 +143,30 @@ class PlayerPresetLayers {
     _refreshCue(now, fadeS);
   }
 
+  /// Toggles a hotkey's own preset overlay. A later hotkey wins on shared channels.
+  bool? hotkey(String key, List<PresetRef> refs, double now, double fadeS) {
+    final turningOff = _hotkeys.remove(key) != null;
+    if (!turningOff) {
+      if (!refs.any((ref) => _catalog.book.containsKey(ref.preset))) return null;
+      _hotkeys[key] = refs;
+    }
+    _refreshCue(now, fadeS);
+    return turningOff;
+  }
+
+  void syncHotkeys(List<Hotkey> keys, double now) {
+    final refs = {
+      for (final key in keys)
+        if (key.does == 'looks' && key.presets.isNotEmpty) key.key: key.presets,
+    };
+    _hotkeys.removeWhere((key, _) => !refs.containsKey(key));
+    _hotkeys.updateAll((key, _) => refs[key]!);
+    _refreshCue(now, 0);
+  }
+
   void _refreshCue(double now, double fadeS) => _cues.set(
     _catalog._fields({
-      for (final ref in _cueRefs)
+      for (final ref in [..._cueRefs, ..._hotkeys.values.expand((refs) => refs)])
         if (_catalog.book[ref.preset] case final preset?) ..._catalog.resolve(ref.group.isEmpty ? preset : preset.copyWith(group: ref.group)),
     }),
     now,
@@ -208,6 +231,7 @@ class PlayerPresetLayers {
 
   void clear() {
     _cueRefs = const [];
+    _hotkeys.clear();
     _dropState = const DropState();
     _draft = null;
     _palette = const {};

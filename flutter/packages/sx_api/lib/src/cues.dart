@@ -1,6 +1,7 @@
 import 'client.dart';
 import 'effects.dart';
 import 'json.dart';
+import 'presets.dart';
 
 // CUES (tab id `cues`): lists of looks stepped through with GO, each fading
 // in over its own time, for the formalities, and hotkeys that turn several
@@ -14,7 +15,7 @@ double _secs(double v) => v.isNaN ? 0 : v.clamp(0, cueMaxSeconds).toDouble();
 
 /// One cue: the buttons that make its look, by title, and how it comes in.
 class Cue {
-  const Cue({this.name = '', this.looks = const [], this.fade = 2, this.wait = 0, this.only = true});
+  const Cue({this.name = '', this.looks = const [], this.presets = const [], this.fade = 2, this.wait = 0, this.only = true});
 
   factory Cue.fromJson(Json j) => Cue(
     name: j.str('name').trim(),
@@ -22,6 +23,7 @@ class Cue {
       for (final t in j.strList('looks'))
         if (t.trim().isNotEmpty) t.trim(),
     ],
+    presets: j.list('presets', PresetRef.fromJson),
     fade: _secs(j.numberOrNull('fade') ?? 2),
     wait: _secs(j.number('wait')),
     only: j['only'] == null || j.boolean('only'),
@@ -31,6 +33,7 @@ class Cue {
 
   /// Titles of the show's buttons (or the player's own) that are on in this cue.
   final List<String> looks;
+  final List<PresetRef> presets;
 
   /// Seconds to fade from the look before into this one. 0 snaps.
   final double fade;
@@ -43,17 +46,36 @@ class Cue {
   /// by hand stays.
   final bool only;
 
-  Cue copyWith({String? name, List<String>? looks, double? fade, double? wait, bool? only}) =>
-      Cue(name: name ?? this.name, looks: looks ?? this.looks, fade: fade ?? this.fade, wait: wait ?? this.wait, only: only ?? this.only);
+  Cue copyWith({String? name, List<String>? looks, List<PresetRef>? presets, double? fade, double? wait, bool? only}) => Cue(
+    name: name ?? this.name,
+    looks: looks ?? this.looks,
+    presets: presets ?? this.presets,
+    fade: fade ?? this.fade,
+    wait: wait ?? this.wait,
+    only: only ?? this.only,
+  );
 
-  Json toJson() => {'name': name, 'looks': looks, 'fade': fade, 'wait': wait, 'only': only};
+  Json toJson() => {
+    'name': name,
+    'looks': looks,
+    if (presets.isNotEmpty) 'presets': [for (final ref in presets) ref.toJson()],
+    'fade': fade,
+    'wait': wait,
+    'only': only,
+  };
 
   @override
   bool operator ==(Object other) =>
-      other is Cue && other.name == name && _same(other.looks, looks) && other.fade == fade && other.wait == wait && other.only == only;
+      other is Cue &&
+      other.name == name &&
+      _same(other.looks, looks) &&
+      _same(other.presets, presets) &&
+      other.fade == fade &&
+      other.wait == wait &&
+      other.only == only;
 
   @override
-  int get hashCode => Object.hash(name, Object.hashAll(looks), fade, wait, only);
+  int get hashCode => Object.hash(name, Object.hashAll(looks), Object.hashAll(presets), fade, wait, only);
 }
 
 bool _same<T>(List<T> a, List<T> b) {
@@ -117,6 +139,7 @@ class Hotkey {
     this.name = '',
     this.does = 'looks',
     this.looks = const [],
+    this.presets = const [],
     this.list = '',
     this.effectId = '',
     this.fade = 0,
@@ -131,6 +154,7 @@ class Hotkey {
       for (final t in j.strList('looks'))
         if (t.trim().isNotEmpty) t.trim(),
     ],
+    presets: j.list('presets', PresetRef.fromJson),
     list: j.str('list'),
     effectId: j.str('effectId'),
     fade: _secs(j.number('fade')),
@@ -147,6 +171,9 @@ class Hotkey {
   /// For `looks`: the titles of the buttons it turns on together.
   final List<String> looks;
 
+  /// For `looks`: presets played alongside the buttons.
+  final List<PresetRef> presets;
+
   /// For `go` and `back`: the cue list's id.
   final String list;
 
@@ -159,11 +186,22 @@ class Hotkey {
   /// For `looks`: every other button goes off. False stacks them on top of what plays.
   final bool only;
 
-  Hotkey copyWith({String? key, String? name, String? does, List<String>? looks, String? list, String? effectId, double? fade, bool? only}) => Hotkey(
+  Hotkey copyWith({
+    String? key,
+    String? name,
+    String? does,
+    List<String>? looks,
+    List<PresetRef>? presets,
+    String? list,
+    String? effectId,
+    double? fade,
+    bool? only,
+  }) => Hotkey(
     key: key ?? this.key,
     name: name ?? this.name,
     does: does ?? this.does,
     looks: looks ?? this.looks,
+    presets: presets ?? this.presets,
     list: list ?? this.list,
     effectId: effectId ?? this.effectId,
     fade: fade ?? this.fade,
@@ -175,6 +213,7 @@ class Hotkey {
     'name': name,
     'does': does,
     'looks': looks,
+    if (presets.isNotEmpty) 'presets': [for (final ref in presets) ref.toJson()],
     'list': list,
     if (effectId.isNotEmpty) 'effectId': effectId,
     'fade': fade,
@@ -188,13 +227,14 @@ class Hotkey {
       other.name == name &&
       other.does == does &&
       _same(other.looks, looks) &&
+      _same(other.presets, presets) &&
       other.list == list &&
       other.effectId == effectId &&
       other.fade == fade &&
       other.only == only;
 
   @override
-  int get hashCode => Object.hash(key, name, does, Object.hashAll(looks), list, effectId, fade, only);
+  int get hashCode => Object.hash(key, name, does, Object.hashAll(looks), Object.hashAll(presets), list, effectId, fade, only);
 }
 
 /// Where the player is in a cue list.
@@ -240,6 +280,8 @@ class CuesInfo {
     this.playing = false,
     this.pages = const [],
     this.effects = const [],
+    this.presetNames = const {},
+    this.presetKeysOn = const [],
     this.on = const [],
     this.error = '',
     this.revision = '',
@@ -252,6 +294,8 @@ class CuesInfo {
     playing: j.boolean('playing'),
     pages: j.list('pages', CuePage.fromJson),
     effects: j.list('effects', FxSlot.fromJson),
+    presetNames: {for (final e in j.obj('presetNames').entries) e.key: e.value.toString()},
+    presetKeysOn: j.strList('presetKeysOn'),
     on: j.strList('on'),
     error: j.str('error'),
     revision: j.str('revision'),
@@ -269,6 +313,8 @@ class CuesInfo {
   /// The show's pages and the player's own, with their button titles.
   final List<CuePage> pages;
   final List<FxSlot> effects;
+  final Map<String, String> presetNames;
+  final List<String> presetKeysOn;
 
   /// Titles of the buttons playing now, oldest first.
   final List<String> on;
@@ -287,6 +333,8 @@ class CuesInfo {
     'pages': [for (final p in pages) p.toJson()],
     'on': on,
     if (effects.isNotEmpty) 'effects': [for (final effect in effects) effect.toJson()],
+    if (presetNames.isNotEmpty) 'presetNames': presetNames,
+    if (presetKeysOn.isNotEmpty) 'presetKeysOn': presetKeysOn,
     'error': error,
   };
 }

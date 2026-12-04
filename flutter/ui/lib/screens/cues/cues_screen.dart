@@ -453,6 +453,7 @@ class _RunCard extends StatelessWidget {
                 cue: list.cues[k],
                 current: k == n,
                 missing: _missing(list.cues[k].looks, info),
+                presetNames: info.presetNames,
                 onJump: info.playing && k != n ? () => run((c) => c.cueGo(list.id, k)) : null,
               ),
           ],
@@ -474,12 +475,13 @@ Set<String> _missing(List<String> looks, CuesInfo i) {
 
 /// One cue in the run view.
 class _CueRow extends StatelessWidget {
-  const _CueRow({required this.n, required this.cue, required this.current, required this.missing, this.onJump});
+  const _CueRow({required this.n, required this.cue, required this.current, required this.missing, required this.presetNames, this.onJump});
 
   final int n;
   final Cue cue;
   final bool current;
   final Set<String> missing;
+  final Map<String, String> presetNames;
   final VoidCallback? onJump;
 
   @override
@@ -520,11 +522,13 @@ class _CueRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${cue.looks.isEmpty ? 'Nothing on' : cue.looks.join(' + ')}   $how',
+                  '${cue.looks.isEmpty ? (cue.presets.isEmpty ? 'Nothing on' : 'Presets only') : cue.looks.join(' + ')}   $how',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: missing.isEmpty ? Sx.dim : Sx.amber, fontSize: 12.5),
                 ),
+                for (final ref in cue.presets)
+                  Text(presetNames[ref.preset] ?? 'Missing preset', style: Sx.sub.copyWith(color: presetNames.containsKey(ref.preset) ? Sx.blue : Sx.amber)),
               ],
             ),
           ),
@@ -935,7 +939,7 @@ class _KeyEditor extends StatelessWidget {
                 initialValue: h.name,
                 maxLength: 40,
                 style: const TextStyle(fontSize: 14),
-                decoration: _box().copyWith(hintText: hotkeyLabel(h.copyWith(name: ''), [for (final l in lists) l.value], info.effects)),
+                decoration: _box().copyWith(hintText: hotkeyLabel(h.copyWith(name: ''), [for (final l in lists) l.value], info.effects, info.presetNames)),
                 onChanged: (v) => onChanged(h.copyWith(name: v)),
               ),
               width: 220,
@@ -1010,6 +1014,7 @@ List<EditDifference> _cueDifferences(List<CueList> lists, List<Hotkey> keys, Cue
       final cue = '$label cue ${i + 1}';
       field('$cue name', left.name, right.name);
       field('$cue buttons', left.looks, right.looks);
+      field('$cue presets', left.presets.map((ref) => ref.preset).toList(), right.presets.map((ref) => ref.preset).toList());
       field('$cue fade', left.fade, right.fade);
       field('$cue wait', left.wait, right.wait);
       field('$cue turns other buttons off', left.only, right.only);
@@ -1025,6 +1030,7 @@ List<EditDifference> _cueDifferences(List<CueList> lists, List<Hotkey> keys, Cue
     if (a == null || b == null) continue;
     field('$label name', a.name, b.name);
     field('$label buttons', a.looks, b.looks);
+    field('$label presets', a.presets.map((ref) => ref.preset).toList(), b.presets.map((ref) => ref.preset).toList());
     field('$label cue list', a.list, b.list);
     field('$label effect', a.effectId, b.effectId);
     field('$label fade', a.fade, b.fade);

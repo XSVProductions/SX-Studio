@@ -152,13 +152,14 @@ class FxGroup {
 /// The Effects tab: the slots, the groups of heads, and whether the SX
 /// Player is there to run them.
 class FxInfo {
-  const FxInfo({this.slots = const [], this.groups = const [], this.playing = false, this.error = ''});
+  const FxInfo({this.slots = const [], this.groups = const [], this.playing = false, this.error = '', this.revision = ''});
 
   factory FxInfo.fromJson(Json j) => FxInfo(
     slots: [for (final (i, slot) in j.list('slots', FxSlot.fromJson).indexed) slot.id.isEmpty ? slot.copyWith(id: fxSlotId(i + 1)) : slot],
     groups: j.list('groups', FxGroup.fromJson),
     playing: j.boolean('playing'),
     error: j.str('error'),
+    revision: j.str('revision'),
   );
 
   /// In the order shown and applied by the player.
@@ -170,9 +171,11 @@ class FxInfo {
 
   /// Why the show's heads couldn't be read, or ''.
   final String error;
+  final String revision;
 
   Json toJson() => {
     'ok': true,
+    if (revision.isNotEmpty) 'revision': revision,
     'slots': [for (final s in slots) s.toJson()],
     'groups': [for (final g in groups) g.toJson()],
     'playing': playing,
@@ -184,11 +187,15 @@ class FxInfo {
 extension EffectsApi on SxClient {
   Future<FxInfo> effects() => get('/api/effects', FxInfo.fromJson);
 
-  Future<FxInfo> effectSet(String id, FxSlot slot) => post('/api/effects/set', {'slot': id, ...slot.toJson()}, FxInfo.fromJson);
+  Future<FxInfo> effectSet(String id, FxSlot slot, {required String baseRevision}) =>
+      post('/api/effects/set', {'slot': id, ...slot.toJson(), 'baseRevision': baseRevision}, FxInfo.fromJson);
 
-  Future<FxInfo> effectAdd() => post('/api/effects/add', const {}, FxInfo.fromJson);
-  Future<FxInfo> effectDelete(String id) => post('/api/effects/delete', {'slot': id}, FxInfo.fromJson);
-  Future<FxInfo> effectOrder(List<String> ids) => post('/api/effects/order', {'order': ids}, FxInfo.fromJson);
+  Future<FxInfo> effectOn(String id, bool on) => post('/api/effects/on', {'slot': id, 'on': on}, FxInfo.fromJson);
+  Future<FxInfo> effectAdd({required String baseRevision}) => post('/api/effects/add', {'baseRevision': baseRevision}, FxInfo.fromJson);
+  Future<FxInfo> effectDelete(String id, {required String baseRevision}) =>
+      post('/api/effects/delete', {'slot': id, 'baseRevision': baseRevision}, FxInfo.fromJson);
+  Future<FxInfo> effectOrder(List<String> ids, {required String baseRevision}) =>
+      post('/api/effects/order', {'order': ids, 'baseRevision': baseRevision}, FxInfo.fromJson);
 
   /// Turns every effect off.
   Future<FxInfo> effectsOff() => post('/api/effects/off', const {}, FxInfo.fromJson);

@@ -7,6 +7,7 @@ import 'package:sx_api/sx_api.dart';
 import '../player/player_commands.dart';
 import '../player/player_links.dart';
 import '../player/player_show.dart';
+import '../server/edit_revision.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'effects.dart';
@@ -109,6 +110,11 @@ class CueControl implements PlayerCuesLink {
   String _pagesKey = '-';
   List<CuePage> _showPages = const [];
 
+  Json _config(List<CueList> lists, List<Hotkey> keys) => {
+    'lists': [for (final list in lists) list.toJson()],
+    'keys': [for (final key in keys) key.toJson()],
+  };
+
   /// What the Cues tab shows.
   CuesInfo info() {
     final pl = player();
@@ -148,6 +154,7 @@ class CueControl implements PlayerCuesLink {
       pages: pages,
       effects: effects?.call()?.slots ?? const [],
       on: on,
+      revision: configurationRevision(_config(_lists, _keys)),
       error: st == null ? '' : '${st['err'] ?? ''}',
     );
   }
@@ -176,10 +183,7 @@ class CueControl implements PlayerCuesLink {
     }
     if (keys.length > 60) throw ToolError('At most 60 hotkeys.');
     Directory(settingsFolder).createSync(recursive: true);
-    final j = {
-      'lists': [for (final l in lists) l.toJson()],
-      'keys': [for (final k in keys) k.toJson()],
-    };
+    final j = _config(lists, keys);
     writeTextSafely(cuesFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
     _lists = List.of(lists);
     _keys = List.of(keys);

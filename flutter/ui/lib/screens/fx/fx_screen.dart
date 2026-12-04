@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../theme.dart';
+import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
 
 /// Effects the SX Player runs on top of the scenes playing,
@@ -26,6 +27,7 @@ class _FxScreenState extends State<FxScreen> {
   (String, String)? _dragging;
   bool _saving = false;
   int _request = 0;
+  _FxEdit? _draft;
 
   /// The slots as shown, with a dragged slider's value in them.
   List<FxSlot> _slots = const [];
@@ -36,7 +38,7 @@ class _FxScreenState extends State<FxScreen> {
     _load();
     // the APC40's knobs and other phones change the slots too
     _poll = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_dragging == null && !_saving) _load();
+      if (_dragging == null && !_saving && _draft == null) _load();
     });
   }
 
@@ -65,33 +67,129 @@ class _FxScreenState extends State<FxScreen> {
     }
   }
 
-  Future<void> _save(Future<FxInfo> Function(SxClient) send) async {
-    if (_saving) return;
+  Future<void> _live(Future<FxInfo> Function(SxClient) send) async {
+    if (_saving || _draft != null) return;
     ++_request;
     setState(() => _saving = true);
     try {
       _take(await send(AppScope.read(context).client));
     } on ApiException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.message;
-          _slots = _info?.slots ?? const [];
-        });
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _save(_FxEdit edit) async {
+    if (_saving) return;
+    ++_request;
+    final client = AppScope.read(context).client;
+    var current = edit.base;
+    setState(() => _saving = true);
+    try {
+      while (mounted) {
+        try {
+          final saved = await edit.send(client, current);
+          if (!mounted) return;
+          _draft = null;
+          _take(saved);
+          return;
+        } on ApiException catch (e) {
+          if (!mounted) return;
+          if (!isEditConflict(e)) {
+            setState(() {
+              _error = e.message;
+              _slots = _draft?.slots ?? _info?.slots ?? const [];
+            });
+            return;
+          }
+          final latest = FxInfo.fromJson(e.body.obj('serverState'));
+          setState(() {
+            _info = latest;
+            _draft = edit;
+            _slots = edit.slots;
+          });
+          final choice = await askEditConflict(context, e, _effectDifferences(edit, latest));
+          if (!mounted) return;
+          if (choice == ConflictChoice.reload) {
+            _discard();
+            return;
+          }
+          if (choice != ConflictChoice.keep) return;
+          current = latest;
+        }
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  Future<void> _set(FxSlot slot) => _save((client) => client.effectSet(slot.id, slot));
+  void _discard() => setState(() {
+    _draft = null;
+    _error = '';
+    _slots = _info?.slots ?? const [];
+  });
+
+  Future<void> _set(FxSlot slot) {
+    final base = _info!;
+    final before = base.slots.firstWhere((s) => s.id == slot.id);
+    if (slot.on != before.on) return _live((client) => client.effectOn(slot.id, slot.on));
+    final changed = {
+      for (final field in slot.toJson().entries)
+        if (before.toJson()[field.key] != field.value) field.key: field.value,
+    };
+    return _save(
+      _FxEdit(
+        base: base,
+        slots: [for (final old in base.slots) old.id == slot.id ? slot : old],
+        send: (client, current) {
+          final latest = current.slots.where((s) => s.id == slot.id).firstOrNull;
+          if (latest == null) throw ApiException('This effect was removed. Reload the latest effects to continue.');
+          final merged = FxSlot.fromJson({...latest.toJson(), ...changed});
+          return client.effectSet(slot.id, merged, baseRevision: current.revision);
+        },
+      ),
+    );
+  }
 
   Future<void> _move(int n, int by) {
-    final next = _slots.map((slot) => slot.id).toList();
-    next.insert(n + by, next.removeAt(n));
-    return _save((client) => client.effectOrder(next));
+    final id = _slots[n].id, anchor = _slots[n + by].id;
+    List<FxSlot> move(List<FxSlot> slots) {
+      final result = [...slots];
+      final at = result.indexWhere((s) => s.id == id);
+      if (at < 0) throw ApiException('This effect was removed. Reload the latest effects to continue.');
+      final item = result.removeAt(at);
+      final neighbour = result.indexWhere((s) => s.id == anchor);
+      if (neighbour < 0) throw ApiException('The neighbouring effect was removed. Reload the latest effects to continue.');
+      result.insert(by > 0 ? neighbour + 1 : neighbour, item);
+      return result;
+    }
+
+    final base = _info!;
+    return _save(
+      _FxEdit(
+        base: base,
+        slots: move(base.slots),
+        orderChanged: true,
+        send: (client, current) => client.effectOrder([for (final s in move(current.slots)) s.id], baseRevision: current.revision),
+      ),
+    );
+  }
+
+  Future<void> _add() {
+    final base = _info!;
+    return _save(
+      _FxEdit(
+        base: base,
+        slots: base.slots,
+        adding: true,
+        send: (client, current) => client.effectAdd(baseRevision: current.revision),
+      ),
+    );
   }
 
   Future<void> _delete(FxSlot slot) async {
+    final base = _info!;
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -99,36 +197,54 @@ class _FxScreenState extends State<FxScreen> {
         content: Text('This stops the effect and leaves its controller and hotkey assignments unassigned.', style: Sx.sub),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          SxYes('Delete effect', onPressed: () => Navigator.pop(context, true)),
+          MiniButton('Delete effect', danger: true, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     );
-    if (mounted && yes == true) await _save((client) => client.effectDelete(slot.id));
+    if (mounted && yes == true) {
+      await _save(
+        _FxEdit(
+          base: base,
+          slots: [
+            for (final s in base.slots)
+              if (s.id != slot.id) s,
+          ],
+          send: (client, current) =>
+              current.slots.any((s) => s.id == slot.id) ? client.effectDelete(slot.id, baseRevision: current.revision) : Future.value(current),
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final i = _info;
+    final draft = _draft;
+    final busy = _saving || draft != null;
     final on = _slots.where((s) => s.on).length;
     Widget card(int n) {
       final slot = _slots[n];
-      return _SlotCard(
-        key: ValueKey(slot.id),
-        n: n,
-        slot: slot,
-        groups: i!.groups,
-        onSet: _set,
-        onDrag: (what, s) => setState(() {
-          _dragging = (slot.id, what);
-          _slots = [for (final old in _slots) old.id == slot.id ? s : old];
-        }),
-        onDragEnd: (s) {
-          _dragging = null;
-          _set(s);
-        },
-        moveUp: _saving || n == 0 ? null : () => _move(n, -1),
-        moveDown: _saving || n + 1 == _slots.length ? null : () => _move(n, 1),
-        delete: _saving ? null : () => _delete(slot),
+      return AbsorbPointer(
+        absorbing: busy,
+        child: _SlotCard(
+          key: ValueKey(slot.id),
+          n: n,
+          slot: slot,
+          groups: i!.groups,
+          onSet: _set,
+          onDrag: (what, s) => setState(() {
+            if (_dragging == null) ++_request;
+            _dragging = (slot.id, what);
+            _slots = [for (final old in _slots) old.id == slot.id ? s : old];
+          }),
+          onDragEnd: (s) {
+            _dragging = null;
+            _set(s);
+          },
+          moveUp: busy || n == 0 ? null : () => _move(n, -1),
+          moveDown: busy || n + 1 == _slots.length ? null : () => _move(n, 1),
+          delete: busy ? null : () => _delete(slot),
+        ),
       );
     }
 
@@ -152,17 +268,23 @@ class _FxScreenState extends State<FxScreen> {
                     spacing: 8,
                     runSpacing: 5,
                     children: [
-                      MiniButton(
-                        'Add effect',
-                        primary: true,
-                        onPressed: i != null && !_saving && _slots.length < fxMaxSlots ? () => _save((client) => client.effectAdd()) : null,
-                      ),
-                      if (on > 0) MiniButton('All off', onPressed: _saving ? null : () => _save((client) => client.effectsOff())),
+                      MiniButton('Add effect', primary: true, onPressed: i != null && !busy && _slots.length < fxMaxSlots ? _add : null),
+                      if (on > 0) MiniButton('All off', onPressed: busy ? null : () => _live((client) => client.effectsOff())),
                     ],
                   ),
                   const SizedBox(height: 12),
                   if (i == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
                   if (i != null) _PlayerLine(playing: i.playing, on: on),
+                  if (draft != null) ...[
+                    Text('Changed on another device', style: Sx.sub.copyWith(color: Sx.amber)),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        MiniButton('Review changes', onPressed: _saving ? null : () => _save(draft)),
+                        MiniButton('Reload latest', onPressed: _saving ? null : _discard),
+                      ],
+                    ),
+                  ],
                   ErrorBox(_error),
                   if (i != null && i.error.isNotEmpty) ErrorBox(i.error),
                 ],
@@ -186,6 +308,45 @@ class _FxScreenState extends State<FxScreen> {
       },
     );
   }
+}
+
+class _FxEdit {
+  const _FxEdit({required this.base, required this.slots, required this.send, this.adding = false, this.orderChanged = false});
+
+  final FxInfo base;
+  final List<FxSlot> slots;
+  final Future<FxInfo> Function(SxClient, FxInfo) send;
+  final bool adding, orderChanged;
+}
+
+List<EditDifference> _effectDifferences(_FxEdit edit, FxInfo latest) {
+  final draft = {for (final slot in edit.slots) slot.id: slot};
+  final saved = {for (final slot in latest.slots) slot.id: slot};
+  final rows = <EditDifference>[
+    if (edit.adding) ('Effect slots', 'Add an effect', '${saved.length} saved'),
+    if (edit.orderChanged) ('Slot order', draft.keys.join(', '), saved.keys.join(', ')),
+  ];
+
+  void field(String name, Object? a, Object? b) {
+    if (a != b) rows.add((name, a?.toString() ?? 'None', b?.toString() ?? 'None'));
+  }
+
+  for (final id in {...draft.keys, ...saved.keys}) {
+    final a = draft[id], b = saved[id];
+    final left = fxKinds[a?.kind], right = fxKinds[b?.kind];
+    if (a == null || b == null) {
+      field('Effect $id', left, right);
+      continue;
+    }
+    field('$id effect', left, right);
+    field('$id heads', a.group, b.group);
+    field('$id speed', fxRateText(a.rate), fxRateText(b.rate));
+    field('$id size', '${(a.size * 100).round()} percent', '${(b.size * 100).round()} percent');
+    field('$id spread', '${(a.spread * 100).round()} percent', '${(b.spread * 100).round()} percent');
+    field('$id mirror', a.mirror ? 'On' : 'Off', b.mirror ? 'On' : 'Off');
+    field('$id spread order', fxSpreadOrders[a.spreadOrder], fxSpreadOrders[b.spreadOrder]);
+  }
+  return rows;
 }
 
 /// Whether the effects are playing, and why not.

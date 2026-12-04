@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../theme.dart';
+import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
 import 'hotkeys.dart';
 
@@ -59,6 +60,8 @@ class _CuesScreenState extends State<CuesScreen> {
   var _uid = 0;
   var _saving = false;
   var _saveError = '';
+  CuesInfo? _base;
+  int _request = 0;
 
   bool get _editing => _lists != null;
 
@@ -98,10 +101,13 @@ class _CuesScreenState extends State<CuesScreen> {
   }
 
   Future<void> _load() async {
+    if (_saving) return;
+    final request = ++_request;
     try {
-      _take(await _app.client.cues());
+      final info = await _app.client.cues();
+      if (request == _request) _take(info);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && request == _request) setState(() => _error = e.message);
     }
   }
 
@@ -119,6 +125,7 @@ class _CuesScreenState extends State<CuesScreen> {
     final i = _info;
     if (i == null) return;
     setState(() {
+      _base = i;
       _lists = [
         for (final l in i.lists) _DList(l.id, l.name, l.loop, [for (final c in l.cues) _DCue(++_uid, c)]),
       ];
@@ -129,7 +136,7 @@ class _CuesScreenState extends State<CuesScreen> {
 
   void _changed() {
     setState(() {});
-    final i = _info;
+    final i = _base;
     final dirty = i != null && _editing && !(_sameLists(i.lists) && _sameKeys(i.keys));
     _app.setDirty('cues', dirty);
   }
@@ -154,6 +161,7 @@ class _CuesScreenState extends State<CuesScreen> {
 
   void _stopEditing() {
     setState(() {
+      _base = null;
       _lists = null;
       _keys = null;
       _saveError = '';
@@ -162,19 +170,42 @@ class _CuesScreenState extends State<CuesScreen> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     final lists = [for (final l in _lists!) l.value];
     final keys = [for (final k in _keys!) k.key];
+    var revision = _base!.revision;
+    ++_request;
     setState(() {
       _saving = true;
       _saveError = '';
     });
     try {
-      final i = await _app.client.cuesSave(lists, keys);
-      if (!mounted) return;
-      _take(i);
-      _stopEditing();
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _saveError = e.message);
+      while (mounted) {
+        try {
+          final saved = await _app.client.cuesSave(lists, keys, baseRevision: revision);
+          if (!mounted) return;
+          _take(saved);
+          _stopEditing();
+          return;
+        } on ApiException catch (e) {
+          if (!mounted) return;
+          if (!isEditConflict(e)) {
+            setState(() => _saveError = e.message);
+            return;
+          }
+          final latest = CuesInfo.fromJson(e.body.obj('serverState'));
+          _take(latest);
+          final choice = await askEditConflict(context, e, _cueDifferences(lists, keys, latest));
+          if (!mounted) return;
+          if (choice == ConflictChoice.reload) {
+            _edit();
+            _app.setDirty('cues', false);
+            return;
+          }
+          if (choice != ConflictChoice.keep) return;
+          revision = latest.revision;
+        }
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -214,6 +245,10 @@ class _CuesScreenState extends State<CuesScreen> {
             )
           : null,
       children: [
+        if (_base != null && i?.revision != _base?.revision)
+          SxCard(
+            child: Text('Changed on another device', style: Sx.sub.copyWith(color: Sx.amber)),
+          ),
         SxCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -670,7 +705,7 @@ class _EditListCard extends StatelessWidget {
             ),
           const SizedBox(height: 12),
           MiniButton(
-            info.on.isEmpty ? 'Add cue' : 'Add cue from what is playing',
+            info.on.isEmpty ? 'Add cue' : (sxPhone(context) ? 'Add playing cue' : 'Add cue from what is playing'),
             icon: Icons.add,
             onPressed: () {
               cues.add(_DCue(newUid(), Cue(name: 'Cue ${cues.length + 1}', looks: [...info.on])));
@@ -943,4 +978,57 @@ class _KeyEditor extends StatelessWidget {
       ],
     );
   }
+}
+
+List<EditDifference> _cueDifferences(List<CueList> lists, List<Hotkey> keys, CuesInfo latest) {
+  final changes = <EditDifference>[];
+  void field(String name, Object? draft, Object? saved) {
+    String text(Object? value) => switch (value) {
+      null => 'None',
+      bool flag => flag ? 'On' : 'Off',
+      List items => items.isEmpty ? 'None' : items.join(', '),
+      _ => value.toString().isEmpty ? 'None' : value.toString(),
+    };
+    final a = text(draft), b = text(saved);
+    if (a != b) changes.add((name, a, b));
+  }
+
+  final draftLists = {for (final list in lists) list.id: list};
+  final savedLists = {for (final list in latest.lists) list.id: list};
+  for (final id in {...draftLists.keys, ...savedLists.keys}) {
+    final a = draftLists[id], b = savedLists[id];
+    final label = a?.name ?? b!.name;
+    if (a == null || b == null) {
+      field('Cue list', a?.name, b?.name);
+      continue;
+    }
+    field('$label name', a.name, b.name);
+    field('$label loop', a.loop, b.loop);
+    field('$label cue count', a.cues.length, b.cues.length);
+    for (var i = 0; i < a.cues.length && i < b.cues.length; i++) {
+      final left = a.cues[i], right = b.cues[i];
+      final cue = '$label cue ${i + 1}';
+      field('$cue name', left.name, right.name);
+      field('$cue buttons', left.looks, right.looks);
+      field('$cue fade', left.fade, right.fade);
+      field('$cue wait', left.wait, right.wait);
+      field('$cue turns other buttons off', left.only, right.only);
+    }
+  }
+
+  final draftKeys = {for (final key in keys) key.key: key};
+  final savedKeys = {for (final key in latest.keys) key.key: key};
+  for (final key in {...draftKeys.keys, ...savedKeys.keys}) {
+    final a = draftKeys[key], b = savedKeys[key];
+    final label = 'Hotkey ${hotkeyText(key)}';
+    field('$label action', hotkeyDoes[a?.does], hotkeyDoes[b?.does]);
+    if (a == null || b == null) continue;
+    field('$label name', a.name, b.name);
+    field('$label buttons', a.looks, b.looks);
+    field('$label cue list', a.list, b.list);
+    field('$label effect', a.effectId, b.effectId);
+    field('$label fade', a.fade, b.fade);
+    field('$label turns other buttons off', a.only, b.only);
+  }
+  return changes;
 }

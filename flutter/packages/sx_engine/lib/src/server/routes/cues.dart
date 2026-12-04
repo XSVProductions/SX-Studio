@@ -4,6 +4,7 @@ import '../../player/player_links.dart';
 import '../../show/show_env.dart';
 import '../../tools/cues.dart';
 import '../../tools/effects.dart';
+import '../edit_revision.dart';
 import '../engine.dart';
 
 /// The Cues tab: lists of looks stepped through with GO. Phones reach them
@@ -33,12 +34,13 @@ void registerCuesRoutes(Engine e) {
     return l;
   }
 
+  final edits = EditRevision(() => cues.info().toJson(), otherEditor: 'Earlier session');
   e.api.get('/api/cues', (req) => cues.info());
 
   e.api.post('/api/cues/save', (req) {
     final raw = req.body['lists'];
     if (raw is! List) throw ToolError('No cue lists were sent.');
-    return cues.save(req.body.list('lists', CueList.fromJson), req.body.list('keys', Hotkey.fromJson));
+    return edits.save(req, () => cues.save(req.body.list('lists', CueList.fromJson), req.body.list('keys', Hotkey.fromJson)));
   });
 
   e.api.post('/api/cues/key', (req) {

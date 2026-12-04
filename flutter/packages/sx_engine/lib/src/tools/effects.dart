@@ -7,6 +7,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../player/effects.dart';
 import '../player/player_links.dart';
+import '../server/edit_revision.dart';
 import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
@@ -204,14 +205,16 @@ class EffectsControl implements PlayerEffectsLink {
 
   void _write(List<FxSlot> nextSlots, int nextId) {
     Directory(settingsFolder).createSync(recursive: true);
-    final j = {
-      'version': 2,
-      'next': nextId,
-      'slots': [for (final s in nextSlots) s.copyWith(on: false).toJson()],
-    };
+    final j = _config(nextSlots, nextId);
     writeTextSafely(effectsFile(settingsFolder).path, const JsonEncoder.withIndent('  ').convert(j), bom: false);
     _saveTimer?.cancel();
   }
+
+  Json _config(List<FxSlot> slots, int nextId) => {
+    'version': 2,
+    'next': nextId,
+    'slots': [for (final s in slots) s.copyWith(on: false).toJson()],
+  };
 
   /// The rig, read again when its patch or placement files change.
   /// Returns true when it is new.
@@ -259,7 +262,13 @@ class EffectsControl implements PlayerEffectsLink {
   /// What the Effects tab shows.
   FxInfo info() {
     if (_loadRig()) _push(withRig: true);
-    return FxInfo(slots: slots, groups: _groups, playing: player()?.running ?? false, error: _rigError);
+    return FxInfo(
+      slots: slots,
+      groups: _groups,
+      playing: player()?.running ?? false,
+      error: _rigError,
+      revision: configurationRevision(_config(_slots, _next)),
+    );
   }
 
   int _index(Object? target) {
@@ -300,11 +309,11 @@ class EffectsControl implements PlayerEffectsLink {
   }
 
   /// Numeric requests refer to the migrated slots, even after a reorder.
-  FxInfo set(Object? target, FxSlot slot) {
+  FxInfo set(Object? target, FxSlot slot, {bool keepOn = false}) {
     final n = _index(target);
     if (n < 0) throw ToolError('This effect was removed. Reload the Effects tab.');
     final was = _slots[n];
-    final now = slot.copyWith(id: was.id);
+    final now = slot.copyWith(id: was.id, on: keepOn ? was.on : slot.on);
     return _replace([..._slots]..[n] = now, save: was.copyWith(on: false) != now.copyWith(on: false));
   }
 

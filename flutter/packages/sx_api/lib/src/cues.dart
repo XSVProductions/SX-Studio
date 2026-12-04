@@ -242,6 +242,7 @@ class CuesInfo {
     this.effects = const [],
     this.on = const [],
     this.error = '',
+    this.revision = '',
   });
 
   factory CuesInfo.fromJson(Json j) => CuesInfo(
@@ -253,6 +254,7 @@ class CuesInfo {
     effects: j.list('effects', FxSlot.fromJson),
     on: j.strList('on'),
     error: j.str('error'),
+    revision: j.str('revision'),
   );
 
   final List<CueList> lists;
@@ -273,9 +275,11 @@ class CuesInfo {
 
   /// The player's last refusal (a cue's button that isn't in the show), or ''.
   final String error;
+  final String revision;
 
   Json toJson() => {
     'ok': true,
+    if (revision.isNotEmpty) 'revision': revision,
     'lists': [for (final l in lists) l.toJson()],
     'keys': [for (final k in keys) k.toJson()],
     if (now case final n?) 'now': n.toJson(),
@@ -292,7 +296,8 @@ extension CuesApi on SxClient {
   Future<CuesInfo> cues() => get('/api/cues', CuesInfo.fromJson);
 
   /// Saves every list and hotkey.
-  Future<CuesInfo> cuesSave(List<CueList> lists, List<Hotkey> keys) => post('/api/cues/save', {
+  Future<CuesInfo> cuesSave(List<CueList> lists, List<Hotkey> keys, {required String baseRevision}) => post('/api/cues/save', {
+    'baseRevision': baseRevision,
     'lists': [for (final l in lists) l.toJson()],
     'keys': [for (final k in keys) k.toJson()],
   }, CuesInfo.fromJson);

@@ -2377,6 +2377,40 @@ runTest('G13 aim-point mode and floor calibration: bridge aim.set validation and
   );
 });
 
+runTest('Zoom never turns the view: scroll in and out keep the exact view direction, from anywhere in the room', () => {
+  const b = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const dir = (p, t) => {
+    const d = [t[0] - p[0], t[1] - p[1], t[2] - p[2]];
+    const l = Math.hypot(...d);
+    return d.map((v) => v / l);
+  };
+  for (let n = 0; n < 200; n++) {
+    let pos = [-8 + rnd() * 16, 0.5 + rnd() * 6, -14 + rnd() * 28];
+    let target = [-8 + rnd() * 16, 0.2 + rnd() * 4, -11 + rnd() * 22];
+    const start = dir(pos, target);
+    // a cursor off to the side must not steer the view
+    const cursorRay = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5];
+    for (let i = 0; i < 40; i++) {
+      const scrollIn = i < 25;
+      const scale = [0.03, 0.4, 1, 2.5][i % 4];
+      const step = cameraRigMod.computeZoomThroughStep(pos, target, cursorRay, scrollIn, scale, b);
+      pos = step.position;
+      target = step.target;
+      const now = dir(pos, target);
+      const dot = now[0] * start[0] + now[1] * start[1] + now[2] * start[2];
+      assert.ok(dot > 0.99999, `view turned on step ${i} of pose ${n}: dot ${dot}`);
+      assert.ok(Math.hypot(target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]) >= 0.34, 'never on top of the target');
+    }
+  }
+  // a trackpad's tiny delta gives a tiny step, not a full notch
+  const p0 = [0, 3, -10];
+  const t0 = [0, 1.5, 2];
+  const tiny = cameraRigMod.computeZoomThroughStep(p0, t0, [0, 0, 1], true, 0.03, b);
+  assert.ok(Math.hypot(tiny.position[0] - p0[0], tiny.position[1] - p0[1], tiny.position[2] - p0[2]) < 0.1);
+});
+
 runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, minimal rotate ring, and hung fixture delta', () => {
   const b1 = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
   const bSame = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };

@@ -32,11 +32,20 @@ export function didRoomBoundsChange(
 }
 
 /**
- * Pure Blender/Unreal-style walk-dolly ("zoom through") step.
- * When scrolling IN, moves the camera forward along the view/cursor ray and,
- * once close to the orbit target, pushes BOTH camera and target forward along the ray
- * (clamped inside room walls) so scrolling alone reaches within < 1 m of the far wall
- * and far trusses. Scrolling OUT retraces back along the view ray.
+ * One scroll step of the "zoom through" camera, as a pure function.
+ *
+ * The camera never turns while zooming: camera and orbit target only ever
+ * move along the line the camera already looks down, so the view direction
+ * is exactly the same before and after every step. (The old step pulled the
+ * target toward the mouse pointer, which turned the view left or right.)
+ *
+ * Scrolling in dollies the camera toward the target. Once it is [minAhead]
+ * from the target it walks forward instead: camera and target slide together
+ * over the floor at the same height, through the dance floor to the far
+ * trusses and wall. When the target meets a wall, the camera keeps closing
+ * in on it. Scrolling out backs the camera away from the target.
+ *
+ * [rayDir] is only used when camera and target coincide.
  */
 export function computeZoomThroughStep(
   cameraPos: Vec3,
@@ -46,22 +55,27 @@ export function computeZoomThroughStep(
   stepScale: number,
   bounds: RoomBounds
 ): { position: Vec3; target: Vec3 } {
-  const dirLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2]);
-  const dx = dirLen > 1e-5 ? rayDir[0] / dirLen : 0;
-  const dy = dirLen > 1e-5 ? rayDir[1] / dirLen : 0;
-  const dz = dirLen > 1e-5 ? rayDir[2] / dirLen : 1;
-
-  const toTx = target[0] - cameraPos[0];
-  const toTy = target[1] - cameraPos[1];
-  const toTz = target[2] - cameraPos[2];
-  const dist = Math.hypot(toTx, toTy, toTz);
-
-  const clampedScale = Math.max(0.2, Math.min(3.0, stepScale));
-  const stepM = Math.max(0.6, Math.min(2.4, dist * 0.22)) * clampedScale;
-
-  const wallMargin = 0.28;
-  const targetMargin = 0.2;
   const minAhead = 1.6;
+  const closest = 0.35;
+  const targetMargin = 0.25;
+
+  let ox = target[0] - cameraPos[0];
+  let oy = target[1] - cameraPos[1];
+  let oz = target[2] - cameraPos[2];
+  let dist = Math.hypot(ox, oy, oz);
+  if (dist < 1e-4) {
+    const rl = Math.hypot(rayDir[0], rayDir[1], rayDir[2]) || 1;
+    ox = rayDir[0] / rl;
+    oy = rayDir[1] / rl;
+    oz = rayDir[2] / rl;
+    dist = 1;
+  }
+  const fx = ox / dist;
+  const fy = oy / dist;
+  const fz = oz / dist;
+
+  const scale = Math.max(0.02, Math.min(3, stepScale));
+  const dolly = Math.max(0.12, Math.min(1.8, dist * 0.14)) * scale;
 
   let px = cameraPos[0];
   let py = cameraPos[1];
@@ -71,91 +85,109 @@ export function computeZoomThroughStep(
   let tz = target[2];
 
   if (scrollIn) {
-    // Move camera forward along the cursor/view ray
-    px += dx * stepM;
-    py += dy * stepM;
-    pz += dz * stepM;
-
-    // Clamp camera strictly inside room envelope when zooming in so it reaches < 0.3 m of far wall/truss
-    px = THREE.MathUtils.clamp(px, bounds.minX + wallMargin, bounds.maxX - wallMargin);
-    py = THREE.MathUtils.clamp(py, bounds.minY + 0.4, bounds.maxY - 0.25);
-    pz = THREE.MathUtils.clamp(pz, bounds.minZ + wallMargin, bounds.maxZ - wallMargin);
-
-    // Project target ahead along the cursor ray: if we approached or passed target, push target through!
-    const remX = tx - px;
-    const remY = ty - py;
-    const remZ = tz - pz;
-    const forwardAhead = remX * dx + remY * dy + remZ * dz;
-
-    if (forwardAhead < minAhead) {
-      // Zoom-through: carry target ahead of camera along the ray
-      const pushDist = Math.max(minAhead, 2.2);
-      tx = px + dx * pushDist;
-      ty = py + dy * pushDist;
-      tz = pz + dz * pushDist;
-    } else {
-      // Gently align target toward cursor ray (zoom-to-cursor feel) while dollying closer
-      const rayPtX = px + dx * forwardAhead;
-      const rayPtY = py + dy * forwardAhead;
-      const rayPtZ = pz + dz * forwardAhead;
-      const blend = 0.32;
-      tx += (rayPtX - tx) * blend;
-      ty += (rayPtY - ty) * blend;
-      tz += (rayPtZ - tz) * blend;
+    // 1. Dolly toward the target, down to minAhead.
+    const toward = Math.max(0, Math.min(dolly, dist - minAhead));
+    px += fx * toward;
+    py += fy * toward;
+    pz += fz * toward;
+    let rest = dolly - toward;
+    if (rest > 1e-6) {
+      // 2. Walk: camera and target slide together, level over the floor,
+      // until the target meets a wall.
+      const hl = Math.hypot(fx, fz);
+      if (hl > 0.05) {
+        const wx = fx / hl;
+        const wz = fz / hl;
+        const walk = Math.max(rest, 0.9 * scale);
+        const room = rayRoomInside(tx, tz, wx, wz, bounds, targetMargin);
+        const go = Math.max(0, Math.min(walk, room));
+        px += wx * go;
+        pz += wz * go;
+        tx += wx * go;
+        tz += wz * go;
+        rest = walk - go;
+      }
+      // 3. Target at a wall (or looking straight down): close in on it.
+      if (rest > 1e-6) {
+        const now = Math.hypot(tx - px, ty - py, tz - pz);
+        const closer = Math.max(0, Math.min(rest, now - closest));
+        px += fx * closer;
+        py += fy * closer;
+        pz += fz * closer;
+      }
     }
   } else {
-    // Scroll OUT: back camera away along the view ray; if deep in the room, pull target back too
-    const fwdLen = dist > 1e-4 ? dist : 1;
-    const fx = dist > 1e-4 ? toTx / fwdLen : dx;
-    const fy = dist > 1e-4 ? toTy / fwdLen : dy;
-    const fz = dist > 1e-4 ? toTz / fwdLen : dz;
-
-    px -= fx * stepM;
-    py -= fy * stepM;
-    pz -= fz * stepM;
-
-    if (dist < 4.5) {
-      // Pull target slightly back as well so scrolling out reverses walk-dolly cleanly
-      tx -= fx * (stepM * 0.45);
-      ty -= fy * (stepM * 0.2);
-      tz -= fz * (stepM * 0.45);
-    }
-
+    // The mirror of scrolling in, so scrolling out retraces the same path.
     const padX = (bounds.maxX - bounds.minX) * 0.35;
     const padZ = (bounds.maxZ - bounds.minZ) * 0.35;
-    px = THREE.MathUtils.clamp(px, bounds.minX - padX, bounds.maxX + padX);
-    py = THREE.MathUtils.clamp(py, bounds.minY + 0.35, Math.max(24, bounds.maxY * 5));
-    pz = THREE.MathUtils.clamp(pz, bounds.minZ - padZ, bounds.maxZ + padZ);
-  }
-
-  tx = THREE.MathUtils.clamp(tx, bounds.minX + targetMargin, bounds.maxX - targetMargin);
-  ty = THREE.MathUtils.clamp(ty, bounds.minY + 0.08, bounds.maxY - 0.2);
-  tz = THREE.MathUtils.clamp(tz, bounds.minZ + targetMargin, bounds.maxZ - targetMargin);
-
-  // Guard against degenerate camera == target (e.g. right against far wall)
-  const finalDist = Math.hypot(tx - px, ty - py, tz - pz);
-  if (finalDist < 0.35) {
-    px = THREE.MathUtils.clamp(
-      tx - dx * 0.45,
-      bounds.minX + wallMargin,
-      bounds.maxX - wallMargin
-    );
-    py = THREE.MathUtils.clamp(
-      ty - dy * 0.45,
-      bounds.minY + 0.4,
-      bounds.maxY - 0.25
-    );
-    pz = THREE.MathUtils.clamp(
-      tz - dz * 0.45,
-      bounds.minZ + wallMargin,
-      bounds.maxZ - wallMargin
-    );
+    const maxY = Math.max(24, bounds.maxY * 5);
+    const backRoom = (x: number, y: number, z: number, dx: number, dy: number, dz: number) =>
+      Math.max(
+        0,
+        Math.min(
+          axisRoom(x, dx, bounds.minX - padX, bounds.maxX + padX),
+          axisRoom(y, dy, bounds.minY + 0.35, maxY),
+          axisRoom(z, dz, bounds.minZ - padZ, bounds.maxZ + padZ)
+        )
+      );
+    const close = dist < minAhead - 1e-6;
+    let rest = close ? Math.max(dolly, 0.9 * scale) : dolly;
+    // 1. Close in on a wall: back off to the walking distance first.
+    if (close) {
+      const off = Math.min(rest, minAhead - dist, backRoom(px, py, pz, -fx, -fy, -fz));
+      px -= fx * off;
+      py -= fy * off;
+      pz -= fz * off;
+      rest -= off;
+      // 2. Then walk back: camera and target slide together, level.
+      const hl = Math.hypot(fx, fz);
+      if (rest > 1e-6 && hl > 0.05) {
+        const wx = -fx / hl;
+        const wz = -fz / hl;
+        const go = Math.min(rest, rayRoomInside(tx, tz, wx, wz, bounds, targetMargin), backRoom(px, py, pz, wx, 0, wz));
+        if (go > 0) {
+          px += wx * go;
+          pz += wz * go;
+          tx += wx * go;
+          tz += wz * go;
+          rest -= go;
+        }
+      }
+      rest = 0;
+    }
+    // 3. Otherwise back the camera away from the target along the view line.
+    const back = Math.min(rest, backRoom(px, py, pz, -fx, -fy, -fz));
+    px -= fx * back;
+    py -= fy * back;
+    pz -= fz * back;
   }
 
   return {
     position: [px, py, pz],
     target: [tx, ty, tz],
   };
+}
+
+/** How far a point at [p] can go in direction [d] (one axis) and stay in [lo, hi]. */
+function axisRoom(p: number, d: number, lo: number, hi: number): number {
+  if (d > 1e-9) return (hi - p) / d;
+  if (d < -1e-9) return (lo - p) / d;
+  return Infinity;
+}
+
+/** How far the target can walk level in (wx, wz) and stay inside the walls. */
+function rayRoomInside(
+  x: number,
+  z: number,
+  wx: number,
+  wz: number,
+  b: RoomBounds,
+  margin: number
+): number {
+  return Math.min(
+    axisRoom(x, wx, b.minX + margin, b.maxX - margin),
+    axisRoom(z, wz, b.minZ + margin, b.maxZ - margin)
+  );
 }
 
 /**
@@ -177,6 +209,8 @@ export class CameraRig {
   };
   private hasInitializedBounds = false;
   private transition: CameraTransition | null = null;
+  /** Where scroll zoom is gliding to; null when it has arrived. */
+  private zoomGoal: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private namedCameras: ProtocolCameraSpec[] = [];
   private readonly userInteractListeners = new Set<() => void>();
   private readonly tmpBox = new THREE.Box3();
@@ -197,7 +231,8 @@ export class CameraRig {
     this.controls.dampingFactor = 0.1;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
-    this.controls.zoomToCursor = true;
+    // Pinch zooms straight ahead like the wheel; zooming toward the fingers turned the view.
+    this.controls.zoomToCursor = false;
     this.controls.rotateSpeed = 0.72;
     this.controls.panSpeed = 0.85;
     this.controls.zoomSpeed = 1.05;
@@ -210,6 +245,7 @@ export class CameraRig {
     // Cancel animated preset transition as soon as user interacts
     this.controls.addEventListener('start', () => {
       this.transition = null;
+      this.zoomGoal = null;
       for (const cb of this.userInteractListeners) {
         cb();
       }
@@ -227,7 +263,9 @@ export class CameraRig {
         rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0;
       const ndcY =
         rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0;
-      this.zoomThrough(ev.deltaY, ndcX, ndcY);
+      // Lines (Firefox) and pages count as more than pixels.
+      const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 100 : 1;
+      this.zoomThrough(ev.deltaY * unit, ndcX, ndcY);
     };
     this.canvas.addEventListener('wheel', this.onWheelBound, {
       passive: false,
@@ -249,7 +287,9 @@ export class CameraRig {
     }
 
     const scrollIn = deltaY < 0;
-    const stepScale = Math.max(0.35, Math.min(2.5, Math.abs(deltaY) / 100));
+    // A mouse notch is about 100; a trackpad sends many small deltas, which
+    // now give small steps instead of each being rounded up to a big one.
+    const stepScale = Math.abs(deltaY) / 100;
 
     this.ndc.set(
       THREE.MathUtils.clamp(ndcX, -1, 1),
@@ -259,18 +299,22 @@ export class CameraRig {
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const ray = this.raycaster.ray.direction;
 
+    // Steps add up on the goal, so fast scrolling travels further without
+    // the camera ever jumping: update() glides there.
+    const fromPos = this.zoomGoal?.position ?? this.camera.position;
+    const fromTarget = this.zoomGoal?.target ?? this.controls.target;
     const next = computeZoomThroughStep(
-      [this.camera.position.x, this.camera.position.y, this.camera.position.z],
-      [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+      [fromPos.x, fromPos.y, fromPos.z],
+      [fromTarget.x, fromTarget.y, fromTarget.z],
       [ray.x, ray.y, ray.z],
       scrollIn,
       stepScale,
       this.bounds
     );
-
-    this.camera.position.set(next.position[0], next.position[1], next.position[2]);
-    this.controls.target.set(next.target[0], next.target[1], next.target[2]);
-    this.controls.update();
+    this.zoomGoal = {
+      position: new THREE.Vector3(next.position[0], next.position[1], next.position[2]),
+      target: new THREE.Vector3(next.target[0], next.target[1], next.target[2]),
+    };
   }
 
   public setRoomBounds(bounds: RoomBounds, forceHome = false): void {
@@ -328,6 +372,7 @@ export class CameraRig {
     fovDeg?: number
   ): void {
     this.transition = null;
+    this.zoomGoal = null;
     this.camera.position.set(position[0], position[1], position[2]);
     this.controls.target.set(target[0], target[1], target[2]);
     if (
@@ -359,12 +404,14 @@ export class CameraRig {
     }
     if (!animate) {
       this.transition = null;
+      this.zoomGoal = null;
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
       this.clampBounds();
       this.controls.update();
       return true;
     }
+    this.zoomGoal = null;
     this.transition = {
       startPos: this.camera.position.clone(),
       endPos,
@@ -451,6 +498,7 @@ export class CameraRig {
 
     if (!animate) {
       this.transition = null;
+      this.zoomGoal = null;
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
       this.clampBounds();
@@ -458,6 +506,7 @@ export class CameraRig {
       return;
     }
 
+    this.zoomGoal = null;
     this.transition = {
       startPos: this.camera.position.clone(),
       endPos,
@@ -469,6 +518,22 @@ export class CameraRig {
   }
 
   public update(dt: number): void {
+    if (this.zoomGoal && !this.transition) {
+      // Ease toward the scroll goal (about 0.12 s to settle). Camera and target
+      // move by the same fraction and their offsets are parallel, so the view
+      // direction holds still while gliding.
+      const a = 1 - Math.exp(-Math.max(0, Math.min(0.1, dt)) * 18);
+      this.camera.position.lerp(this.zoomGoal.position, a);
+      this.controls.target.lerp(this.zoomGoal.target, a);
+      if (
+        this.camera.position.distanceToSquared(this.zoomGoal.position) < 1e-6 &&
+        this.controls.target.distanceToSquared(this.zoomGoal.target) < 1e-6
+      ) {
+        this.camera.position.copy(this.zoomGoal.position);
+        this.controls.target.copy(this.zoomGoal.target);
+        this.zoomGoal = null;
+      }
+    }
     if (this.transition) {
       this.transition.elapsed += dt;
       const t = Math.min(1, this.transition.elapsed / this.transition.duration);
@@ -521,12 +586,14 @@ export class CameraRig {
 
     if (!animate) {
       this.transition = null;
+      this.zoomGoal = null;
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
       this.clampBounds();
       this.controls.update();
       return;
     }
+    this.zoomGoal = null;
     this.transition = {
       startPos: this.camera.position.clone(),
       endPos,
@@ -544,6 +611,7 @@ export class CameraRig {
   public slideOnFloor(forwardInput: number, rightInput: number, dt: number, fast: boolean): void {
     if (Math.abs(forwardInput) < 1e-4 && Math.abs(rightInput) < 1e-4) return;
     this.transition = null;
+    this.zoomGoal = null;
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
     forward.y = 0;
@@ -572,43 +640,50 @@ export class CameraRig {
     this.controls.dispose();
   }
 
+  /**
+   * Keeps the orbit target inside the room and the camera inside a sane
+   * envelope around it. Camera and target move together, so a clamp slides
+   * the view instead of turning it.
+   */
   private clampBounds(): void {
     const b = this.bounds;
     const margin = 0.25;
-    // Keep orbit target strictly inside the room while allowing reach right up to far walls
-    this.controls.target.x = THREE.MathUtils.clamp(
-      this.controls.target.x,
-      b.minX + margin,
-      b.maxX - margin
-    );
-    this.controls.target.y = THREE.MathUtils.clamp(
-      this.controls.target.y,
-      b.minY + 0.08,
-      b.maxY - 0.2
-    );
-    this.controls.target.z = THREE.MathUtils.clamp(
-      this.controls.target.z,
-      b.minZ + margin,
-      b.maxZ - margin
-    );
+    const t = this.controls.target;
+    const c = this.camera.position;
+    const tx = THREE.MathUtils.clamp(t.x, b.minX + margin, b.maxX - margin) - t.x;
+    const ty = THREE.MathUtils.clamp(t.y, b.minY + 0.08, b.maxY - 0.2) - t.y;
+    const tz = THREE.MathUtils.clamp(t.z, b.minZ + margin, b.maxZ - margin) - t.z;
+    if (tx !== 0 || ty !== 0 || tz !== 0) {
+      t.x += tx;
+      t.y += ty;
+      t.z += tz;
+      c.x += tx;
+      c.y += ty;
+      c.z += tz;
+    }
 
-    // Keep camera within a sane envelope around the hall (never below floor or flung away)
+    // Never below the floor or flung far away.
     const padX = (b.maxX - b.minX) * 0.35;
     const padZ = (b.maxZ - b.minZ) * 0.35;
-    this.camera.position.x = THREE.MathUtils.clamp(
-      this.camera.position.x,
-      b.minX - padX,
-      b.maxX + padX
-    );
-    this.camera.position.y = THREE.MathUtils.clamp(
-      this.camera.position.y,
-      b.minY + 0.3,
-      Math.max(24, b.maxY * 5)
-    );
-    this.camera.position.z = THREE.MathUtils.clamp(
-      this.camera.position.z,
-      b.minZ - padZ,
-      b.maxZ + padZ
-    );
+    const cx = THREE.MathUtils.clamp(c.x, b.minX - padX, b.maxX + padX) - c.x;
+    const cy = THREE.MathUtils.clamp(c.y, b.minY + 0.3, Math.max(24, b.maxY * 5)) - c.y;
+    const cz = THREE.MathUtils.clamp(c.z, b.minZ - padZ, b.maxZ + padZ) - c.z;
+    if (cx !== 0 || cy !== 0 || cz !== 0) {
+      c.x += cx;
+      c.y += cy;
+      c.z += cz;
+      // The target follows unless that would take it out of the room; then
+      // only the camera moves (a rare corner case, far outside the hall).
+      const nx = t.x + cx;
+      const ny = t.y + cy;
+      const nz = t.z + cz;
+      if (
+        nx >= b.minX + margin && nx <= b.maxX - margin &&
+        ny >= b.minY + 0.08 && ny <= b.maxY - 0.2 &&
+        nz >= b.minZ + margin && nz <= b.maxZ - margin
+      ) {
+        t.set(nx, ny, nz);
+      }
+    }
   }
 }

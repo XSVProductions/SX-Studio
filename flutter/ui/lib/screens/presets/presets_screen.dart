@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../scene/show_history.dart';
+import 'scene_link_review.dart';
 
 /// Named colour, position and beam presets shared by cues and drop looks.
 class PresetsScreen extends StatefulWidget {
@@ -16,7 +19,7 @@ class PresetsScreen extends StatefulWidget {
   State<PresetsScreen> createState() => _PresetsScreenState();
 }
 
-class _PresetsScreenState extends State<PresetsScreen> {
+class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsScreen> {
   late final _app = AppScope.read(context);
   final _owner = '${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 30)}';
   final _name = TextEditingController();
@@ -28,10 +31,24 @@ class _PresetsScreenState extends State<PresetsScreen> {
   PresetBook? _book;
   PresetEditorInfo _editor = const PresetEditorInfo();
   Preset? _draft, _saved;
+  List<PresetSceneLink> _links = const [];
+  bool _showLinks = false;
+  String? _linkScene, _linkGroup;
   String _filter = '', _model = '', _error = '';
   bool _busy = false, _preview = false;
   Future<void> _previewQueue = Future.value();
   Timer? _renewal, _previewSoon;
+
+  List<PresetSceneLink> get _savedLinks => _editor.sceneLinks[_saved?.id] ?? const [];
+  bool get _dirty => _draft != _saved || !listEquals(_links, _savedLinks);
+
+  @override
+  void onQueueRan() {
+    if (!_dirty) unawaited(_load());
+  }
+
+  @override
+  void onSxClosed() => onQueueRan();
 
   @override
   void initState() {
@@ -71,6 +88,12 @@ class _PresetsScreenState extends State<PresetsScreen> {
   }
 
   Future<void> _load() => _run(() async {
+    await _readBook();
+    final current = _saved;
+    if (current != null && mounted) _select(_book?.byId(current.id));
+  });
+
+  Future<void> _readBook() async {
     final book = await _app.client.presets();
     final editor = await _app.client.presetEditor();
     if (!mounted) return;
@@ -78,9 +101,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
       _book = book;
       _editor = editor;
     });
-    final current = _saved;
-    if (current != null) _select(book.byId(current.id));
-  });
+  }
 
   void _select(Preset? preset, {bool fresh = false, bool scroll = false}) {
     setState(() {
@@ -89,6 +110,9 @@ class _PresetsScreenState extends State<PresetsScreen> {
       _name.text = preset?.name ?? '';
       _hex.text = preset?.hex ?? '';
       _pickScene = false;
+      _links = _editor.sceneLinks[preset?.id] ?? const [];
+      _showLinks = _links.isNotEmpty;
+      _linkScene = _linkGroup = null;
       _model = preset?.beam.keys.firstOrNull ?? '';
     });
     _app.setDirty('presets', fresh);
@@ -104,7 +128,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
 
   void _edit(Preset preset) {
     setState(() => _draft = preset);
-    _app.setDirty('presets', preset != _saved);
+    _app.setDirty('presets', _dirty);
     _updatePreview();
   }
 
@@ -147,12 +171,40 @@ class _PresetsScreenState extends State<PresetsScreen> {
 
   Future<void> _save() => _run(() async {
     final draft = _draft!;
+    if (_links.isNotEmpty || _savedLinks.isNotEmpty) {
+      final rev = _book!.rev, links = _links;
+      final changes = await _app.client.presetSceneReview(rev, draft, links);
+      if (!mounted || await confirmPresetSceneReview(context, changes) != true || !mounted) return;
+      final result = await runSave(
+        context,
+        () => _app.client.presetSceneApply(rev, draft, links, changes.str('revision')),
+        busy: 'Saving preset links.',
+        after: () async {
+          await _readBook();
+          if (!mounted) return;
+          _select(_book!.byId(draft.id));
+          _app.showEdited();
+        },
+      );
+      if (mounted && result.extra['queued'] == true) _select(null);
+      return;
+    }
     final book = await _app.client.presetSave(_book!.rev, draft);
     final kept = draft.id.isEmpty ? book.presets.firstWhere((p) => p.kind == draft.kind && p.name == draft.name) : book.byId(draft.id);
     if (!mounted) return;
     setState(() => _book = book);
     _select(kept);
   });
+
+  Future<void> _history() async {
+    final undone = await showDialog<bool>(
+      context: context,
+      builder: (_) => ShowHistoryPanel(_app.client, allowUndo: !_dirty),
+    );
+    if (!mounted || undone != true) return;
+    _app.showEdited();
+    await _load();
+  }
 
   Future<void> _delete(Preset preset) async {
     final yes = await showDialog<bool>(
@@ -277,6 +329,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
                     },
                   ),
                   MiniButton('Reload', onPressed: _busy ? null : _load),
+                  MiniButton('Change history', onPressed: _busy ? null : _history),
                   if (book != null && book.starters.isNotEmpty) MiniButton('Add starter presets', onPressed: _busy ? null : _starters),
                 ],
               ),
@@ -501,6 +554,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
           ],
           if (draft.kind == 'beam') _beam(draft),
           const SizedBox(height: 14),
+          if (draft.id.isNotEmpty) ...[_sceneLinks(book, draft), const SizedBox(height: 12)],
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -508,15 +562,68 @@ class _PresetsScreenState extends State<PresetsScreen> {
               MiniButton(
                 'Save preset',
                 primary: true,
-                onPressed: !_busy && draft.name.isNotEmpty && draft != _saved && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue)) ? _save : null,
+                onPressed: !_busy && draft.name.isNotEmpty && _dirty && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue)) ? _save : null,
               ),
-              if (_saved != null && !_saved!.builtIn) MiniButton('Delete preset', danger: true, onPressed: _busy ? null : () => _delete(_saved!)),
+              if (_saved != null && !_saved!.builtIn)
+                MiniButton('Delete preset', danger: true, onPressed: _busy || _savedLinks.isNotEmpty ? null : () => _delete(_saved!)),
             ],
           ),
         ],
       ],
     ),
   );
+
+  Widget _sceneLinks(PresetBook book, Preset draft) {
+    final groups = {
+      '': 'Every compatible head',
+      for (final group in book.groups)
+        if (draft.kind != 'position' || group.moves) group.key: group.name,
+    };
+    final scene = _linkScene, group = _linkGroup ?? draft.group;
+    final next = scene == null ? null : PresetSceneLink(scene, group);
+    String shortName(String file) => file.replaceFirst(RegExp(r'\.scex$', caseSensitive: false), '');
+    void update(List<PresetSceneLink> links) {
+      setState(() => _links = links);
+      _app.setDirty('presets', _dirty);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: MiniButton(_showLinks ? 'Hide scene links' : 'Link ShowXpress scenes', onPressed: () => setState(() => _showLinks = !_showLinks)),
+        ),
+        if (_showLinks) ...[
+          const SizedBox(height: 7),
+          Text('Each link updates the selected group on channels already used by the scene. Review changes when you save.', style: Sx.sub),
+          if (_savedLinks.isNotEmpty) Text('Unlinking keeps the scene values. Save after removing all links before deleting the preset.', style: Sx.sub),
+          for (final link in _links)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(shortName(link.scene)),
+              subtitle: Text(groups[link.group] ?? link.group, style: Sx.sub),
+              trailing: MiniButton('Unlink', onPressed: _busy ? null : () => update(_links.where((item) => item != link).toList())),
+            ),
+          const SizedBox(height: 7),
+          SxMenu<String>(
+            items: {for (final file in _editor.scenes) file: shortName(file)},
+            value: scene,
+            hint: 'Choose a scene',
+            onPick: _editor.scenes.isEmpty || _busy ? null : (file) => setState(() => _linkScene = file),
+          ),
+          const SizedBox(height: 6),
+          SxMenu<String>(items: groups, value: group, onPick: _busy ? null : (value) => setState(() => _linkGroup = value)),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: MiniButton('Add scene link', onPressed: _busy || next == null || _links.contains(next) ? null : () => update([..._links, next])),
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _colorDot(String hex, {double size = 25, bool round = false}) {
     final value = int.tryParse(hex, radix: 16);

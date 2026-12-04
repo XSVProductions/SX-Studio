@@ -8,6 +8,7 @@ import '../../tools/aim/review.dart';
 import '../../tools/apc40.dart';
 import '../../tools/cues.dart';
 import '../../tools/effects.dart';
+import '../../tools/preset_player.dart';
 import '../../tools/scene_edit.dart';
 import '../../tools/scene_impact.dart';
 import '../../tools/rig_scope.dart';
@@ -29,7 +30,11 @@ void registerSceneRoutes(Engine e) {
 
   e.api.get('/api/show-history', (req) => history.list(file: req.query['f']));
   e.api.get('/api/show-history/file', (req) => history.file(req.query['id'] ?? '', req.query['f'] ?? ''));
-  e.api.post('/api/show-history/undo', (req) => history.undo(req.body.str('id')));
+  e.api.post('/api/show-history/undo', (req) {
+    final report = history.undo(req.body.str('id'));
+    e.find<PresetPlayer>()?.refresh();
+    return report;
+  });
 
   Json impact(ShowEnv show, String file) => sceneImpact(
     show,

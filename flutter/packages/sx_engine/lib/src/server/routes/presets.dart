@@ -6,15 +6,17 @@ import '../../tools/color.dart';
 import '../../tools/cues.dart';
 import '../../tools/drop_settings.dart';
 import '../../tools/looks.dart';
+import '../../tools/preset_scene_links.dart';
 import '../../viz/aim.dart';
 import '../../tools/preset_player.dart';
 import '../../tools/presets.dart';
+import '../api.dart';
 import '../engine.dart';
 
 /// The Presets screen: named colours, positions and beam looks that cues and
 /// the drop engine point at. They live in the show's own sx_presets.json,
-/// which ShowXpress never reads, so saves need no queue. Phones reach them
-/// too, like the Cues screen. New in SX Studio.
+/// which ShowXpress never reads. When a preset drives a ShowXpress scene,
+/// its save includes the reviewed scene files and goes through the queue.
 void registerPresetRoutes(Engine e) {
   final playback = PresetPlayer(e);
   e.provide<PresetPlayer>(playback);
@@ -70,12 +72,19 @@ void registerPresetRoutes(Engine e) {
       // A malformed drop configuration does not block the preset editor.
     }
     final rig = looksRig(env);
+    final links = presetSceneLinks(env);
+    for (final entry in links.entries) {
+      for (final link in entry.value) {
+        used(entry.key, link.scene.replaceFirst(RegExp(r'\.scex$', caseSensitive: false), ''));
+      }
+    }
     return {
       'ok': true,
       'models': rig.models,
       'scenes': rig.scenes,
       'wheels': {'140SR': wheel140, '251SR': wheel251},
       'usedBy': {for (final e in uses.entries) e.key: e.value.toList()},
+      'sceneLinks': {for (final e in links.entries) e.key: e.value.map((link) => link.toJson()).toList()},
     };
   });
 
@@ -115,12 +124,41 @@ void registerPresetRoutes(Engine e) {
     return presetPosition(rig, group, (address) => solution.writes[address], target: target);
   });
 
-  e.api.post('/api/presets/save', (req) => changed(presetSave(e.show(), rev(req.body), preset(req.body), settingsFolder: e.settingsFolder)));
+  e.api.post('/api/presets/save', (req) {
+    final show = e.show(), draft = preset(req.body);
+    if (presetSceneLinks(show)[draft.id]?.isNotEmpty ?? false) throw ToolError('Review the linked ShowXpress scenes before saving this preset.');
+    return changed(presetSave(show, rev(req.body), draft, settingsFolder: e.settingsFolder));
+  });
+
+  PresetSceneReview review(Json body) {
+    final raw = body['links'];
+    if (raw is! List || raw.any((link) => link is! Json || link['scene'] is! String || link['group'] is! String)) {
+      throw ToolError('Choose the ShowXpress scene links first.');
+    }
+    return reviewPresetScenes(e.show(), rev(body), preset(body), [
+      for (final link in raw) PresetSceneLink.fromJson(link as Json),
+    ], settingsFolder: e.settingsFolder);
+  }
+
+  e.api.post('/api/presets/showxpress/review', (req) => review(req.body).toJson());
+  e.api.post(
+    '/api/presets/showxpress/apply',
+    queue: Queueable('ShowXpress preset links', key: (body) => 'preset-scene-links:${body.obj('preset').str('id')}'),
+    (req) {
+      final accepted = req.body.str('review');
+      if (accepted.isEmpty) throw ToolError('Review the linked ShowXpress scenes before saving.');
+      final report = review(req.body).apply(accepted);
+      playback.refresh();
+      return report;
+    },
+  );
 
   e.api.post('/api/presets/delete', (req) {
     final id = req.body['id'];
     if (id is! String || id.isEmpty) throw ToolError('Which preset?');
-    return changed(presetDelete(e.show(), rev(req.body), id, settingsFolder: e.settingsFolder));
+    final show = e.show();
+    if (presetSceneLinks(show)[id]?.isNotEmpty ?? false) throw ToolError('Remove the ShowXpress scene links before deleting this preset.');
+    return changed(presetDelete(show, rev(req.body), id, settingsFolder: e.settingsFolder));
   });
 
   e.api.post('/api/presets/starters', (req) {

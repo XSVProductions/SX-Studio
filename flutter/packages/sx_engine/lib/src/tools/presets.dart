@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:sx_api/sx_api.dart';
 
 import '../ps_compat.dart';
+import '../show/file_edits.dart';
 import '../show/movers.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
@@ -19,7 +20,7 @@ import 'scene_edit/scene_text.dart';
 // that as a layer over the scenes. ShowXpress never reads the file.
 // New in SX Studio.
 
-const _file = 'sx_presets.json';
+const presetBookFile = 'sx_presets.json';
 
 /// The starter presets: a name, its kind, and the BEAM scene it is taken from.
 const presetStarters = [
@@ -33,10 +34,10 @@ const presetStarters = [
 
 typedef _Book = ({int rev, int next, List<Preset> presets});
 
-_Book _read(ShowEnv env) {
-  final f = env.file(_file);
-  if (!f.existsSync()) return (rev: 0, next: 1, presets: const []);
-  final text = readText(f.path);
+_Book _read(ShowEnv env) => _decodeBook(fileBytes(env.path(presetBookFile)));
+
+_Book _decodeBook(List<int>? bytes) {
+  final text = bytes == null ? '' : utf8.decode(bytes, allowMalformed: true);
   if (text.trim().isEmpty) return (rev: 0, next: 1, presets: const []);
   try {
     final j = jsonDecode(text);
@@ -53,18 +54,17 @@ _Book _read(ShowEnv env) {
     }
     return (rev: m.integer('rev'), next: next < 1 ? 1 : next, presets: items);
   } on FormatException {
-    throw ToolError("$_file in the show folder can't be read. NOTHING was changed.");
+    throw ToolError("$presetBookFile in the show folder can't be read. NOTHING was changed.");
   }
 }
 
-void _write(ShowEnv env, _Book b) {
-  final j = {
-    'rev': b.rev,
-    'next': b.next,
-    'presets': [for (final p in b.presets) p.toJson()],
-  };
-  writeTextSafely(env.path(_file), const JsonEncoder.withIndent('  ').convert(j), bom: false);
-}
+String _bookText(_Book b) => const JsonEncoder.withIndent('  ').convert({
+  'rev': b.rev,
+  'next': b.next,
+  'presets': [for (final p in b.presets) p.toJson()],
+});
+
+void _write(ShowEnv env, _Book b) => writeTextSafely(env.path(presetBookFile), _bookText(b), bom: false);
 
 /// Tonight's Color as saved by the Tonight's Color tab, or null.
 String? _tonight(ShowEnv env) {
@@ -116,8 +116,7 @@ PresetBook presetBook(ShowEnv env, {String? settingsFolder}) {
   );
 }
 
-_Book _forSave(ShowEnv env, int rev) {
-  final b = _read(env);
+_Book _forSave(_Book b, int rev) {
   if (rev != b.rev) throw ToolError('The presets were changed on another screen. Reload to see them. NOTHING was changed.');
   return b;
 }
@@ -131,7 +130,16 @@ void _checkName(List<Preset> ps, Preset p) {
 /// Adds [p] (an empty id makes a new one) or changes the preset with its id.
 /// [rev] is the revision the screen edited from: an older one is refused.
 PresetBook presetSave(ShowEnv env, int rev, Preset p, {String? settingsFolder}) {
-  final b = _forSave(env, rev);
+  final draft = presetSaveDraft(env, rev, p);
+  applyFileEdits([draft.edit]);
+  return presetBook(env, settingsFolder: settingsFolder);
+}
+
+/// Stages a validated preset save so it can be reviewed with linked scenes.
+({Preset preset, FileEdit edit}) presetSaveDraft(ShowEnv env, int rev, Preset p) {
+  final path = env.path(presetBookFile);
+  final before = fileBytes(path);
+  final b = _forSave(_decodeBook(before), rev);
   if (p.builtIn || p.id == presetWhite || p.id == presetTonight) {
     throw ToolError("${p.name.isEmpty ? 'That preset' : p.name} is built in and can't be changed. NOTHING was changed.");
   }
@@ -150,13 +158,12 @@ PresetBook presetSave(ShowEnv env, int rev, Preset p, {String? settingsFolder}) 
     _checkName(list, fixed);
     list[i] = fixed;
   }
-  _write(env, (rev: b.rev + 1, next: next, presets: list));
-  return presetBook(env, settingsFolder: settingsFolder);
+  return (preset: fixed, edit: FileEdit(path, before, utf8.encode(_bookText((rev: b.rev + 1, next: next, presets: list)))));
 }
 
 /// Deletes the preset [id]. Cues that point at it keep the id and show it as missing.
 PresetBook presetDelete(ShowEnv env, int rev, String id, {String? settingsFolder}) {
-  final b = _forSave(env, rev);
+  final b = _forSave(_read(env), rev);
   if (id == presetWhite || id == presetTonight) throw ToolError("Built-in presets can't be deleted. NOTHING was changed.");
   final list = [...b.presets];
   final n = list.length;
@@ -169,7 +176,7 @@ PresetBook presetDelete(ShowEnv env, int rev, String id, {String? settingsFolder
 /// Adds the starter presets named in [names] (every one the show can still
 /// add when empty), each taken from step 1 of its BEAM scene.
 PresetBook presetStartersAdd(ShowEnv env, int rev, List<String> names, {String? settingsFolder}) {
-  final b = _forSave(env, rev);
+  final b = _forSave(_read(env), rev);
   final book = presetBook(env, settingsFolder: settingsFolder);
   final want = names.isEmpty ? book.starters : [for (final n in names) n];
   final list = [...b.presets];

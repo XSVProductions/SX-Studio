@@ -19,6 +19,8 @@ const _showFiles = [
   'rig_test.json',
   'df_aim_state.json',
   'room_aim_state.json',
+  'sx_presets.json',
+  'sx_preset_links.json',
   ...sxRigFiles,
 ];
 const _immediate = {

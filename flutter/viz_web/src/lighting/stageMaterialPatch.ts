@@ -151,6 +151,11 @@ void sxEvalStageLights(
   vec3 albTint = maxAlb > 0.005 ? diffuseAlbedo / maxAlb : vec3( 1.0 );
   vec3 stageAlbedo = max( diffuseAlbedo, albTint * 0.085 );
 
+  // Keep uplights and gobo projections off downward-facing ceilings
+  if ( worldNormal.y < -0.75 ) {
+    return;
+  }
+
   bool isCeilingFacing = worldNormal.y < -0.35;
 
   for ( int i = 0; i < 64; i++ ) {
@@ -173,11 +178,11 @@ void sxEvalStageLights(
 
     vec4 t3 = texelFetch( uStageLightState, ivec2( 3, i ), 0 );
 
-    // Subtle indirect bounce spill on dark ceiling decking & rigging grid from active rig fixtures
+    // Subtle indirect bounce spill on angled rigging undersides only (ceilings return above)
     if ( isCeilingFacing ) {
       float spillAtten = 1.0 / ( 1.8 + 0.085 * distSq );
       float ceilingFactor = clamp( -worldNormal.y, 0.0, 1.0 );
-      directDiff += t3.rgb * ( intensity * spillAtten * ceilingFactor * 0.011 ) * stageAlbedo;
+      directDiff += t3.rgb * ( intensity * spillAtten * ceilingFactor * 0.004 ) * stageAlbedo;
     }
 
     float dist = sqrt( distSq );

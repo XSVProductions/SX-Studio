@@ -1,11 +1,15 @@
+import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../../ps_compat.dart';
+import '../../show/file_edits.dart';
 import '../../show/movers.dart';
 import '../../show/show_env.dart';
 import '../../tools/flip.dart';
+import '../../tools/aim/review.dart' show affectedShowChannels;
 import '../../tools/rig.dart';
 import '../../tools/rig_layout.dart';
+import '../../tools/rig_scope.dart';
 import '../../tools/rig_test.dart';
 import '../../tools/skip_flash.dart';
 import '../../viz/rig_layout.dart';
@@ -46,10 +50,26 @@ void registerRigRoutes(Engine e) {
     return layoutStore().sync(env)?.out ?? '';
   });
 
-  e.api.post('/api/rig/apply', queue: const Queueable("Tonight's Rig"), (req) {
+  Object rigPlan(ApiRequest req, {required bool preview}) {
+    final env = e.show();
+    final reviewed = req.body.strOrNull('review');
+    final scoped = preview || reviewed != null;
+    final scope = RigSceneChoices(env, e.settingsFolder);
+    if (preview && !req.body.containsKey('scenes')) {
+      return {
+        'ok': true,
+        'show': env.root,
+        'scenes': scope.candidates.toList(),
+        'selected': scope.selected.toList(),
+        'allMovers': scope.allMovers.toList(),
+        'newCandidates': scope.newCandidates.toList(),
+      };
+    }
+    final chosen = req.body.containsKey('scenes') ? req.body.strList('scenes').toSet() : scope.selected;
+    final allMovers = req.body.containsKey('allMovers') ? req.body.strList('allMovers').toSet() : scope.allMovers;
+    final preference = scoped ? scope.edit(chosen, allMovers) : null;
     final ids = bodyTexts(req.body['heads']);
     if (ids.any((i) => !_digits.hasMatch(i)) || ids.isEmpty) throw ToolError('Tick at least one head.');
-    final env = e.show();
     final places = _places(req.body['places']);
     final source = req.body.objOrNull('layout');
     if (source != null && places?.isNotEmpty == true) layoutStore().checkRevision(env, source);
@@ -64,22 +84,60 @@ void registerRigRoutes(Engine e) {
         if (pan || tilt) flip[key] = (pan: pan, tilt: tilt);
       }
     }
-    return layoutStore().applyTogether(env, (draft, store) {
-      var fo = '';
-      if (flipBody != null) {
-        final String fout;
-        try {
-          fout = flipApply(draft, flip);
-        } on ToolError catch (x) {
-          throw ToolError('Reversed heads NOT saved (nothing was changed): ${x.message}');
+    final reviewedAt = DateTime.tryParse(req.body.str('reviewedAt')) ?? env.now();
+    final plannedEnv = ShowEnv(env.root, sxRunning: env.sxRunning, now: () => reviewedAt);
+    final layoutScope = RigSceneChoices.normalized(chosen, allMovers);
+    final (:selected, allMovers: all) = layoutScope;
+    late List<FileEdit> reviewedFiles;
+    String revision(List<FileEdit> files) => fileEditRevision(env.root, files);
+    final report = layoutStore().applyTogether(
+      plannedEnv,
+      (draft, store) {
+        var fo = '';
+        if (flipBody != null) {
+          final String fout;
+          try {
+            fout = flipApply(draft, flip);
+          } on ToolError catch (x) {
+            throw ToolError('Reversed heads NOT saved (nothing was changed): ${x.message}');
+          }
+          if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
         }
-        if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
-      }
-      final layout = _layout(store, draft, ids, places, true);
-      final out = rigApply(draft, ids, leave: layout.scenes);
-      return '$fo$out\n${_updateSkipFlash(draft, ids, strict: true)}${layout.out}';
-    });
-  });
+        final layout = _layout(store, draft, ids, places, true, layoutScope);
+        final out = rigApply(draft, ids, leave: layout.scenes, selected: selected, allMovers: all);
+        final skip = skipSceneFile(draft)?.toLowerCase();
+        final skipOut = skip == null || selected.contains(skip)
+            ? _updateSkipFlash(draft, all.contains(skip) ? showMovers(draft).map((m) => m.id).toList() : ids, strict: true)
+            : '';
+        return '$fo$out\n$skipOut${layout.out}';
+      },
+      preview: preview,
+      extra: [?preference],
+      review: (files) {
+        reviewedFiles = files;
+        if (reviewed != null && reviewed != revision(files)) throw ToolError('The rig preview changed. Review the files again before saving.');
+      },
+    );
+    if (!preview) return report;
+    return {
+      'ok': true,
+      'show': env.root,
+      'revision': revision(reviewedFiles),
+      'reviewedAt': reviewedAt.toIso8601String(),
+      'changes': [
+        for (final edit in reviewedFiles)
+          if (edit.changed && edit.path != preference?.path)
+            {
+              'file': p.isWithin(env.root, edit.path) ? p.relative(edit.path, from: env.root).replaceAll(r'\', '/') : p.basename(edit.path),
+              'detail': edit.changedRange(),
+              ...affectedShowChannels(edit),
+            },
+      ],
+    };
+  }
+
+  e.api.post('/api/rig/review', (req) => rigPlan(req, preview: true));
+  e.api.post('/api/rig/apply', queue: const Queueable("Tonight's Rig"), (req) => rigPlan(req, preview: false));
 
   e.api.post('/api/rt/install', queue: const Queueable('RIG ID button'), (req) => rtInstall(e.show()));
 
@@ -125,10 +183,25 @@ void registerRigRoutes(Engine e) {
 /// reported, not thrown, so the rest of the save still goes ahead.
 ///
 /// New in the Flutter app.
-({String out, Set<String> scenes}) _layout(VizRigLayout store, ShowEnv env, List<String> heads, [List<RigPlace>? places, bool strict = false]) {
+({String out, Set<String> scenes}) _layout(
+  VizRigLayout store,
+  ShowEnv env,
+  List<String> heads, [
+  List<RigPlace>? places,
+  bool strict = false,
+  RigSceneScope? scope,
+]) {
   try {
-    final linked = places != null && places.isNotEmpty ? store.move(env, heads, places) : store.sync(env, hung: heads);
-    final r = linked ?? rigLayoutApply(env, heads, places: places?.map((p) => (id: p.id, x: p.x!, y: p.y!, h: p.h)).toList());
+    final linked = places != null && places.isNotEmpty ? store.move(env, heads, places, scope: scope) : store.sync(env, hung: heads, scope: scope);
+    final r =
+        linked ??
+        rigLayoutApply(
+          env,
+          heads,
+          places: places?.map((p) => (id: p.id, x: p.x!, y: p.y!, h: p.h)).toList(),
+          selected: scope?.selected,
+          allMovers: scope?.allMovers ?? const {},
+        );
     final origin = linked == null ? 'from where the heads are in the 2D view' : 'from the venue layout';
     return (out: '\n\n  Beat scenes and views ($origin):\n${r.out}', scenes: r.scenes);
   } on ToolError catch (x) {

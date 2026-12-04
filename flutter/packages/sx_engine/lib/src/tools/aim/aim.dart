@@ -193,8 +193,9 @@ String _report(List<String> lines) => lines.join('\n');
 /// Applies tonight's aims from the aim scene at overall [size] ("120" or
 /// "120 90", default 100). Refuses when some aims look wrong, unless [force].
 /// Port of `-Action Apply -NoPrompt`.
-String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false}) => WriteJournal.run((j) {
+String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false, Set<String>? scenes}) => WriteJournal.run((j) {
   final s = AimShow(env, mode)..requireSxClosed();
+  final selected = s.checkedSelection(scenes);
   final out = _prepare(s, j);
   final a = s.readAimScene();
   final copies = s.addPartnerAims(a);
@@ -216,9 +217,11 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
   // after the checks above: a stop still changes nothing
   if (copies.isNotEmpty) s.writeAimScene(j, a.center, a.corner);
   out.addAll(['  OVERALL SIZE: width ${psNum(sx * 100)}%  depth ${psNum(sy * 100)}%', '']);
-  out.addAll(s.updateGpjs(j, fix, sx, sy));
-  out.add(s.updateCenterSpot(j, a.center));
-  out.addAll(s.updateRenderedScenes(j));
+  out.addAll(s.updateGpjs(j, fix, sx, sy, selected: selected));
+  if (selected == null || selected.contains(s.centerSpotScene?.toLowerCase())) {
+    out.add(s.updateCenterSpot(j, a.center));
+  }
+  out.addAll(s.updateRenderedScenes(j, selected: selected));
   _saveState(s, j, sx, sy);
   out.add('  DONE - open ShowXpress. Check: ${s.checkTitle} (beams trace the corners).');
   return _report(out);
@@ -226,15 +229,16 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
 
 /// Every correction off, size 100, aim scene back to home. The shapes are
 /// kept. Port of `-Action Home`.
-String aimHome(ShowEnv env, AimMode mode) => WriteJournal.run((j) {
+String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes}) => WriteJournal.run((j) {
   final s = AimShow(env, mode)..requireSxClosed();
+  final selected = s.checkedSelection(scenes, home: true);
   final out = _prepare(s, j);
   final h = s.homeAims();
   s.writeAimScene(j, h.center, h.corner);
   s.st.copied = {};
   out.add('  aim scene reset to home');
-  out.addAll(s.updateGpjs(j, s.headFixes(h, reset: true), 1.0, 1.0));
-  out.addAll(s.updateRenderedScenes(j));
+  out.addAll(s.updateGpjs(j, s.headFixes(h, reset: true), 1.0, 1.0, selected: selected));
+  out.addAll(s.updateRenderedScenes(j, selected: selected));
   _saveState(s, j, 1.0, 1.0);
   out.add('  DONE - all movement scenes back to normal.');
   return _report(out);

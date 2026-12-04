@@ -41,6 +41,7 @@ Map<String, Object?> _preview({String mode = 'Floor', String warn = '', Map<Stri
 };
 
 const _applyOut = '  CHANGED  STAR.gpj  12 values changed\n  -> 9 movement scenes checked\n';
+const _aimTargets = ['Editor/Generator/projects/STAR.gpj', 'scenes/CENTER SPOT.scex'];
 
 /// What the fake engine reports, changed by a test between polls.
 class _Show {
@@ -108,7 +109,23 @@ Future<(Map<String, Map<String, Object?>>, AppState)> _mount(
       }
       if (req.method == 'POST') {
         posts[path] = (jsonDecode(req.body) as Map).cast();
-        answer = {'ok': true, 'out': _applyOut, 'error': ''};
+        answer = path == '/api/aim/review'
+            ? {
+                'ok': true,
+                'show': 'Test Show',
+                'revision': 'reviewed',
+                'scenes': _aimTargets,
+                'selected': posts[path]!['scenes'] ?? _aimTargets,
+                'changes': [
+                  {
+                    'file': _aimTargets.first,
+                    'detail': 'From line 2, 1 current line becomes 1 saved line.',
+                    'heads': ['101'],
+                    'channels': ['Pan'],
+                  },
+                ],
+              }
+            : {'ok': true, 'out': _applyOut, 'error': ''};
       }
       return http.Response(jsonEncode(answer), 200);
     }),
@@ -139,7 +156,22 @@ void main() {
 
     await tester.tap(find.text('Apply to show'));
     await tester.pumpAndSettle();
-    expect(posts['/api/apply'], {'w': 120, 'd': 90, 'force': false, 'mode': 'floor'});
+    expect(posts['/api/apply'], isNull);
+    await tester.tap(find.text(_aimTargets.last));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review selected'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Channels Pan'), findsOneWidget);
+    await tester.tap(find.text('Apply selected'));
+    await tester.pumpAndSettle();
+    expect(posts['/api/apply'], {
+      'w': 120,
+      'd': 90,
+      'force': false,
+      'mode': 'floor',
+      'review': 'reviewed',
+      'scenes': [_aimTargets.first],
+    });
     expect(find.text('Applied to the show'), findsOneWidget);
     expect(find.text('CHANGED · STAR.gpj · 12 values changed'), findsOneWidget);
     expect(find.textContaining('9 movement scenes checked'), findsOneWidget);
@@ -154,6 +186,10 @@ void main() {
     expect(find.text('1 head(s) look wrong'), findsOneWidget);
     expect(posts, isEmpty);
     await tester.tap(find.text('Apply anyway'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review selected'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply selected'));
     await tester.pumpAndSettle();
     expect(posts['/api/apply']!['force'], true);
     app.dispose();

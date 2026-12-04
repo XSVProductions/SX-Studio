@@ -480,6 +480,20 @@ extension SceneEditApi on SxClient {
 
   Future<SceneOpen> scene(String file) => get('/api/scene', SceneOpen.fromJson, query: {'f': file});
 
+  Future<Json> sceneImpact(String file) => get('/api/scene/impact', (json) => json, query: {'f': file});
+
+  Future<Json> sceneReleaseLayer(String file, String show, int slot) =>
+      post('/api/scene/release-layer', {'f': file, 'show': show, 'slot': slot}, (json) => json);
+
+  Future<Json> scenePolicy(String file, String show, {bool? allMovers, bool? roomAim}) =>
+      post('/api/scene/policy', {'f': file, 'show': show, 'allMovers': ?allMovers, 'roomAim': ?roomAim}, (json) => json);
+
+  Future<Json> showHistory({String? file}) => get('/api/show-history', (json) => json, query: {'f': ?file});
+
+  Future<Json> showHistoryFile(String id, String file) => get('/api/show-history/file', (json) => json, query: {'id': id, 'f': file});
+
+  Future<ToolResult> showHistoryUndo(String id) => run('/api/show-history/undo', {'id': id});
+
   Future<SceneBackups> sceneBackups(String file) => get('/api/scene/backups', SceneBackups.fromJson, query: {'f': file});
 
   Future<ToolResult> sceneSave(SceneChanges changes) => run('/api/scene/save', changes.toJson());

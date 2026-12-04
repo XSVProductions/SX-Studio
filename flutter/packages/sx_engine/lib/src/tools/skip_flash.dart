@@ -61,6 +61,15 @@ String _findScene(ShowEnv env) {
   return path;
 }
 
+/// The scene path behind the SKIP FLASH button when this show has one.
+String? skipSceneFile(ShowEnv env) {
+  try {
+    return 'scenes/${p.basename(_findScene(env))}';
+  } on ToolError {
+    return null;
+  }
+}
+
 /// Lit and dark channel values per model, taken from the scene. Fallback:
 /// a white flash, every other channel 0.
 ///

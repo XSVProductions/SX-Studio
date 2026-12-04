@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../dmx/dmx_output.dart';
 import '../../dmx/nova.dart';
+import '../../show/change_history.dart';
 import '../../show/show_env.dart';
 import '../../tools/aim/aim.dart';
 import '../api.dart';
@@ -133,7 +134,16 @@ void registerLiveRoutes(Engine e) {
       res['applyError'] = '${applied['error'] ?? ''}';
     }
     e.liveHold.clear();
-    if (!e.queue.isEmpty) await e.queue.run(reopen: false);
+    if (!e.queue.isEmpty) {
+      try {
+        e.find<ShowChangeHistory>()?.checkpoint();
+      } on FileSystemException catch (error) {
+        stderr.writeln('Could not record the Live Aim checkpoint: $error');
+      } on ToolError catch (error) {
+        stderr.writeln('Could not record the Live Aim checkpoint: ${error.message}');
+      }
+      await e.queue.run(reopen: false);
+    }
     if (psTruthy(req.body['reopen'])) {
       try {
         final r = await e.sx.launch();

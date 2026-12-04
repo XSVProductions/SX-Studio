@@ -18,38 +18,52 @@ Map<String, Object?> _head(String id, int num, bool is140, {bool on = true, bool
 
 /// Three 140s (#3 not hung, #2 pan reversed) and one 251, and a chase that
 /// lights #1 then #3.
-FakeEngine _engine() => FakeEngine({
-  '/api/rig': {
-    'ok': true,
-    'show': 'Test',
-    'heads': [_head('1', 1, true), _head('2', 2, true, rp: true), _head('3', 3, true, on: false), _head('9', 1, false)],
-    'scenes': [
-      {
-        'file': 'chase.scex',
-        'name': 'CHASE',
-        'titles': ['CHASE'],
-        'trimmed': false,
-        'edited': false,
-        'groups': [
-          [0],
-          [1],
-        ],
-        'steps': [
-          {
-            'cs': 50,
-            'lit': ['1'],
-            'other': false,
-          },
-          {
-            'cs': 50,
-            'lit': ['3'],
-            'other': false,
-          },
-        ],
-      },
-    ],
-  },
-});
+FakeEngine _engine() =>
+    FakeEngine({
+        '/api/rig': {
+          'ok': true,
+          'show': 'Test',
+          'heads': [_head('1', 1, true), _head('2', 2, true, rp: true), _head('3', 3, true, on: false), _head('9', 1, false)],
+          'scenes': [
+            {
+              'file': 'chase.scex',
+              'name': 'CHASE',
+              'titles': ['CHASE'],
+              'trimmed': false,
+              'edited': false,
+              'groups': [
+                [0],
+                [1],
+              ],
+              'steps': [
+                {
+                  'cs': 50,
+                  'lit': ['1'],
+                  'other': false,
+                },
+                {
+                  'cs': 50,
+                  'lit': ['3'],
+                  'other': false,
+                },
+              ],
+            },
+          ],
+        },
+      })
+      ..answers['/api/rig/review'] = (body) => body.containsKey('scenes')
+          ? {'ok': true, 'revision': 'reviewed', 'reviewedAt': '2026-12-03T09:00:00', 'changes': []}
+          : {
+              'ok': true,
+              'scenes': ['scenes/chase.scex'],
+              'selected': ['scenes/chase.scex'],
+            };
+
+Future<void> _reviewAndSave(WidgetTester tester) async {
+  await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+  await tap(tester, find.text('Review selected'));
+  await tap(tester, find.text('Save selected'));
+}
 
 Map<String, Object?> _place(String id, int? x, int? y, {bool hung = true}) => {'id': id, 'label': id, 'x': x, 'y': y, 'h': 9, 'hung': hung};
 
@@ -82,7 +96,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.dirtyTabs, {'rig'});
 
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await _reviewAndSave(tester);
     expect(e.posts.single.body['places'], [
       {'id': '3', 'x': 448, 'y': 296, 'h': 12.0},
       {'id': '1', 'x': 224, 'y': 296, 'h': 9.0},
@@ -104,7 +118,7 @@ void main() {
 
     // pan on #1 (the first "pan" is in the 140 group)
     await tap(tester, find.text('pan').first);
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await _reviewAndSave(tester);
 
     expect(e.posts.single.path, '/api/rig/apply');
     expect(e.posts.single.body, {
@@ -113,6 +127,10 @@ void main() {
         '1': {'pan': true, 'tilt': false},
         '2': {'pan': true, 'tilt': false},
       },
+      'review': 'reviewed',
+      'reviewedAt': '2026-12-03T09:00:00',
+      'scenes': ['scenes/chase.scex'],
+      'allMovers': <String>[],
     });
     // the save reloads what the engine has, which matches again
     expect(app.dirtyTabs, isEmpty);
@@ -147,7 +165,7 @@ void main() {
     await tester.enterText(field, '10.25');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await _reviewAndSave(tester);
     final body = e.posts.single.body;
     expect(body['layout'], {'venueId': 'hall', 'rigId': 'main', 'revision': 8});
     expect(body['places'], [

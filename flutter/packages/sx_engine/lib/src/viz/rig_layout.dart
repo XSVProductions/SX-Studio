@@ -11,6 +11,7 @@ import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../tools/rig.dart';
 import '../tools/rig_layout.dart';
+import '../tools/rig_scope.dart';
 import 'exchange_archive.dart';
 import 'scene.dart';
 import 'venue_store.dart';
@@ -29,8 +30,14 @@ class VizRigLayout {
 
   /// Runs the combined rig plan against a temporary copy before writing any
   /// ShowXpress file. The linked venue, if changed, joins the same commit.
-  String applyTogether(ShowEnv env, String Function(ShowEnv show, VizRigLayout layout) plan) {
-    env.requireSxClosed();
+  String applyTogether(
+    ShowEnv env,
+    String Function(ShowEnv show, VizRigLayout layout) plan, {
+    bool preview = false,
+    void Function(List<FileEdit>)? review,
+    List<FileEdit> extra = const [],
+  }) {
+    if (!preview) env.requireSxClosed();
     final temp = Directory.systemTemp.createTempSync('sx_rig_save_');
     try {
       final stage = Directory(p.join(temp.path, 'show'))..createSync();
@@ -60,7 +67,7 @@ class VizRigLayout {
         venueBefore = null;
       }
       final out = plan(draft, layout);
-      env.requireSxClosed();
+      if (!preview) env.requireSxClosed();
       if (fileDigest(fileBytes(_link(env).path)) != fileDigest(linkBefore)) {
         throw ToolError("The linked venue changed while Tonight's Rig was being checked.");
       }
@@ -69,20 +76,25 @@ class VizRigLayout {
         throw ToolError("The show changed while Tonight's Rig was being checked. Review it and try again.");
       }
       final files = [
-        for (final rel in {...before.keys, ..._rigInputs(draft)})
+        for (final rel in ({...before.keys, ..._rigInputs(draft)}.toList()..sort()))
           if (rel != 'fixtures.ini') FileEdit(env.path(rel), before[rel], fileBytes(draft.path(rel))),
       ];
       final newVenue = old == null ? null : layout.venues.read(old.venue.id);
-      if (newVenue != null && newVenue.revision != old!.venue.revision) {
+      final venueEdit = newVenue != null && newVenue.revision != old!.venue.revision
+          ? FileEdit(venuePath!, venueBefore, fileBytes(p.join(draftSettings, 'viz', 'venues', '${newVenue.id}.json')))
+          : null;
+      review?.call([...files, ?venueEdit, ...extra]);
+      if (preview) return out;
+      if (newVenue != null && venueEdit != null) {
         venues.save(
           newVenue,
-          old.venue.revision,
+          old!.venue.revision,
           write: (path, text) {
-            applyFileEdits([...files, FileEdit(venuePath!, venueBefore, utf8.encode(text))]);
+            applyFileEdits([...files, FileEdit(venueEdit.path, venueEdit.before, utf8.encode(text)), ...extra]);
           },
         );
       } else {
-        applyFileEdits(files);
+        applyFileEdits([...files, ...extra]);
       }
       return out;
     } finally {
@@ -211,7 +223,7 @@ class VizRigLayout {
       revision,
       write: (path, text) {
         final writer = RigWrites();
-        _compat(env, _hung(env), moves, journal: writer);
+        _compat(env, _hung(env), moves, journal: writer, scope: RigSceneChoices(env, settings).scope);
         writer
           ..add(path, text, bom: false)
           ..commit();
@@ -220,11 +232,11 @@ class VizRigLayout {
   }
 
   /// Reapplies the latest venue after a queued 3D layout edit.
-  ({String out, Set<String> scenes})? sync(ShowEnv env, {List<String>? hung}) {
+  ({String out, Set<String> scenes})? sync(ShowEnv env, {List<String>? hung, RigSceneScope? scope}) {
     final layout = _connected(env);
     if (layout == null) return null;
     if (layout.rig.patchBinding != patch().binding) throw ToolError('Confirm the rig in 3D View after this patch change.');
-    return _compat(env, hung ?? _hung(env), _positions(layout, rigPlaces(env)));
+    return _compat(env, hung ?? _hung(env), _positions(layout, rigPlaces(env)), scope: scope ?? RigSceneChoices(env, settings).scope);
   }
 
   /// Stale grid edits are refused before Tonight's Rig writes other changes.
@@ -236,7 +248,7 @@ class VizRigLayout {
   }
 
   /// Moves heads against the saved venue rig, retaining legacy pixel requests.
-  ({String out, Set<String> scenes})? move(ShowEnv env, List<String> hung, List<RigPlace> places) {
+  ({String out, Set<String> scenes})? move(ShowEnv env, List<String> hung, List<RigPlace> places, {RigSceneScope? scope}) {
     final layout = _connected(env);
     if (layout == null) return null;
     final currentPatch = patch();
@@ -291,7 +303,7 @@ class VizRigLayout {
       draft.venue.revision,
       write: (path, text) {
         final writer = RigWrites();
-        result = _compat(env, hung, moves, journal: writer);
+        result = _compat(env, hung, moves, journal: writer, scope: scope);
         writer
           ..add(path, text, bom: false)
           ..commit();
@@ -378,7 +390,7 @@ Json _grid(_Layout layout, List<RigPlace> legacy) => {
   'heads': _positions(layout, legacy).map((p) => p.toJson()).toList(),
 };
 
-({String out, Set<String> scenes}) _compat(ShowEnv env, List<String> hung, List<RigPlace> moves, {RigWrites? journal}) => rigLayoutApply(
+({String out, Set<String> scenes}) _compat(ShowEnv env, List<String> hung, List<RigPlace> moves, {RigWrites? journal, RigSceneScope? scope}) => rigLayoutApply(
   env,
   hung,
   places: env.file('Editor/2DView/fixtures.ini').existsSync()
@@ -392,5 +404,7 @@ Json _grid(_Layout layout, List<RigPlace> legacy) => {
     for (final m in moves)
       if (m.positionFeet == null) m.id,
   },
+  selected: scope?.selected,
+  allMovers: scope?.allMovers ?? const {},
   journal: journal,
 );

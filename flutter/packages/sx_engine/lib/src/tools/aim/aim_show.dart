@@ -370,12 +370,34 @@ class AimShow {
   /// `Select-Object -Unique`: the first of each, comparing with case.
   static List<String> _unique(Iterable<String> v) => v.toSet().toList();
 
+  /// Show-relative outputs an operator can select for this apply or reset.
+  /// Check movements and the adjustment scene are owned by the aim tool.
+  Set<String> selectableScenes({bool home = false}) {
+    final center = centerSpotScene;
+    return {
+      for (final f in targetGpjs())
+        if (!checks.containsKey(f) && File('$gdir/$f').existsSync()) 'Editor/Generator/projects/$f',
+      if (!home && center != null) center,
+      for (final entry in rendered.entries)
+        if (File('$gdir/${entry.key}').existsSync() && env.file('scenes/${entry.value}').existsSync()) 'scenes/${entry.value}',
+    };
+  }
+
+  /// Checks selected paths against the current show before any files change.
+  Set<String>? checkedSelection(Set<String>? requested, {bool home = false}) {
+    if (requested == null) return null;
+    final available = selectableScenes(home: home).map((path) => path.toLowerCase()).toSet();
+    final selected = requested.map((path) => path.toLowerCase()).toSet();
+    if (!available.containsAll(selected)) throw ToolError('The available aim scenes changed. Review the current scenes and try again.');
+    return selected;
+  }
+
   /// Writes offsets and zooms into every target movement and sizes its shape
   /// to [sx] x [sy] of the original. Returns the report lines.
   ///
   /// A shape changed in Generator since the last run becomes the new
   /// original (made symmetrical on the floor). Port of `Update-Gpjs`.
-  List<String> updateGpjs(WriteJournal j, Map<String, HeadFix> fix, double sx, double sy) {
+  List<String> updateGpjs(WriteJournal j, Map<String, HeadFix> fix, double sx, double sy, {Set<String>? selected}) {
     final files = targetGpjs();
     final out = <String>[], warn = <String>[];
     var total = 0;
@@ -384,6 +406,7 @@ class AimShow {
     RegExp key(String k) => RegExp('^$k = ', caseSensitive: false);
     final offPan = key('OffsetPan'), offTilt = key('OffsetTilt'), zoomPan = key('ZoomPan'), zoomTilt = key('ZoomTilt');
     for (final f in files) {
+      if (selected != null && !checks.containsKey(f) && !selected.contains('editor/generator/projects/${f.toLowerCase()}')) continue;
       final path = '$gdir/$f';
       if (!File(path).existsSync()) {
         warn.add('missing: $f');
@@ -616,13 +639,27 @@ class AimShow {
 
   // ---------------------------------------------------------------- other scenes
 
+  /// ShowXpress's current center spot scene, including the legacy name.
+  String? get centerSpotPath {
+    for (final name in ['CENTER SPOT.scex', 'CENTER SPOT (adjust).scex']) {
+      final file = env.file('scenes/$name');
+      if (file.existsSync()) return file.path;
+    }
+    return null;
+  }
+
+  /// Relative center spot scene ID used by aim selection.
+  String? get centerSpotScene {
+    final path = centerSpotPath;
+    return path == null ? null : 'scenes/${p.basename(path)}';
+  }
+
   /// CENTER SPOT follows step 1: every head aimed in step 1 gets that aim as
   /// its pan and tilt. Only those four channels change, a missing one is
   /// added, and heads still on home are left alone. Port of `Update-CenterSpot`.
   String updateCenterSpot(WriteJournal j, Map<String, PanTilt> center) {
-    var cs = '${env.root}/scenes/CENTER SPOT.scex';
-    if (!File(cs).existsSync()) cs = '${env.root}/scenes/CENTER SPOT (adjust).scex';
-    if (!File(cs).existsSync()) return '  WARNING: scene CENTER SPOT not found - not updated';
+    final cs = centerSpotPath;
+    if (cs == null) return '  WARNING: scene CENTER SPOT not found - not updated';
     final want = <String, Map<int, (String, int)>>{};
     for (final m in movers) {
       final c = center[m.id]!;
@@ -714,9 +751,10 @@ class AimShow {
   /// movement: shape plus each head's offset and zoom. Step 1 is the template
   /// for every other channel. A mover not in the movement keeps its step 1
   /// aim. Port of `Update-RenderedScenes`.
-  List<String> updateRenderedScenes(WriteJournal j) {
+  List<String> updateRenderedScenes(WriteJournal j, {Set<String>? selected}) {
     final out = <String>[];
     for (final g in psSorted<String>(rendered.keys, [(k) => k])) {
+      if (selected != null && !selected.contains('scenes/${rendered[g]!.toLowerCase()}')) continue;
       final gp = '$gdir/$g', sp = '${env.root}/scenes/${rendered[g]}';
       final label = '${rendered[g]!.replaceAll(RegExp(r'\.scex$', caseSensitive: false), '')} (step scene)';
       if (!File(gp).existsSync() || !File(sp).existsSync()) continue;

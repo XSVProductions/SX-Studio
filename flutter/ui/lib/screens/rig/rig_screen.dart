@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../aim/aim_scope_dialog.dart';
 import '../viz/viz_fields.dart';
 import '../viz/viz_units.dart';
 import 'hover.dart';
@@ -122,24 +123,43 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
 
   void _undo() => _edit(() => _reset(_data!));
 
-  Future<void> _save() => runSave(
-    context,
-    () => AppScope.read(context).client.rigApply(
-      [
-        for (final h in _data!.heads)
-          if (_hung.contains(h.id)) h.id,
-      ],
-      _flip,
-      places: _moved.values.toList(),
-      layout: _layout,
-    ),
-    what: 'rig',
-    busy: "Saving tonight's rig.",
-    after: () async {
-      await load();
-      if (mounted) AppScope.read(context).showEdited();
-    },
-  );
+  Future<void> _save() async {
+    final app = AppScope.read(context);
+    final heads = [
+      for (final head in _data!.heads)
+        if (_hung.contains(head.id)) head.id,
+    ];
+    final flip = Map<String, Flip>.of(_flip), places = _moved.values.toList(), layout = _layout;
+    Future<Json> review([List<String>? scenes, List<String>? all]) =>
+        app.client.rigReview(heads, flip, places: places, layout: layout, scenes: scenes, allMovers: all);
+    try {
+      final initial = await review();
+      if (!mounted) return;
+      final scope = await showSceneScope(context, initial: initial, load: review, client: app.client, sxOpen: app.sxOpen, rig: true);
+      if (!mounted || scope == null) return;
+      await runSave(
+        context,
+        () => app.client.rigApply(
+          heads,
+          flip,
+          places: places,
+          layout: layout,
+          review: scope.revision,
+          reviewedAt: scope.reviewedAt,
+          scenes: scope.scenes,
+          allMovers: scope.allMovers,
+        ),
+        what: 'rig',
+        busy: "Saving tonight's rig.",
+        after: () async {
+          await load();
+          if (mounted) AppScope.read(context).showEdited();
+        },
+      );
+    } on ApiException catch (error) {
+      if (mounted) await showReport(context, 'Rig review', '', error: error.message);
+    }
+  }
 
   String _hint(AppState app) {
     if (_data == null) return '';

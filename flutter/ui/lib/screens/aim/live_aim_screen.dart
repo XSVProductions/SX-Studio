@@ -247,7 +247,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
   @override
   Widget build(BuildContext context) {
     _shape = _shown;
-    final phone = MediaQuery.sizeOf(context).width <= 760;
+    final phone = sxNarrow(context);
     final body = phone
         ? ListView(
             padding: EdgeInsets.zero,

@@ -272,7 +272,7 @@ class _LookScreenState extends State<LookScreen> {
                 // the old `.lkgrid`: options 1.1, heads 1, one column up to 760 px
                 () {
                   final opts = _options(rig), right = _heads(rig, look);
-                  if (MediaQuery.sizeOf(context).width <= 760) {
+                  if (sxNarrow(context)) {
                     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [opts, const SizedBox(height: 14), right]);
                   }
                   return Row(
@@ -324,7 +324,7 @@ class _LookScreenState extends State<LookScreen> {
 
   /// The old `.lktpl` grid: four across, two up to 760 px, each row as tall as its tallest card.
   Widget _templates() {
-    final cols = MediaQuery.sizeOf(context).width > 760 ? 4 : 2;
+    final cols = !sxNarrow(context) ? 4 : 2;
     Widget card(LookTemplate t) => InkWell(
       key: Key('look-template-${t.name}'),
       onTap: t == _t

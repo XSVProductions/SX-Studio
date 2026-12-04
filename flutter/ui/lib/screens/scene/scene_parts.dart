@@ -201,7 +201,7 @@ Future<bool> sceneAsk(BuildContext context, String title, List<(String, bool)> b
         ),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+          SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     ) ??

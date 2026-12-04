@@ -304,7 +304,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
                 // the old `.clwrap`: picks, then a 300 px result column; one column under 860 px
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
-                  child: MediaQuery.sizeOf(context).width > 860
+                  child: !sxNarrow(context)
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -334,7 +334,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
       if (d != null && (d.hex.isNotEmpty || _hex.isNotEmpty)) _StateTag(dirty: dirty),
       OutlinedButton(onPressed: _load, child: const Text('Refresh')),
     ];
-    if (MediaQuery.sizeOf(context).width > 640) return SxHeader(title, sub: sub, actions: actions);
+    if (!sxPhone(context)) return SxHeader(title, sub: sub, actions: actions);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -352,7 +352,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
       LayoutBuilder(
         builder: (context, c) {
           // the old `.clpal`: columns of at least 104 px, two on a phone
-          final cols = MediaQuery.sizeOf(context).width <= 640 ? 2 : math.max(2, (c.maxWidth + 6) ~/ 110);
+          final cols = sxPhone(context) ? 2 : math.max(2, (c.maxWidth + 6) ~/ 110);
           final w = (c.maxWidth - 6 * (cols - 1)) / cols;
           return Wrap(
             spacing: 6,
@@ -377,7 +377,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
         spacing: 22,
         runSpacing: 14,
         children: [
-          ColorWheel(size: MediaQuery.sizeOf(context).width <= 640 ? 190 : 200, hex: _hex, brightness: _bright / 100, onPick: _wheel),
+          ColorWheel(size: sxPhone(context) ? 190 : 200, hex: _hex, brightness: _bright / 100, onPick: _wheel),
           SizedBox(
             width: 230,
             child: Column(

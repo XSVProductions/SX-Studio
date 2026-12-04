@@ -125,7 +125,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
     final app = AppScope.of(context);
     final e = _e;
     final changed = e == null ? 0 : e.data.pads.where(e.changed).length;
-    final stacked = MediaQuery.sizeOf(context).width <= 860;
+    final stacked = sxNarrow(context);
     return EscCatcher(
       onEsc: _deselect,
       child: ScreenBody(

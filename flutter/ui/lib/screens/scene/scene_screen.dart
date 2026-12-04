@@ -729,6 +729,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           ),
           MiniButton(
             'Delete step',
+            danger: true,
             onPressed: st && n >= 2
                 ? () => _changed(() {
                     w.delete(_cur);

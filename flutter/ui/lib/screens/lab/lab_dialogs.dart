@@ -17,7 +17,7 @@ Future<bool> askUser(BuildContext context, String title, String text, String yes
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(yes)),
+          SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),
     ) ??

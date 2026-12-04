@@ -16,7 +16,7 @@ Future<bool> askSx(BuildContext context, String title, String body, String ok) a
         content: Text(body, style: TextStyle(color: Sx.text2, height: 1.4)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(ok)),
+          SxYes(ok, onPressed: () => Navigator.pop(c, true)),
         ],
       ),
     ) ??

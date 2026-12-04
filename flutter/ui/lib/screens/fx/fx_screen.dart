@@ -170,7 +170,7 @@ class _SlotCard extends StatelessWidget {
     final group = groups.where((g) => g.key == slot.group).firstOrNull;
     final moves = fxMoves(slot.kind), colour = slot.kind == 'rainbow';
     final fits = group == null || (moves ? group.moves : !colour || group.color);
-    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final narrow = sxPhone(context);
 
     Widget field(String label, Widget child) => Padding(
       padding: const EdgeInsets.only(top: 10),

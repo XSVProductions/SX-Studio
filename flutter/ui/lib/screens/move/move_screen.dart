@@ -577,7 +577,7 @@ class _MoveScreenState extends State<MoveScreen> {
     final d = _doc;
     // every change that starts or stops the heads moving (open, close, pause) rebuilds the screen
     _syncClock();
-    final narrow = MediaQuery.sizeOf(context).width <= 640;
+    final narrow = sxPhone(context);
     final dirty = _dirty;
     return ScreenBody(
       bar: SaveBar(
@@ -799,7 +799,7 @@ class _MoveScreenState extends State<MoveScreen> {
           builder: (context, _, _) {
             final canvas = _canvasCol(d);
             final side = _side(d);
-            if (MediaQuery.sizeOf(context).width <= 900) {
+            if (sxNarrow(context)) {
               return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [canvas, const SizedBox(height: 16), side]);
             }
             return Row(
@@ -893,7 +893,7 @@ class _MoveScreenState extends State<MoveScreen> {
     ];
     // On a laptop the explanation fills the middle of one row; on a phone, and
     // while it runs (more controls), everything wraps.
-    final wide = !on && MediaQuery.sizeOf(context).width > 900;
+    final wide = !on && !sxNarrow(context);
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 12),
@@ -1178,7 +1178,7 @@ class _MoveScreenState extends State<MoveScreen> {
                     MoveNum(key: ValueKey('py$_sec.$_pt'), value: shape ? '${p.$2}' : '${p.$2 >> 8}', onCommit: (t) => _setPt(null, t)),
                   ),
                   gap,
-                  MiniButton('Delete point', onPressed: w.pts.length < 2 ? null : _delPt),
+                  MiniButton('Delete point', danger: true, onPressed: w.pts.length < 2 ? null : _delPt),
                 ],
               ),
             ),

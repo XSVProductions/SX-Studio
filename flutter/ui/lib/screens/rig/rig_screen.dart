@@ -373,7 +373,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   /// rows on screen.
   List<Widget> _rows(List<Widget> tiles) {
     final cols = rigNarrow(context) ? 4 : 8;
-    final g = MediaQuery.sizeOf(context).width <= 640 ? 6.0 : 8.0;
+    final g = sxPhone(context) ? 6.0 : 8.0;
     return [
       for (var i = 0; i < tiles.length; i += cols)
         Padding(
@@ -581,7 +581,7 @@ class _SceneRow extends StatelessWidget {
               children: out.isNotEmpty ? [TextSpan(text: '${n - out.length}', style: b), TextSpan(text: ' of $n steps')] : [TextSpan(text: 'all $n steps')],
             ),
           );
-    final wide = MediaQuery.sizeOf(context).width > 860;
+    final wide = !sxNarrow(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(

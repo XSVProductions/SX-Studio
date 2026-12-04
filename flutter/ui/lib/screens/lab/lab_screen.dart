@@ -1380,7 +1380,7 @@ class _LabScreenState extends State<LabScreen> {
           if (custom != null) ...[
             MiniButton('Buttons', icon: Icons.add, onPressed: () => _addButtons(id)),
             MiniButton('Settings', onPressed: () => _editPage(custom)),
-            MiniButton('Delete', onPressed: () => _deletePage(custom)),
+            MiniButton('Delete', danger: true, onPressed: () => _deletePage(custom)),
           ],
         ],
       ],

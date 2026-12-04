@@ -36,8 +36,8 @@ class _Engine {
 }
 
 void main() {
-  Future<AppState> pump(WidgetTester tester, _Engine engine, {String tab = 'home'}) async {
-    tester.view.physicalSize = const Size(1300, 1400);
+  Future<AppState> pump(WidgetTester tester, _Engine engine, {String tab = 'home', Size size = const Size(1300, 1400)}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final app = AppState(engine.client(), tab: tab);
@@ -88,6 +88,27 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(engine.speedReads, 2);
+    await end(tester, app);
+  });
+
+  testWidgets('on a phone the header is slim and the tabs sit on one line that scrolls', (tester) async {
+    final app = await pump(tester, _Engine(), size: const Size(390, 844));
+    expect(find.text('SX closed'), findsOneWidget);
+    expect(find.text('Launch'), findsOneWidget);
+    expect(find.text('STUDIO'), findsNothing);
+    // Every menu is on the same row, the last one off to the right until scrolled.
+    final home = tester.getTopLeft(find.text('Home'));
+    final last = tester.getTopLeft(find.text('Editors', skipOffstage: false).first);
+    expect(last.dy, home.dy);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('a laptop keeps the full header', (tester) async {
+    final app = await pump(tester, _Engine());
+    expect(find.text('ShowXpress closed'), findsOneWidget);
+    expect(find.text('Launch ShowXpress'), findsOneWidget);
+    expect(find.text('STUDIO'), findsOneWidget);
     await end(tester, app);
   });
 }

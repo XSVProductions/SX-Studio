@@ -201,7 +201,11 @@ extension _VizObjects on _VizScreenState {
         spacing: 8,
         children: [
           MiniButton('Visible', on: object.visible, onPressed: () => _changeObject(id, {'visible': !object.visible})),
-          MiniButton('Remove object', onPressed: () => _edit((v) => vizCopy(v, objects: v.objects.where((candidate) => candidate.id != id).toList()))),
+          MiniButton(
+            'Remove object',
+            danger: true,
+            onPressed: () => _edit((v) => vizCopy(v, objects: v.objects.where((candidate) => candidate.id != id).toList())),
+          ),
         ],
       ),
       const SizedBox(height: 8),

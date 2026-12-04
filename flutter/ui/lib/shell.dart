@@ -109,7 +109,8 @@ class _Header extends StatelessWidget {
     final app = AppScope.of(context);
     final open = app.sxOpen;
     final gutter = sxGutter(context);
-    final mark = Image.asset('assets/img/sx_mark.png', height: gutter < 22 ? 30 : 38, filterQuality: FilterQuality.medium);
+    final phone = sxPhone(context);
+    final mark = Image.asset('assets/img/sx_mark.png', height: phone ? 26 : 38, filterQuality: FilterQuality.medium);
     final state = open ? Sx.amber : Sx.green;
     final auto = app.status?.auto;
     final waiting = app.status?.queue.items.length ?? 0;
@@ -118,7 +119,8 @@ class _Header extends StatelessWidget {
         color: Sx.bg,
         border: Border(bottom: BorderSide(color: Sx.line)),
       ),
-      padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 12),
+      // A phone keeps the header slim so the tab's own controls start higher up.
+      padding: phone ? EdgeInsets.fromLTRB(gutter, 8, gutter, 8) : EdgeInsets.fromLTRB(gutter, 16, gutter, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -135,11 +137,12 @@ class _Header extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Sx.isLight ? ColorFiltered(colorFilter: _darkenMark, child: mark) : mark,
-                    const SizedBox(width: 10),
-                    Text(
-                      'STUDIO',
-                      style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
-                    ),
+                    SizedBox(width: phone ? 6 : 10),
+                    if (!phone)
+                      Text(
+                        'STUDIO',
+                        style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
+                      ),
                   ],
                 ),
               ),
@@ -161,7 +164,8 @@ class _Header extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            open ? 'ShowXpress open${waiting > 0 ? '  ·  $waiting waiting' : ''}' : 'ShowXpress closed',
+                            // A phone says the same in fewer letters, so the row stays on one line.
+                            '${phone ? 'SX' : 'ShowXpress'} ${open ? 'open' : 'closed'}${open && waiting > 0 ? '  ·  $waiting waiting' : ''}',
                             style: TextStyle(color: state, fontSize: 12.5, fontWeight: FontWeight.w600),
                           ),
                           if (!open)
@@ -173,8 +177,8 @@ class _Header extends StatelessWidget {
                       ),
                     ),
                     open
-                        ? MiniButton('Close ShowXpress', icon: Icons.stop, onPressed: () => closeSx(context))
-                        : MiniButton('Launch ShowXpress', icon: Icons.play_arrow, onPressed: () => launchSx(context)),
+                        ? MiniButton(phone ? 'Close' : 'Close ShowXpress', icon: Icons.stop, onPressed: () => closeSx(context))
+                        : MiniButton(phone ? 'Launch' : 'Launch ShowXpress', icon: Icons.play_arrow, onPressed: () => launchSx(context)),
                   ],
                   const UpdateButton(),
                   Tooltip(
@@ -197,7 +201,7 @@ class _Header extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: phone ? 6 : 10),
           const _TabBar(),
         ],
       ),
@@ -215,13 +219,22 @@ class _TabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final width = MediaQuery.sizeOf(context).width;
-    final pad = EdgeInsets.symmetric(horizontal: width >= 1300 ? 14 : 10, vertical: 7);
+    final phone = sxPhone(context);
+    final pad = EdgeInsets.symmetric(horizontal: width >= 1300 ? 14 : 10, vertical: phone ? 6 : 7);
     final m = SettingsModel.of(app);
-    return ListenableBuilder(listenable: m, builder: (context, _) => _bar(app, m, width, pad));
+    return ListenableBuilder(listenable: m, builder: (context, _) => _bar(app, m, phone, pad));
   }
 
-  Widget _bar(AppState app, SettingsModel m, double width, EdgeInsets pad) {
+  Widget _bar(AppState app, SettingsModel m, bool phone, EdgeInsets pad) {
     final shown = m.visible();
+    // A phone keeps every menu on one line that scrolls sideways, instead of
+    // wrapping the bar onto a second and third row.
+    Widget line(List<Widget> children) => phone
+        ? SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(spacing: 3, children: children),
+          )
+        : Wrap(spacing: 3, runSpacing: 3, children: children);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -229,55 +242,51 @@ class _TabBar extends StatelessWidget {
         border: Border.all(color: Sx.line),
         borderRadius: BorderRadius.circular(11),
       ),
-      child: Wrap(
-        spacing: 3,
-        runSpacing: 3,
-        children: [
-          SegButton(on: app.tab == 'home', onTap: () => app.go('home'), padding: pad, child: const Text('Home')),
-          for (final g in TabGroup.values)
-            if (shown.where((t) => t.group == g).toList() case final inGroup when inGroup.isNotEmpty)
-              // A group with one tab left (the others hidden in Settings) is a plain button.
-              if (inGroup.length == 1)
-                SegButton(on: app.tab == inGroup.single.id, onTap: () => app.go(inGroup.single.id), padding: pad, child: Text(m.nameOf(inGroup.single)))
-              else
-                MenuAnchor(
-                  alignmentOffset: const Offset(0, 7),
-                  menuChildren: [
-                    for (final t in inGroup)
-                      MenuItemButton(
-                        onPressed: () => app.go(t.id),
-                        style: MenuItemButton.styleFrom(
-                          foregroundColor: app.tab == t.id ? Sx.accent : Sx.dim,
-                          overlayColor: Sx.tabOn,
-                          minimumSize: const Size(200, 38),
-                          padding: const EdgeInsets.symmetric(horizontal: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          textStyle: const TextStyle(fontFamily: Sx.body, fontSize: 13.5, fontWeight: FontWeight.w600, letterSpacing: .3),
-                        ),
-                        child: Text(m.nameOf(t)),
+      child: line([
+        SegButton(on: app.tab == 'home', onTap: () => app.go('home'), padding: pad, child: const Text('Home')),
+        for (final g in TabGroup.values)
+          if (shown.where((t) => t.group == g).toList() case final inGroup when inGroup.isNotEmpty)
+            // A group with one tab left (the others hidden in Settings) is a plain button.
+            if (inGroup.length == 1)
+              SegButton(on: app.tab == inGroup.single.id, onTap: () => app.go(inGroup.single.id), padding: pad, child: Text(m.nameOf(inGroup.single)))
+            else
+              MenuAnchor(
+                alignmentOffset: const Offset(0, 7),
+                menuChildren: [
+                  for (final t in inGroup)
+                    MenuItemButton(
+                      onPressed: () => app.go(t.id),
+                      style: MenuItemButton.styleFrom(
+                        foregroundColor: app.tab == t.id ? Sx.accent : Sx.dim,
+                        overlayColor: Sx.tabOn,
+                        minimumSize: const Size(200, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        textStyle: const TextStyle(fontFamily: Sx.body, fontSize: 13.5, fontWeight: FontWeight.w600, letterSpacing: .3),
                       ),
-                  ],
-                  builder: (context, menu, _) {
-                    final current = tabs.where((t) => t.group == g && t.id == app.tab).firstOrNull;
-                    return SegButton(
-                      on: current != null,
-                      onTap: () => menu.isOpen ? menu.close() : menu.open(),
-                      padding: pad,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // A phone has no room for both, so it shows the tab's name only.
-                          if (current == null || width > 620) Text(g.title, style: current == null ? null : TextStyle(color: Sx.dim)),
-                          if (current != null && width > 620) Text('  ·  ', style: TextStyle(color: Sx.mute)),
-                          if (current != null) Text(m.nameOf(current)),
-                          Icon(Icons.arrow_drop_down, size: 16, color: Sx.mute),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-        ],
-      ),
+                      child: Text(m.nameOf(t)),
+                    ),
+                ],
+                builder: (context, menu, _) {
+                  final current = tabs.where((t) => t.group == g && t.id == app.tab).firstOrNull;
+                  return SegButton(
+                    on: current != null,
+                    onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                    padding: pad,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // A phone has no room for both, so it shows the tab's name only.
+                        if (current == null || !phone) Text(g.title, style: current == null ? null : TextStyle(color: Sx.dim)),
+                        if (current != null && !phone) Text('  ·  ', style: TextStyle(color: Sx.mute)),
+                        if (current != null) Text(m.nameOf(current)),
+                        Icon(Icons.arrow_drop_down, size: 16, color: Sx.mute),
+                      ],
+                    ),
+                  );
+                },
+              ),
+      ]),
     );
   }
 }

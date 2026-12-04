@@ -52,6 +52,12 @@ class _Engine {
         );
         return info.toJson();
       }(),
+      '/api/show-file/put-back/preview' => {
+        'ok': true,
+        'show': 'Show copy',
+        'revision': 'reviewed',
+        'files': [for (final file in info.pending) file.toJson()],
+      },
       '/api/show-file/keep' || '/api/show-file/put-back' => () {
         info = ShowFileInfo(play: true, built: info.built, master: true, message: 'Done.');
         return info.toJson();
@@ -143,7 +149,8 @@ void main() {
 
     await tester.tap(find.text('Put the copy back'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('the 22 changed ShowXpress files'), findsOneWidget);
+    expect(find.text('Review the files to restore'), findsOneWidget);
+    expect(find.text('scenes/S0.scex (re-create)'), findsOneWidget);
     await tester.tap(find.text('Put it back'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/show-file/put-back'], hasLength(1));

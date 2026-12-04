@@ -55,36 +55,30 @@ void registerRigRoutes(Engine e) {
     if (source != null && places?.isNotEmpty == true) layoutStore().checkRevision(env, source);
     // Reversed heads are saved from this tab too, always the full list, so a
     // queued save that replaces an older one keeps it
-    var fo = '';
+    final flip = <String, Flip>{};
     final flipBody = req.body['flip'];
     if (flipBody != null) {
-      final flip = <String, Flip>{};
       for (final MapEntry(:key, :value) in _properties(flipBody).entries) {
         if (!_digits.hasMatch(key)) throw ToolError('Unknown head.');
         final pan = psTruthy(field(value, 'pan')), tilt = psTruthy(field(value, 'tilt'));
         if (pan || tilt) flip[key] = (pan: pan, tilt: tilt);
       }
-      final String fout;
-      try {
-        fout = flipApply(env, flip);
-      } on ToolError catch (x) {
-        throw ToolError('Reversed heads NOT saved (nothing was changed): ${x.message}');
+    }
+    return layoutStore().applyTogether(env, (draft, store) {
+      var fo = '';
+      if (flipBody != null) {
+        final String fout;
+        try {
+          fout = flipApply(draft, flip);
+        } on ToolError catch (x) {
+          throw ToolError('Reversed heads NOT saved (nothing was changed): ${x.message}');
+        }
+        if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
       }
-      if (!fout.contains('nothing to change')) fo = "  Reversed heads:\n${fout.trimRight()}\n\n  Tonight's Rig:\n";
-    }
-    final layout = _layout(layoutStore(), env, ids, places, source != null);
-    final String out;
-    try {
-      out = rigApply(env, ids, leave: layout.scenes);
-    } on ToolError catch (x) {
-      if (fo.isEmpty && layout.scenes.isEmpty) rethrow;
-      return ToolResult(
-        ok: false,
-        out: '$fo${layout.out.trimLeft()}',
-        error: fo.isNotEmpty ? "The reversed heads WERE saved, but Tonight's Rig was not: ${x.message}" : "Tonight's Rig was not saved: ${x.message}",
-      );
-    }
-    return '$fo$out\n${_updateSkipFlash(env, ids)}${layout.out}';
+      final layout = _layout(store, draft, ids, places, true);
+      final out = rigApply(draft, ids, leave: layout.scenes);
+      return '$fo$out\n${_updateSkipFlash(draft, ids, strict: true)}${layout.out}';
+    });
   });
 
   e.api.post('/api/rt/install', queue: const Queueable('RIG ID button'), (req) => rtInstall(e.show()));
@@ -146,13 +140,15 @@ void registerRigRoutes(Engine e) {
 /// SKIP FLASH follows the hung heads too. It needs 2 or more.
 ///
 /// Port of `Update-SkipFlash`. Starts with a line break, like the old one.
-String _updateSkipFlash(ShowEnv env, List<String> heads) {
+String _updateSkipFlash(ShowEnv env, List<String> heads, {bool strict = false}) {
   final ids = heads.where(_digits.hasMatch).toList();
   if (ids.length < 2) return '\n  SKIP FLASH not changed (it needs at least 2 heads)';
   final String out;
   try {
     out = skipApply(env, ids);
   } on ToolError catch (x) {
+    // Some shows do not have this optional scene. Refuse malformed scenes.
+    if (strict && !x.message.startsWith('Scene for the SKIP FLASH button not found')) rethrow;
     return '\n  SKIP FLASH NOT updated: ${x.message}';
   }
   return out.contains('nothing to change') ? '\n  SKIP FLASH already flashes these ${ids.length} heads' : '\n  SKIP FLASH now flashes ${ids.length} heads';

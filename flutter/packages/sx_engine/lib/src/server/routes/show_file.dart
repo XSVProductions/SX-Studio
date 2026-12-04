@@ -1,12 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../../player/player_files.dart' show PlayerError;
 import '../../player/player_links.dart';
 import '../../player/sx_show.dart';
 import '../../player/sx_show_master.dart';
+import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
+import '../../show/text_files.dart';
 import '../api.dart';
 import '../engine.dart';
 
@@ -21,6 +25,8 @@ void registerShowFileRoutes(Engine e) {
   final dir = e.settingsFolder;
   final master = ShowMaster(e.show, settings: dir);
   e.saveWatchers.add(master);
+
+  File record(String root) => File(p.join(dir, 'show-restore', '${fileEditRevision(root, const [])}.json'));
 
   ShowFileInfo info({String message = ''}) {
     final env = e.show();
@@ -59,6 +65,7 @@ void registerShowFileRoutes(Engine e) {
       masterPath: masterPath,
       pending: [for (final c in pending) ShowFileChange(c.rel, c.kind.name)],
       message: message,
+      canUndoRestore: record(p.normalize(p.absolute(env.root))).existsSync(),
     );
   }
 
@@ -126,23 +133,96 @@ void registerShowFileRoutes(Engine e) {
     return info(message: 'Kept ${_files(n)} as ShowXpress has ${n == 1 ? 'it' : 'them'}. The show file has the changes now.');
   }, phone: false);
 
-  e.api.post('/api/show-file/put-back', (req) {
+  ({String root, List<FileEdit> edits}) restorePlan({required bool undo}) {
     final env = e.show();
+    final root = p.normalize(p.absolute(env.root));
+    final edits = <FileEdit>[];
+    if (undo) {
+      final journal = record(root);
+      if (!journal.existsSync()) return (root: root, edits: edits);
+      final stored = jsonDecode(readText(journal.path)) as Json;
+      if (stored['show'] != root) throw ToolError('This restore record belongs to a different show.');
+      for (final previous in stored.list('files', FileEdit.fromJson)) {
+        if (!p.isWithin(root, previous.path)) throw ToolError('The restore record has an invalid file.');
+        if (previous.current) continue;
+        final edit = previous.reverse();
+        if (!edit.current) throw ToolError('${p.basename(edit.path)} changed since the restore. Review it before undoing.');
+        edits.add(edit);
+      }
+      return (root: root, edits: edits);
+    }
     final m = master.read(env);
     if (m == null) throw ToolError('The show file is not the master copy.');
-    if (sxOutsideChanges(m, env).isEmpty) return info(message: 'Nothing changed outside SX Studio.');
-    final SxPutBack r;
-    try {
-      r = sxPutBack(env, m, settings: dir);
-    } on PlayerError catch (err) {
-      throw ToolError(err.message);
-    } on FileSystemException catch (err) {
-      throw ToolError('Could not put the show file copy back: ${err.message}');
+    for (final c in sxOutsideChanges(m, env)) {
+      final path = p.normalize(p.join(root, c.rel));
+      final bytes = m.bytesOf(c.rel);
+      if (!p.isWithin(root, path) || p.equals(path, p.join(root, 'param.ini')) || bytes == null || c.kind == SxChangeKind.added) continue;
+      edits.add(FileEdit(path, fileBytes(path), bytes));
     }
-    master.write(env, r.show);
-    final kept = r.kept.isEmpty ? '' : ' Kept ${_files(r.kept.length)} the show file has no copy of: ${r.kept.join(', ')}.';
-    return info(message: 'Put the show file copy back into ${_files(r.restored.length)}.$kept');
-  }, phone: false);
+    return (root: root, edits: edits);
+  }
+
+  String relative(String root, FileEdit e) => p.relative(e.path, from: root).replaceAll(r'\', '/');
+  for (final undo in [false, true]) {
+    final path = '/api/show-file/${undo ? 'undo-restore' : 'put-back'}';
+    e.api.get('$path/preview', (_) {
+      final plan = restorePlan(undo: undo);
+      return {
+        'ok': true,
+        'show': plan.root,
+        'revision': fileEditRevision(plan.root, plan.edits),
+        'files': [
+          for (final edit in plan.edits)
+            ShowFileChange(
+              relative(plan.root, edit),
+              edit.before == null
+                  ? 'gone'
+                  : edit.after == null
+                  ? 'added'
+                  : 'changed',
+              detail: edit.changedRange(),
+            ).toJson(),
+        ],
+      };
+    }, phone: false);
+    e.api.post(path, (req) {
+      e.show().requireSxClosed();
+      final plan = restorePlan(undo: undo);
+      if (req.body['revision'] != fileEditRevision(plan.root, plan.edits)) throw ToolError('The restore preview changed. Review the files again.');
+      final names = req.body.strList('files').toSet();
+      final edits = plan.edits.where((edit) => names.contains(relative(plan.root, edit))).toList();
+      if (edits.length != names.length || edits.isEmpty) throw ToolError('Choose the files to restore.');
+      if (undo && edits.length != plan.edits.length) throw ToolError('Undo applies to every file in this restore.');
+      if (edits.any((edit) => p.equals(edit.path, p.join(plan.root, 'fixtures.ini'))) && req.body['patch'] != true) {
+        throw ToolError('Confirm the fixture patch separately before writing it.');
+      }
+      final journal = record(plan.root);
+      if (p.isWithin(plan.root, p.absolute(journal.path))) throw ToolError('The restore record needs a settings folder outside the show.');
+      if (!undo && journal.existsSync()) {
+        final previous = jsonDecode(readText(journal.path)) as Json;
+        final priorEdits = previous.list('files', FileEdit.fromJson);
+        if (previous['finished'] != true && priorEdits.any((edit) => !edit.current) && priorEdits.any((edit) => !edit.reverse().current)) {
+          throw ToolError('Review and undo the interrupted restore before starting another one.');
+        }
+      }
+      final entry = {'show': plan.root, 'at': DateTime.now().toUtc().toIso8601String(), 'files': edits};
+      void saveRecord(bool finished) {
+        journal.parent.createSync(recursive: true);
+        writeTextSafely(journal.path, jsonEncode({...entry, 'finished': finished}), bom: false);
+      }
+
+      applyFileEdits(edits, record: undo ? null : () => saveRecord(false));
+      if (undo) {
+        journal.deleteSync();
+      } else {
+        saveRecord(true);
+      }
+      return info(
+        message:
+            '${undo ? 'Undid the restore of' : 'Put the show file copy back into'} ${_files(edits.length)}. ${edits.map((edit) => relative(plan.root, edit)).join(', ')}',
+      );
+    }, phone: false);
+  }
 }
 
 String _files(int n) => n == 1 ? '1 file' : '$n files';

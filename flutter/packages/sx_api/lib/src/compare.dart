@@ -134,13 +134,29 @@ class CompareInfo {
   };
 }
 
+/// The parts of the ShowXpress files that an Art-Net operation will change.
+class CompareArtNetPreview {
+  const CompareArtNetPreview(this.revision, this.files);
+
+  factory CompareArtNetPreview.fromJson(Json j) => CompareArtNetPreview(
+    j.str('revision'),
+    j.list('files', (f) => (path: f.str('path'), changed: f.boolean('changed'), before: f.strList('before'), after: f.strList('after'))),
+  );
+
+  final String revision;
+  final List<({String path, bool changed, List<String> before, List<String> after})> files;
+}
+
 extension CompareApi on SxClient {
   Future<CompareInfo> compareInfo() => get('/api/compare', CompareInfo.fromJson);
 
   /// Sets ShowXpress up to send Art-Net to this computer ([on]), or puts its
   /// files back as they were. Queued while ShowXpress is open, like a save.
   /// The report is in [ToolResult.out].
-  Future<ToolResult> compareArtNet(bool on) => run('/api/compare/artnet', {'on': on});
+  Future<ToolResult> compareArtNet(bool on, String revision) => run('/api/compare/artnet', {'on': on, 'revision': revision});
+
+  /// Previews both protected files before applying any changes.
+  Future<CompareArtNetPreview> compareArtNetPreview(bool on) => get('/api/compare/artnet/preview', CompareArtNetPreview.fromJson, query: {'on': '$on'});
 
   /// Starts comparing [titles], each recorded for [secs] seconds.
   Future<CompareInfo> compareStart(List<String> titles, {int secs = 20}) => post('/api/compare/start', {'titles': titles, 'secs': secs}, CompareInfo.fromJson);

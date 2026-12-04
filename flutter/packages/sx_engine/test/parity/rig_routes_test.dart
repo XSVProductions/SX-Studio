@@ -75,12 +75,13 @@ void main() {
     expect(r.out, contains('\n\n  SKIP FLASH not changed (it needs at least 2 heads)$_layout'));
   });
 
-  test('rig save: the rig fails after the reversed heads were saved', () async {
+  test('rig save: a later validation failure leaves the reversed heads alone', () async {
+    final before = FlipState.read(env).heads;
     final r = await client.rigApply(['999'], {h140.first: (pan: true, tilt: false)});
     expect(r.ok, isFalse);
-    expect(r.error, "The reversed heads WERE saved, but Tonight's Rig was not: Unknown head(s): 999. NOTHING was changed.");
-    expect(r.out, startsWith('  Reversed heads:\n'));
-    expect(FlipState.read(env).heads.keys, [h140.first]);
+    expect(r.error, 'Unknown head(s): 999. NOTHING was changed.');
+    expect(r.out, isEmpty);
+    expect(FlipState.read(env).heads, before);
   });
 
   test('rig save: the reversed heads fail, nothing else runs', () async {

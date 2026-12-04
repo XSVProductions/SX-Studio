@@ -72,7 +72,7 @@ void main() {
     return {'$_base/$_setup': bytes, '$_base/$manifestName': m, '$_base/$signatureName': utf8.encode(await signManifest(m, signer ?? key.private))};
   }
 
-  UpdateInstaller installer(Map<String, List<int>> files, List<String> started, {bool mac = false}) => UpdateInstaller(
+  UpdateInstaller installer(Map<String, List<int>> files, List<String> started, {bool mac = false, void Function()? onDownload}) => UpdateInstaller(
     appExe: r'C:\Apps\sx_studio.exe',
     mac: mac,
     tempDir: tmp.path,
@@ -81,6 +81,7 @@ void main() {
       final body = files['$from'];
       if (body == null) throw DownloadMissing(from);
       to.writeAsBytesSync(body);
+      if (from.path.endsWith(_setup)) onDownload?.call();
     },
     start: (exe, args) async => started.add([exe, ...args].join(' ')),
   );
@@ -113,6 +114,28 @@ void main() {
   });
 
   group('install', () {
+    test('a save queued during the download prevents quit and disarms the installer', () async {
+      github(() => _release('v2.1.0'));
+      final started = <String>[];
+      final inst = installer(
+        await served(),
+        started,
+        onDownload: () {
+          (engine.sx as _FakeSx).running = true;
+          engine.queue.add(engine.api.find('/api/rig/apply')!, const {
+            'heads': ['1'],
+          });
+        },
+      );
+      engine.provide(inst);
+      final result = await laptop.updateInstall();
+      expect(result.error, contains('waiting ShowXpress saves'));
+      expect(engine.lifetime.quit, isFalse);
+      expect(inst.ready, isNull);
+      await inst.launch();
+      expect(started, isEmpty);
+    });
+
     test('downloads, checks the signature and the installer, then quits; the installer starts only when launched', () async {
       github(() => _release('v2.1.0'));
       final started = <String>[];

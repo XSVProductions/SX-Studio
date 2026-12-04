@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sx_api/sx_api.dart';
 
+import '../show/file_edits.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../sx/remote_setup.dart';
@@ -68,6 +70,96 @@ bool sxSendsArtNet(ShowEnv env, {String? paramPath}) {
 /// True when SX Studio turned ShowXpress's Art-Net on and keeps the copies
 /// to put the files back with.
 bool sxArtNetChanged(String settingsFolder) => File(p.join(sxArtNetBackupDir(settingsFolder), 'state.json')).existsSync() && _state(settingsFolder).isNotEmpty;
+
+/// Prepares a scoped Art-Net change on copies, including the settings snapshot.
+/// Original files are checked again at commit. Preview only Art-Net settings.
+({String revision, List<Json> files, String out, List<FileEdit> edits}) sxArtNetPlan(ShowEnv env, String settings, {required bool on}) {
+  final param = p.normalize(p.absolute(paramIniPath(env)));
+  final fixtures = p.normalize(p.absolute(_fixturesPath(env)));
+  final root = p.normalize(p.absolute(env.root));
+  final st = _state(settings);
+  if (st.isNotEmpty && (!p.equals(st['param'] ?? '', param) || !p.equals(st['fixtures'] ?? '', fixtures))) {
+    throw ToolError('The Art-Net restore belongs to a different ShowXpress installation or show.');
+  }
+  final backup = sxArtNetBackupDir(settings);
+  const names = ['param.ini', 'fixtures.ini', 'param.after', 'fixtures.after', 'state.json'];
+  final before = {for (final name in names) name: fileBytes(p.join(backup, name))};
+  final protected = {param: fileBytes(param), fixtures: fileBytes(fixtures)};
+  if (!on && st.isNotEmpty) {
+    for (final (path, key) in [(param, 'param'), (fixtures, 'fixtures')]) {
+      if (protected[path] == null || before['$key.after'] == null || fileDigest(protected[path]) != fileDigest(before['$key.after'])) {
+        throw ToolError('${p.basename(path)} changed since Art-Net was enabled. Review it in ShowXpress before restoring.');
+      }
+    }
+  }
+  if (on && st.isNotEmpty && !sxSendsArtNet(env)) {
+    throw ToolError('Put back the previously reviewed Art-Net settings before enabling them again.');
+  }
+
+  final temp = Directory.systemTemp.createTempSync('sx_artnet_plan_');
+  try {
+    final draft = ShowEnv(p.join(temp.path, 'LightShows', 'Review'));
+    final draftParam = paramIniPath(draft), draftFixtures = _fixturesPath(draft);
+    final stagedSettings = p.join(temp.path, 'settings');
+    final stagedBackup = sxArtNetBackupDir(stagedSettings);
+    void copy(String path, List<int>? bytes) {
+      if (bytes != null) (File(path)..parent.createSync(recursive: true)).writeAsBytesSync(bytes);
+    }
+
+    copy(draftParam, protected[param]);
+    copy(draftFixtures, protected[fixtures]);
+    for (final name in names) {
+      copy(p.join(stagedBackup, name), before[name]);
+    }
+    if (st.isNotEmpty) {
+      File(p.join(stagedBackup, 'state.json')).writeAsStringSync(jsonEncode({...st, 'param': draftParam, 'fixtures': draftFixtures}));
+    }
+    final out = on ? sxArtNetOn(draft, stagedSettings) : sxArtNetPutBack(draft, stagedSettings);
+    final stagedState = _state(stagedSettings);
+    final edits = [
+      FileEdit(param, protected[param], fileBytes(draftParam)),
+      FileEdit(fixtures, protected[fixtures], fileBytes(draftFixtures)),
+      for (final name in names.where((name) => name != 'state.json')) FileEdit(p.join(backup, name), before[name], fileBytes(p.join(stagedBackup, name))),
+      FileEdit(
+        p.join(backup, 'state.json'),
+        before['state.json'],
+        on
+            ? (st.isNotEmpty || stagedState.isEmpty ? before['state.json'] : utf8.encode(jsonEncode({'param': param, 'fixtures': fixtures})))
+            : (st.isEmpty ? before['state.json'] : utf8.encode('{}')),
+      ),
+    ];
+    return (
+      revision: fileEditRevision('$root|$on', edits),
+      files: [
+        for (final edit in edits.take(2))
+          {
+            'path': edit.path,
+            'changed': edit.changed,
+            'before': _artNetPreview(edit.before, settings: edit.path == param),
+            'after': _artNetPreview(edit.after, settings: edit.path == param),
+          },
+      ],
+      out: out,
+      edits: edits,
+    );
+  } finally {
+    temp.deleteSync(recursive: true);
+  }
+}
+
+List<String> _artNetPreview(List<int>? bytes, {required bool settings}) {
+  final lines = const LineSplitter().convert(utf8.decode(bytes ?? const [], allowMalformed: true).replaceFirst('\uFEFF', ''));
+  if (settings) {
+    return [
+      for (final line in lines)
+        if (line.trim().toLowerCase() == '[network]' || _enableRx.hasMatch(line)) line,
+    ];
+  }
+  return [
+    for (var i = 0; i < lines.length; i++)
+      if (_addressRx.hasMatch(lines[i])) ...[lines[i], if (i + 1 < lines.length && _ipRx.hasMatch(lines[i + 1])) lines[i + 1]],
+  ];
+}
 
 Map<String, String> _state(String settingsFolder) {
   final f = File(p.join(sxArtNetBackupDir(settingsFolder), 'state.json'));

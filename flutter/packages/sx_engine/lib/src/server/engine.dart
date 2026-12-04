@@ -24,6 +24,7 @@ import 'api.dart';
 import 'lifetime.dart';
 import 'phone.dart';
 import 'queue.dart';
+import 'queue_guard.dart';
 import 'routes/routes.dart';
 
 /// The version this build of SX Studio reports, and compares with GitHub's
@@ -85,7 +86,13 @@ class EngineConfig {
 /// HTTP, and so does a phone, which is why both see the same thing.
 class Engine {
   Engine(this.config, {SxApp? sx}) : sx = sx ?? defaultSxApp(), dmx = DmxHub(config.dmx ?? defaultDmxSpec()) {
-    queue = SaveQueue(sxOpen: () => this.sx.running, busy: () => dmx.busy || liveHold.on, reopenSx: this.sx.launch, runSave: runSave);
+    queue = SaveQueue(
+      sxOpen: () => this.sx.running,
+      busy: () => dmx.busy || liveHold.on,
+      reopenSx: this.sx.launch,
+      runSave: runSave,
+      capture: (route) => captureQueuedShow(show, route),
+    );
     registerRoutes(this);
   }
 
@@ -344,7 +351,15 @@ class Engine {
     }
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.
-    if (route.queue != null && psTruthy(body['queue']) && sx.running) return _json(queue.add(route, body));
+    if (route.queue != null && psTruthy(body['queue']) && sx.running) {
+      try {
+        return _json(queue.add(route, body, query: req.url.queryParameters, fromPhone: fromPhone));
+      } on ToolError catch (error) {
+        return _json({'ok': false, 'error': error.message, 'out': ''});
+      } on FileSystemException {
+        return _json({'ok': false, 'error': 'The show files could not be checked. Nothing was queued.', 'out': ''});
+      }
+    }
     final request = ApiRequest(body: body, query: req.url.queryParameters, fromPhone: fromPhone);
     return _json(await (route.method == 'POST' ? runSave(route, request) : runRoute(route, request)));
   }

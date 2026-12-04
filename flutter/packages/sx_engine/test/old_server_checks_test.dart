@@ -110,6 +110,9 @@ void main() {
         '/api/show-file/master',
         '/api/show-file/keep',
         '/api/show-file/put-back',
+        '/api/show-file/put-back/preview',
+        '/api/show-file/undo-restore',
+        '/api/show-file/undo-restore/preview',
         '/api/fixtures',
         '/api/fixtures/address',
         '/api/fixtures/add',
@@ -179,6 +182,23 @@ void main() {
   });
 
   group('queue', () {
+    test('a late edit leaves the queued write unapplied', () async {
+      sx.running = true;
+      await speed({
+        'queue': true,
+        'changes': [
+          {'sec': 'page1_button1', 'title': 'CHASE', 'fader': 1},
+        ],
+      });
+      final file = File(p.join(show, 'Live', 'live.ini'));
+      file.writeAsStringSync('${ini()}\n[operator-edited]\n');
+      final edited = ini();
+      sx.running = false;
+      await engine.queue.run(reopen: false);
+      expect(ini(), edited);
+      expect(engine.queue.done!.list('results', (j) => j).single['error'], contains('show files changed'));
+    });
+
     test('a save while ShowXpress is open is queued only when it asks to be', () async {
       sx.running = true;
       final direct = await speed({

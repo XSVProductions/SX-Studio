@@ -220,6 +220,22 @@ export class CameraRig {
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
   private readonly onWheelBound: (ev: WheelEvent) => void;
+  /** Setup: whether a left press on empty space may grab the floor right now. */
+  private floorGrabAllowed: () => boolean = () => false;
+  private placingControls = false;
+  /** A left-drag in Setup holding a floor (or ceiling) point under the cursor. */
+  private floorGrab: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    plane: THREE.Plane;
+    anchor: THREE.Vector3;
+    active: boolean;
+  } | null = null;
+  private readonly grabHit = new THREE.Vector3();
+  private readonly onGrabDownBound: (ev: PointerEvent) => void;
+  private readonly onGrabMoveBound: (ev: PointerEvent) => void;
+  private readonly onGrabUpBound: (ev: PointerEvent) => void;
 
   constructor(canvas: HTMLCanvasElement, aspect: number) {
     this.canvas = canvas;
@@ -272,7 +288,112 @@ export class CameraRig {
       capture: true,
     });
 
+    this.onGrabDownBound = (ev) => this.handleGrabDown(ev);
+    this.onGrabMoveBound = (ev) => this.handleGrabMove(ev);
+    this.onGrabUpBound = (ev) => this.handleGrabUp(ev);
+    this.canvas.addEventListener('pointerdown', this.onGrabDownBound);
+    window.addEventListener('pointermove', this.onGrabMoveBound);
+    window.addEventListener('pointerup', this.onGrabUpBound);
+    window.addEventListener('pointercancel', this.onGrabUpBound);
+
     this.controls.update();
+  }
+
+  /**
+   * Setup's placing controls. Left-drag on empty space grabs the floor and
+   * slides the room under the cursor like a map, so missing an item never
+   * turns the view. Right-drag turns. Off: the usual orbit on the left button.
+   */
+  public setPlacingControls(on: boolean, allowed: (() => boolean) | null = null): void {
+    this.placingControls = on;
+    this.floorGrabAllowed = on && allowed ? allowed : () => on;
+    this.controls.mouseButtons.LEFT = on ? (-1 as unknown as THREE.MOUSE) : THREE.MOUSE.ROTATE;
+    this.controls.mouseButtons.RIGHT = on ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
+    if (!on) this.floorGrab = null;
+  }
+
+  public isPlacingControls(): boolean {
+    return this.placingControls;
+  }
+
+  /** True while a left-drag is sliding the view over the floor. */
+  public isGrabbingFloor(): boolean {
+    return Boolean(this.floorGrab?.active);
+  }
+
+  private rayAt(clientX: number, clientY: number): THREE.Ray {
+    const rect = this.canvas.getBoundingClientRect();
+    this.ndc.set(
+      rect.width > 0 ? ((clientX - rect.left) / rect.width) * 2 - 1 : 0,
+      rect.height > 0 ? -((clientY - rect.top) / rect.height) * 2 + 1 : 0
+    );
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    return this.raycaster.ray;
+  }
+
+  private handleGrabDown(ev: PointerEvent): void {
+    if (!this.placingControls || ev.button !== 0 || ev.pointerType === 'touch') return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (!this.controls.enabled || !this.floorGrabAllowed()) return;
+    const ray = this.rayAt(ev.clientX, ev.clientY);
+    // Below the horizon the floor is grabbed; above it, the ceiling.
+    const dy = ray.direction.y;
+    const y = dy < -0.02 ? this.bounds.minY : dy > 0.02 ? this.bounds.maxY : null;
+    if (y === null) return;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
+    if (!ray.intersectPlane(plane, this.grabHit)) return;
+    if (this.grabHit.distanceTo(this.camera.position) > 60) return;
+    this.floorGrab = {
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      plane,
+      anchor: this.grabHit.clone(),
+      active: false,
+    };
+  }
+
+  private handleGrabMove(ev: PointerEvent): void {
+    const g = this.floorGrab;
+    if (!g || ev.pointerId !== g.pointerId) return;
+    if (!this.controls.enabled) {
+      this.floorGrab = null;
+      return;
+    }
+    if (!g.active) {
+      if (Math.hypot(ev.clientX - g.startX, ev.clientY - g.startY) < 4) return;
+      g.active = true;
+      this.transition = null;
+      this.zoomGoal = null;
+      for (const cb of this.userInteractListeners) cb();
+    }
+    const ray = this.rayAt(ev.clientX, ev.clientY);
+    if (!ray.intersectPlane(g.plane, this.grabHit)) return;
+    let dx = g.anchor.x - this.grabHit.x;
+    let dz = g.anchor.z - this.grabHit.z;
+    // Near the horizon one pixel spans metres; cap a single move so it never jumps.
+    const len = Math.hypot(dx, dz);
+    if (len > 2.5) {
+      dx *= 2.5 / len;
+      dz *= 2.5 / len;
+    }
+    this.moveFlat(dx, dz);
+  }
+
+  private handleGrabUp(ev: PointerEvent): void {
+    if (this.floorGrab && ev.pointerId === this.floorGrab.pointerId) {
+      this.floorGrab = null;
+    }
+  }
+
+  /** Moves camera and target together over the floor, so the view never turns. */
+  public moveFlat(dx: number, dz: number): void {
+    this.camera.position.x += dx;
+    this.camera.position.z += dz;
+    this.controls.target.x += dx;
+    this.controls.target.z += dz;
+    this.clampBounds();
   }
 
   /**
@@ -575,11 +696,11 @@ export class CameraRig {
       THREE.MathUtils.clamp(point[2], b.minZ + margin, b.maxZ - margin)
     );
     const offset = this.camera.position.clone().sub(this.controls.target);
-    const maxFlyDist = Math.min(offset.length(), 6.5);
+    // Come in close enough to place things by eye, keeping the same heading.
     if (offset.lengthSq() < 0.01) {
-      offset.set(0, 1.4, -3.5);
+      offset.set(0, 1.2, -2.6);
     } else {
-      offset.setLength(Math.max(1.8, maxFlyDist));
+      offset.setLength(THREE.MathUtils.clamp(offset.length(), 1.8, 3.2));
     }
     const endPos = endTarget.clone().add(offset);
     endPos.y = Math.max(b.minY + 0.45, Math.min(b.maxY - 0.2, endPos.y));
@@ -637,6 +758,10 @@ export class CameraRig {
     this.canvas.removeEventListener('wheel', this.onWheelBound, {
       capture: true,
     });
+    this.canvas.removeEventListener('pointerdown', this.onGrabDownBound);
+    window.removeEventListener('pointermove', this.onGrabMoveBound);
+    window.removeEventListener('pointerup', this.onGrabUpBound);
+    window.removeEventListener('pointercancel', this.onGrabUpBound);
     this.controls.dispose();
   }
 

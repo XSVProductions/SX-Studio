@@ -2726,6 +2726,111 @@ runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, 
   }
 });
 
+runTest('Setup placing: left-drag grabs the floor and slides the view without turning; edge drag ramps', () => {
+  // Edge ramp: nothing in the middle, full speed at and past the edge.
+  assert.equal(setup.edgePanFromPointer(500, 300, 1000, 600), null);
+  const r = setup.edgePanFromPointer(999, 300, 1000, 600);
+  assert.ok(r.right > 0.95 && Math.abs(r.forward) < 1e-6);
+  const tl = setup.edgePanFromPointer(-40, -40, 1000, 600);
+  assert.equal(tl.right, -1);
+  assert.equal(tl.forward, 1);
+  const bottom = setup.edgePanFromPointer(500, 590, 1000, 600);
+  assert.ok(bottom.forward < 0 && bottom.right === 0);
+
+  const listeners = new Map();
+  const on = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const off = (map) => (type, fn) => {
+    const list = map.get(type) || [];
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  };
+  const winListeners = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = { addEventListener: on(winListeners), removeEventListener: off(winListeners) };
+  const doc = { addEventListener() {}, removeEventListener() {} };
+  const canvas = {
+    style: {},
+    ownerDocument: doc,
+    addEventListener: on(listeners),
+    removeEventListener: off(listeners),
+    getRootNode: () => doc,
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    hasPointerCapture: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 }),
+    clientWidth: 1000,
+    clientHeight: 600,
+  };
+  try {
+    const rig = new cameraRigMod.CameraRig(canvas, 1000 / 600);
+    rig.setRoomBounds({ minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 }, true);
+    rig.camera.position.set(0, 3.2, -6);
+    rig.controls.target.set(0, 1.2, 0);
+    rig.controls.update();
+    rig.setPlacingControls(true, () => true);
+    assert.equal(rig.controls.mouseButtons.LEFT, -1);
+    assert.equal(rig.controls.mouseButtons.RIGHT, THREE.MOUSE.ROTATE);
+
+    const fire = (map, type, ev) => {
+      for (const fn of [...(map.get(type) || [])]) fn(ev);
+    };
+    const ev = (x, y) => ({
+      button: 0, pointerId: 7, pointerType: 'mouse', clientX: x, clientY: y,
+      shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+      preventDefault() {}, stopPropagation() {},
+    });
+    const dir0 = rig.controls.target.clone().sub(rig.camera.position).normalize();
+    const y0 = rig.camera.position.y;
+    const floorAt = (x, y) => {
+      const ray = new THREE.Raycaster();
+      rig.camera.updateMatrixWorld();
+      ray.setFromCamera(new THREE.Vector2((x / 1000) * 2 - 1, -(y / 600) * 2 + 1), rig.camera);
+      const hit = new THREE.Vector3();
+      ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit);
+      return hit;
+    };
+    const anchor = floorAt(500, 450);
+    fire(listeners, 'pointerdown', ev(500, 450));
+    for (let i = 1; i <= 10; i++) fire(winListeners, 'pointermove', ev(500 - i * 12, 450 - i * 6));
+    fire(winListeners, 'pointerup', ev(380, 390));
+
+    const moved = rig.camera.position.clone();
+    assert.ok(Math.hypot(moved.x, moved.z + 6) > 0.3, 'the view slid');
+    assert.ok(Math.abs(moved.y - y0) < 1e-9, 'height kept');
+    const dir1 = rig.controls.target.clone().sub(rig.camera.position).normalize();
+    assert.ok(dir0.dot(dir1) > 0.99999, 'view never turns');
+    const under = floorAt(380, 390);
+    assert.ok(under.distanceTo(anchor) < 0.02, `grabbed spot stays under the cursor (${under.distanceTo(anchor)})`);
+
+    // A click without moving does not slide.
+    const before = rig.camera.position.clone();
+    fire(listeners, 'pointerdown', ev(400, 400));
+    fire(winListeners, 'pointermove', ev(402, 401));
+    fire(winListeners, 'pointerup', ev(402, 401));
+    assert.ok(rig.camera.position.distanceTo(before) < 1e-9);
+
+    // Leaving Setup gives the left button back to orbit and stops grabbing.
+    rig.setPlacingControls(false);
+    assert.equal(rig.controls.mouseButtons.LEFT, THREE.MOUSE.ROTATE);
+    fire(listeners, 'pointerdown', ev(500, 450));
+    fire(winListeners, 'pointermove', ev(300, 450));
+    assert.equal(rig.isGrabbingFloor(), false);
+
+    // Double-click fly-to comes in close (about 3 m) and keeps the heading.
+    rig.camera.position.set(0, 3.2, -10);
+    rig.controls.target.set(0, 1.2, 0);
+    rig.flyTargetTo([4, 0, 6], false);
+    const d = rig.camera.position.distanceTo(rig.controls.target);
+    assert.ok(d <= 3.21 && d >= 1.79, `close up (${d})`);
+    rig.dispose();
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

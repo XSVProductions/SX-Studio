@@ -481,6 +481,8 @@ export class SetupTools {
     offsetX: number;
     offsetZ: number;
     active: boolean;
+    lastX: number;
+    lastY: number;
   } | null = null;
   private readonly onBodyDownBound: (ev: PointerEvent) => void;
   private readonly onBodyMoveBound: (ev: PointerEvent) => void;
@@ -598,14 +600,53 @@ export class SetupTools {
     g.helper?.rotate?.clear();
   }
 
-  private getPointerRay(ev: PointerEvent): THREE.Ray {
+  private getPointerRay(ev: { clientX: number; clientY: number }): THREE.Ray {
     const rect = this.domElement.getBoundingClientRect();
     this.bodyNdc.x =
       rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0;
     this.bodyNdc.y =
       rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+    this.camera.updateMatrixWorld();
     this.bodyRaycaster.setFromCamera(this.bodyNdc, this.camera);
     return this.bodyRaycaster.ray;
+  }
+
+  /** True when a press should belong to the selected item (gizmo hovered or a drag running). */
+  public isPointerBusy(): boolean {
+    return this.isDragging || this.bodyDrag !== null || (this.attached !== null && this.transformControls.axis !== null);
+  }
+
+  /**
+   * While an item is dragged by its body near the edge of the view, how hard
+   * to slide the view that way (forward, right, each -1 to 1), so the item can
+   * be carried across the room. Null when not dragging or away from the edges.
+   */
+  public edgePanInput(): { forward: number; right: number } | null {
+    const drag = this.bodyDrag;
+    if (!drag || !drag.active) return null;
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return edgePanFromPointer(drag.lastX - rect.left, drag.lastY - rect.top, rect.width, rect.height);
+  }
+
+  /** Keeps the dragged item under the cursor after the view slid. */
+  public refreshBodyDrag(): void {
+    const drag = this.bodyDrag;
+    if (!drag || !drag.active) return;
+    this.placeBodyAt(drag.lastX, drag.lastY);
+  }
+
+  private placeBodyAt(clientX: number, clientY: number): void {
+    const drag = this.bodyDrag;
+    if (!drag) return;
+    const obj = this.getAttachedObject3D();
+    if (!obj) return;
+    const ray = this.getPointerRay({ clientX, clientY });
+    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -drag.planeY);
+    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
+    obj.position.x = this.dragHit.x + drag.offsetX;
+    obj.position.z = this.dragHit.z + drag.offsetZ;
+    this.emitCurrentTransform(false, true);
   }
 
   private handleBodyPointerDown(ev: PointerEvent): void {
@@ -651,6 +692,8 @@ export class SetupTools {
       offsetX: obj.position.x - this.dragHit.x,
       offsetZ: obj.position.z - this.dragHit.z,
       active: false,
+      lastX: ev.clientX,
+      lastY: ev.clientY,
     };
   }
 
@@ -669,16 +712,9 @@ export class SetupTools {
       this.callbacks.onDraggingChanged(true);
     }
 
-    const obj = this.getAttachedObject3D();
-    if (!obj) return;
-
-    const ray = this.getPointerRay(ev);
-    this.dragPlane.set(new THREE.Vector3(0, 1, 0), -drag.planeY);
-    if (!ray.intersectPlane(this.dragPlane, this.dragHit)) return;
-
-    obj.position.x = this.dragHit.x + drag.offsetX;
-    obj.position.z = this.dragHit.z + drag.offsetZ;
-    this.emitCurrentTransform(false, true);
+    drag.lastX = ev.clientX;
+    drag.lastY = ev.clientY;
+    this.placeBodyAt(ev.clientX, ev.clientY);
   }
 
   private handleBodyPointerUp(ev: PointerEvent): void {
@@ -1074,4 +1110,24 @@ export class SetupTools {
     this.callbacks.onTransformReadout?.(readout);
     return readout;
   }
+}
+
+/**
+ * How hard to slide the view while a dragged item is near an edge of the
+ * view: zero more than 56 px in, full speed at the edge and beyond it.
+ * Forward is toward the top of the view, right toward its right side.
+ */
+export function edgePanFromPointer(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  margin = 56
+): { forward: number; right: number } | null {
+  const m = Math.max(1, Math.min(margin, width / 4, height / 4));
+  const ramp = (inside: number) => Math.max(0, Math.min(1, (m - inside) / m));
+  const right = ramp(width - x) - ramp(x);
+  const forward = ramp(y) - ramp(height - y);
+  if (Math.abs(right) < 1e-3 && Math.abs(forward) < 1e-3) return null;
+  return { forward, right };
 }

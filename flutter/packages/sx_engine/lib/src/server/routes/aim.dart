@@ -4,6 +4,7 @@ import '../../ps_compat.dart';
 import '../../show/show_env.dart';
 import '../../sx/pending_presses.dart';
 import '../../tools/aim/aim.dart';
+import '../../tools/aim/review.dart';
 import '../api.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -40,19 +41,39 @@ void registerAimRoutes(Engine e) {
 
   e.api.get('/api/preview', (req) => aimPreview(e.show(), aimModeOf(req.query['mode'] ?? '')));
 
+  AimReview plan(Json body, {required bool home}) {
+    final w = psInt(body['w']), d = psInt(body['d']);
+    if (!home && (w < 20 || w > 300 || d < 20 || d > 300)) throw ToolError('Size must be 20-300%.');
+    return reviewAim(
+      e.show(),
+      e.settingsFolder,
+      aimModeOf(bodyText(body['mode'])),
+      home: home,
+      size: '$w $d',
+      force: psTruthy(body['force']),
+      choose: body.containsKey('scenes') ? body.strList('scenes').toSet() : null,
+    );
+  }
+
+  e.api.post('/api/aim/review', (req) {
+    final home = req.body['home'] == true;
+    if (!req.body.containsKey('scenes')) return aimSelection(e.show(), e.settingsFolder, aimModeOf(bodyText(req.body['mode'])), home: home);
+    return plan(req.body, home: home).toJson();
+  });
+
   e.api.post('/api/apply', queue: aimQueue, (req) {
-    final out = applyAims(e.show(), req.body);
+    final review = req.body.strOrNull('review');
+    final out = review == null ? applyAims(e.show(), req.body) : plan(req.body, home: false).apply(review);
     // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`)
     final room = aimModeOf(bodyText(req.body['mode'])) == AimMode.room;
     e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
     return out;
   });
 
-  e.api.post(
-    '/api/home',
-    queue: Queueable('Aim Movers (reset)', key: aimQueue.key, detail: aimQueue.detail),
-    (req) => aimHome(e.show(), aimModeOf(bodyText(req.body['mode']))),
-  );
+  e.api.post('/api/home', queue: Queueable('Aim Movers (reset)', key: aimQueue.key, detail: aimQueue.detail), (req) {
+    final review = req.body.strOrNull('review');
+    return review == null ? aimHome(e.show(), aimModeOf(bodyText(req.body['mode']))) : plan(req.body, home: true).apply(review);
+  });
 
   // always the room: only the room has buttons to add
   e.api.post('/api/aim/install', queue: const Queueable('ROOM buttons on the SETUP page'), (req) => aimInstall(e.show(), AimMode.room));

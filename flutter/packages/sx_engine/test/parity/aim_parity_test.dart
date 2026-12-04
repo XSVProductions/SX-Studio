@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/tools/aim/review.dart';
 import 'package:test/test.dart';
 
 import 'aim_helpers.dart';
@@ -98,6 +99,29 @@ void main() {
   final aimsJson = {
     'aims': {for (final e in aims.entries) e.key: e.value.toJson()},
   };
+
+  test('reviewed aim changes only selected outputs and remembers the selection', () {
+    final temp = Directory.systemTemp.createTempSync('sx_aim_selection_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final copy = Directory('${temp.path}/show');
+    final settings = Directory('${temp.path}/settings');
+    copyDir(Directory(realShowPath!), copy);
+    final env = ShowEnv(copy.path);
+    aimed(env);
+    final keep = env.file(shapes.last);
+    final modify = env.file(shapes.first);
+    final kept = keep.readAsBytesSync(), original = modify.readAsBytesSync();
+    final selected = {shapes.first};
+    final plan = reviewAim(env, settings.path, AimMode.floor, home: false, size: '120 90', force: true, choose: selected);
+    expect(keep.readAsBytesSync(), kept);
+    expect(modify.readAsBytesSync(), original);
+    expect(plan.toJson().list('changes', (j) => j.str('file')), contains(shapes.first));
+    expect(() => plan.apply('stale'), throwsA(isA<ToolError>()));
+    plan.apply(plan.revision);
+    expect(keep.readAsBytesSync(), kept);
+    expect(modify.readAsBytesSync(), isNot(original));
+    expect(reviewAim(env, settings.path, AimMode.floor, home: false, size: '120 90', force: true).selected, selected);
+  });
 
   group('preview', () {
     for (final mode in AimMode.values) {

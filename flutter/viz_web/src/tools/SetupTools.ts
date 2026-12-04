@@ -431,6 +431,11 @@ export interface SetupToolsCallbacks {
   onObjectTransform?(payload: ObjectTransformPayload): void;
   onTransformReadout?(info: LiveTransformReadout | null): void;
   onAxisTooltip?(text: string | null): void;
+  /**
+   * A plain press in Setup that missed the selected item: select whatever is
+   * under it now, so one press-and-drag picks an item up and moves it.
+   */
+  onPressUnselected?(clientX: number, clientY: number): void;
 }
 
 type AttachedTarget =
@@ -611,6 +616,16 @@ export class SetupTools {
     return this.bodyRaycaster.ray;
   }
 
+  private refreshGizmoHover(ev: { clientX: number; clientY: number }): void {
+    if (!this.transformControls.enabled || this.isDragging) return;
+    this.transformHelper.updateMatrixWorld(true);
+    this.getPointerRay(ev);
+    const tc = this.transformControls as unknown as {
+      pointerHover?: (pointer: { x: number; y: number; button: number }) => void;
+    };
+    tc.pointerHover?.call(this.transformControls, { x: this.bodyNdc.x, y: this.bodyNdc.y, button: -1 });
+  }
+
   /** True when a press should belong to the selected item (gizmo hovered or a drag running). */
   public isPointerBusy(): boolean {
     return this.isDragging || this.bodyDrag !== null || (this.attached !== null && this.transformControls.axis !== null);
@@ -652,7 +667,6 @@ export class SetupTools {
   private handleBodyPointerDown(ev: PointerEvent): void {
     if (
       this.mode !== 'setup' ||
-      !this.attached ||
       ev.button !== 0 ||
       ev.shiftKey ||
       ev.ctrlKey ||
@@ -662,15 +676,26 @@ export class SetupTools {
     ) {
       return;
     }
-    // Let gizmo handles win whenever pointer is over an arrow or ring
-    if (this.transformControls.axis !== null) return;
+    // Let gizmo handles win whenever pointer is over an arrow or ring. Check
+    // afresh: the hover state is only as new as the last frame and mouse move,
+    // so right after a selection change it can point at the old gizmo.
+    if (this.attached) this.refreshGizmoHover(ev);
+    if (this.attached && this.transformControls.axis !== null) return;
 
-    const obj = this.getAttachedObject3D();
+    let obj = this.getAttachedObject3D();
+    let ray = this.getPointerRay(ev);
+    let hits = obj ? this.bodyRaycaster.intersectObject(obj, true) : [];
+    if (hits.length === 0) {
+      // Missed the selected item (or none selected): pick up what is under the press.
+      if (!this.callbacks.onPressUnselected) return;
+      this.callbacks.onPressUnselected(ev.clientX, ev.clientY);
+      obj = this.getAttachedObject3D();
+      if (!obj) return;
+      ray = this.getPointerRay(ev);
+      hits = this.bodyRaycaster.intersectObject(obj, true);
+      if (hits.length === 0) return;
+    }
     if (!obj) return;
-
-    const ray = this.getPointerRay(ev);
-    const hits = this.bodyRaycaster.intersectObject(obj, true);
-    if (hits.length === 0) return;
 
     const planeY = obj.position.y;
     this.dragPlane.set(new THREE.Vector3(0, 1, 0), -planeY);

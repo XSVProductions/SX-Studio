@@ -4,16 +4,17 @@ export const NARROW_VIEWPORT_MAX_PX = 620;
 
 /**
  * Determines whether the Setup Keys help panel should start collapsed.
- * Honors an explicit saved user preference ('1' or '0'), otherwise collapses
- * automatically on phone/narrow viewports (<= 620 px) so it never blocks the 3D view.
+ * Honors an explicit saved user preference ('1' or '0'). Otherwise it starts
+ * folded to its small Keys button on every screen, because open it covers the
+ * right side of the room and swallows clicks meant for items there.
  */
 export function shouldCollapseKeysByDefault(
   storedPreference: string | null | undefined,
-  viewportWidth: number
+  _viewportWidth: number
 ): boolean {
   if (storedPreference === '1') return true;
   if (storedPreference === '0') return false;
-  return viewportWidth <= NARROW_VIEWPORT_MAX_PX;
+  return true;
 }
 
 export interface VizQueryConfig {

@@ -901,6 +901,10 @@ class VizApp {
       onTransformReadout: (info) => {
         this.showTransformReadout(info);
       },
+      onPressUnselected: (clientX, clientY) => {
+        if (this.mode !== 'setup' || this.aimMode || this.presentationMode) return;
+        this.picker?.pickAtClientCoords(clientX, clientY, false);
+      },
       onAxisTooltip: (text) => {
         this.showGizmoAxisTooltip(text);
       },
@@ -1582,7 +1586,8 @@ class VizApp {
       this.focusCanvasForKeys();
     }
 
-    if (this.hostMode === 'standalone' || this.hostMode === 'window') {
+    // Setup selects at once (the app confirms it), so a press can pick a head up and drag it.
+    if (this.hostMode === 'standalone' || this.hostMode === 'window' || (this.mode === 'setup' && !additive)) {
       this.selectedStructureId = null;
       this.selectedObjectId = null;
       const clickedKey = `${fixtureId}:${member}`;

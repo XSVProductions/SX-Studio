@@ -2526,7 +2526,8 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
 runTest('A10 phone overlays: Keys panel collapses by default on narrow viewports and mobile CSS guards exist', () => {
   assert.equal(configMod.shouldCollapseKeysByDefault(null, 390), true);
   assert.equal(configMod.shouldCollapseKeysByDefault(null, 620), true);
-  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), false);
+  // Folded on a laptop too until opened: open, it covers items on the right of the room.
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), true);
   assert.equal(configMod.shouldCollapseKeysByDefault('0', 390), false);
   assert.equal(configMod.shouldCollapseKeysByDefault('1', 1280), true);
 

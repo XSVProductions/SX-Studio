@@ -53,7 +53,8 @@ export function computeZoomThroughStep(
   rayDir: Vec3,
   scrollIn: boolean,
   stepScale: number,
-  bounds: RoomBounds
+  bounds: RoomBounds,
+  maxYOverride?: number
 ): { position: Vec3; target: Vec3 } {
   const minAhead = 1.6;
   const closest = 0.35;
@@ -124,7 +125,8 @@ export function computeZoomThroughStep(
       24,
       bounds.maxY * 5,
       (bounds.maxZ - bounds.minZ) * 1.4,
-      (bounds.maxX - bounds.minX) * 1.4
+      (bounds.maxX - bounds.minX) * 1.4,
+      maxYOverride ?? 0
     );
     const backRoom = (x: number, y: number, z: number, dx: number, dy: number, dz: number) =>
       Math.max(
@@ -215,8 +217,12 @@ export function computePlanViewPose(
   const hForZ = (roomL * 0.58) / Math.max(0.1, halfTan);
   const hForX =
     (roomW * 0.58) / Math.max(0.1, halfTan * Math.max(0.35, aspect));
-  const maxPlanY = Math.max(24, bounds.maxY * 5, roomL * 1.4, roomW * 1.4);
-  const y = THREE.MathUtils.clamp(Math.max(10, hForZ, hForX), 10, maxPlanY);
+  const neededY = Math.max(10, hForZ, hForX);
+  const maxPlanY = Math.min(
+    75,
+    Math.max(24, bounds.maxY * 5, roomL * 1.4, roomW * 1.4, neededY * 1.05)
+  );
+  const y = THREE.MathUtils.clamp(neededY, 10, maxPlanY);
   return {
     position: [cx, y, cz - 0.05],
     target: [cx, bounds.minY + 0.2, cz],
@@ -257,6 +263,8 @@ export class CameraRig {
   private floorGrabAllowed: () => boolean = () => false;
   private placingControls = false;
   private planMode = false;
+  private planMaxY = 36;
+  private baseMaxDistance = 30.0;
   private prePlanPose: { position: Vec3; target: Vec3; fovDeg: number } | null = null;
   /** A left-drag in Setup holding a floor (or ceiling) point under the cursor. */
   private floorGrab: {
@@ -274,7 +282,7 @@ export class CameraRig {
 
   constructor(canvas: HTMLCanvasElement, aspect: number) {
     this.canvas = canvas;
-    this.camera = new THREE.PerspectiveCamera(50, Math.max(0.1, aspect), 0.12, 85);
+    this.camera = new THREE.PerspectiveCamera(50, Math.max(0.1, aspect), 0.12, 120);
     this.camera.position.set(0, 3.2, -10.5);
 
     this.controls = new OrbitControls(this.camera, canvas);
@@ -366,6 +374,8 @@ export class CameraRig {
     this.applyControlLocks();
 
     const plan = computePlanViewPose(this.bounds, this.camera.aspect, this.camera.fov);
+    this.planMaxY = Math.max(36, plan.position[1] + 6);
+    this.controls.maxDistance = Math.max(this.baseMaxDistance, plan.position[1] + 8);
     const endPos = new THREE.Vector3(...plan.position);
     const endTarget = new THREE.Vector3(...plan.target);
 
@@ -400,6 +410,7 @@ export class CameraRig {
     this.planMode = false;
     this.controls.minPolarAngle = 0.04;
     this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.maxDistance = this.baseMaxDistance;
     this.applyControlLocks();
 
     const prev = this.prePlanPose;
@@ -572,7 +583,8 @@ export class CameraRig {
       [ray.x, ray.y, ray.z],
       scrollIn,
       stepScale,
-      this.bounds
+      this.bounds,
+      this.planMode ? this.planMaxY : undefined
     );
     this.zoomGoal = {
       position: new THREE.Vector3(next.position[0], next.position[1], next.position[2]),
@@ -590,7 +602,10 @@ export class CameraRig {
       bounds.maxX - bounds.minX,
       bounds.maxZ - bounds.minZ
     );
-    this.controls.maxDistance = Math.max(16, diag * 1.15);
+    this.baseMaxDistance = Math.max(16, diag * 1.15);
+    this.controls.maxDistance = this.planMode
+      ? Math.max(this.baseMaxDistance, this.planMaxY + 2)
+      : this.baseMaxDistance;
     if (roomChanged) {
       this.hasInitializedBounds = true;
       this.applyPreset('home', false);
@@ -962,7 +977,8 @@ export class CameraRig {
       24,
       b.maxY * 5,
       (b.maxZ - b.minZ) * 1.4,
-      (b.maxX - b.minX) * 1.4
+      (b.maxX - b.minX) * 1.4,
+      this.planMode ? this.planMaxY : 0
     );
     const cx = THREE.MathUtils.clamp(c.x, b.minX - padX, b.maxX + padX) - c.x;
     const cy = THREE.MathUtils.clamp(c.y, b.minY + 0.3, maxY) - c.y;

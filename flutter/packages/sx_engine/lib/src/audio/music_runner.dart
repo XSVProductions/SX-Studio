@@ -133,8 +133,14 @@ class MusicRunner {
       if (!running) return status();
       _l?.commands.send('rec-stop');
     }
-    // the listener's next status says whether it is recording
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // Wait for the listener's answer: it sends a status as soon as it has
+    // handled the command. A fixed wait lost the race on a slow computer.
+    final until = DateTime.now().add(const Duration(seconds: 2));
+    while (running && DateTime.now().isBefore(until)) {
+      final s = _status;
+      if (on ? (s.recording.isNotEmpty || s.error.isNotEmpty) : s.recording.isEmpty) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     return status();
   }
 
@@ -296,8 +302,10 @@ Future<void> _main((_Args, SendPort) a) async {
       } on FileSystemException catch (e) {
         recError = 'Could not record to ${m.substring(4)}: ${e.osError?.message ?? e.message}';
       }
+      status();
     } else if (m == 'rec-stop') {
       stopRecording();
+      status();
     } else if (m is Map) {
       settings = MusicSettings.fromJson(m.cast<String, Object?>());
       out.send(actions.releaseAll());

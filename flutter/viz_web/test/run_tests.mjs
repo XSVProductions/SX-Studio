@@ -2485,6 +2485,54 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
   assert.equal(fx2.root.position.x, 2);
 });
 
+runTest('A9/A12 bridge: haze boolean defaults to Medium, hideWebControls validates, and calibrationActions owns Confirm button', () => {
+  const hazeTrue = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: true,
+  });
+  assert.equal(hazeTrue.hazePreset, 'medium');
+  assert.equal(hazeTrue.haze, protocol.HAZE_PRESET_VALUES.medium);
+
+  const hazeFalse = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: false,
+  });
+  assert.equal(hazeFalse.hazePreset, 'off');
+  assert.equal(hazeFalse.haze, 0);
+
+  const hideCtrl = bridge.validateInboundMessage({
+    type: 'view.options',
+    hazePreset: 'medium',
+    hideWebControls: { haze: false, aim: true },
+  });
+  assert.deepEqual(hideCtrl.hideWebControls, { haze: false, aim: true });
+  assert.equal(hideCtrl.hazePreset, 'medium');
+
+  const aimHost = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'host',
+  });
+  assert.equal(aimHost.calibrationActions, 'host');
+
+  const aimWeb = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'web',
+  });
+  assert.equal(aimWeb.calibrationActions, 'web');
+
+  const aimInvalid = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'bogus',
+  });
+  assert.equal(aimInvalid.calibrationActions, undefined);
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

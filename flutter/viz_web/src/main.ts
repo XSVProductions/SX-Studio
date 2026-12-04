@@ -288,6 +288,9 @@ class VizApp {
   private readonly showStandaloneHud: boolean;
   private readonly showHazeBar: boolean;
   private readonly showMediaBar: boolean;
+  private hideWebHaze = false;
+  private hideWebAim = false;
+  private calibrationActionsOwner: 'web' | 'host' = 'web';
   private readonly initialStreamPath: string | null;
   private hudMetaEl: HTMLElement | null = null;
   private hudHazeInput: HTMLInputElement | null = null;
@@ -327,6 +330,10 @@ class VizApp {
     } else if (this.hostMode === 'window') {
       document.body.classList.add('host-window');
     }
+    const isEmbeddedHost =
+      this.hostMode === 'iframe' || this.hostMode === 'webview';
+    this.hideWebAim = isEmbeddedHost;
+    this.calibrationActionsOwner = isEmbeddedHost ? 'host' : 'web';
 
     // Scrub one-time ticket from browser address bar immediately after parsing
     if (this.initialStreamPath) {
@@ -1199,6 +1206,15 @@ class VizApp {
         if (msg.crowdDensity !== undefined) {
           this.setCrowdDensity(msg.crowdDensity);
         }
+        if (msg.hideWebControls) {
+          if (msg.hideWebControls.haze !== undefined) {
+            this.hideWebHaze = msg.hideWebControls.haze;
+          }
+          if (msg.hideWebControls.aim !== undefined) {
+            this.hideWebAim = msg.hideWebControls.aim;
+          }
+          this.updateHazeBarButtons();
+        }
         this.updateHudActiveButtons();
         break;
       }
@@ -1261,6 +1277,10 @@ class VizApp {
         const nextMode: AimInteractionMode = msg.mode ?? 'live';
         this.aimInteractionMode = nextMode;
         this.aimPointLabel = msg.label ?? '';
+        const isEmbeddedHost =
+          this.hostMode === 'iframe' || this.hostMode === 'webview';
+        this.calibrationActionsOwner =
+          msg.calibrationActions ?? (isEmbeddedHost ? 'host' : 'web');
         this.aimTool?.setInteractionMode(nextMode, this.aimPointLabel, msg.nudgeStepM);
         this.setAimMode(msg.enabled);
         if (msg.target === null) {
@@ -1856,6 +1876,7 @@ class VizApp {
 
     const actions = document.createElement('div');
     actions.className = 'calib-actions';
+    actions.dataset.calibActions = '1';
     const confirmBtn = document.createElement('button');
     confirmBtn.type = 'button';
     confirmBtn.className = 'calib-confirm-btn';
@@ -1889,6 +1910,12 @@ class VizApp {
     el.style.display = show ? 'flex' : 'none';
     document.body.classList.toggle('viz-calibrating', show);
     if (!show) return;
+
+    const actions = el.querySelector<HTMLElement>('[data-calib-actions="1"]');
+    if (actions) {
+      actions.style.display =
+        this.calibrationActionsOwner === 'host' ? 'none' : 'flex';
+    }
 
     const meta = el.querySelector<HTMLElement>('[data-calib-meta="1"]');
     if (meta) {
@@ -2496,7 +2523,19 @@ class VizApp {
         preset: this.hazePreset,
         haze: this.haze,
       });
+      this.emitViewState();
     }
+  }
+
+  private emitViewState(): void {
+    this.bridge.send({
+      type: 'view.state',
+      hazePreset: this.hazePreset,
+      haze: this.haze,
+      aimEnabled: this.aimMode,
+      mode: this.mode,
+      tool: this.tool,
+    });
   }
 
   private updateAtmosphericFog(): void {
@@ -2523,6 +2562,7 @@ class VizApp {
 
     const label = document.createElement('span');
     label.className = 'haze-bar-label';
+    label.dataset.hazeGroup = '1';
     label.textContent = 'Haze';
     bar.appendChild(label);
 
@@ -2561,6 +2601,7 @@ class VizApp {
 
     const sep = document.createElement('span');
     sep.className = 'haze-bar-sep';
+    sep.dataset.hazeGroup = '1';
     bar.appendChild(sep);
 
     if (isDock) {
@@ -2581,6 +2622,7 @@ class VizApp {
       aimBtn.textContent = 'Aim';
       aimBtn.onclick = () => {
         this.setAimMode(!this.aimMode);
+        this.emitViewState();
       };
       bar.appendChild(aimBtn);
 
@@ -2641,18 +2683,26 @@ class VizApp {
     const atmosState = this.atmosphere?.getState();
     const hazerAuto = atmosState?.hazerAuto ?? false;
     const hasHazer = (atmosState?.hazerFixtureCount ?? 0) > 0;
+    const hazeGroupEls =
+      this.hazeBarEl.querySelectorAll<HTMLElement>('[data-haze-group="1"]');
+    for (const el of hazeGroupEls) {
+      el.style.display = this.hideWebHaze ? 'none' : '';
+    }
     const buttons =
       this.hazeBarEl.querySelectorAll<HTMLButtonElement>('.haze-bar-btn');
     for (const btn of buttons) {
       if (btn.dataset.hazeAuto) {
-        btn.style.display = hasHazer || hazerAuto ? '' : 'none';
+        btn.style.display =
+          !this.hideWebHaze && (hasHazer || hazerAuto) ? '' : 'none';
         btn.classList.toggle('active', hazerAuto);
       } else if (btn.dataset.hazePreset) {
+        btn.style.display = this.hideWebHaze ? 'none' : '';
         btn.classList.toggle(
           'active',
           !hazerAuto && btn.dataset.hazePreset === this.hazePreset
         );
       } else if (btn.dataset.action === 'aim') {
+        btn.style.display = this.hideWebAim ? 'none' : '';
         btn.classList.toggle('active', this.aimMode);
       } else if (btn.dataset.action === 'crowd') {
         const labelMap: Record<CrowdDensityPreset, string> = {

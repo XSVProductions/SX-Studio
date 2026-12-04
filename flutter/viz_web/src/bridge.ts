@@ -356,7 +356,11 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       if (typeof obj.fpsCap === 'number' && Number.isFinite(obj.fpsCap)) {
         out.fpsCap = Math.max(0, Math.min(120, obj.fpsCap));
       }
-      if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
+      if (typeof obj.haze === 'boolean') {
+        const preset: HazePreset = obj.haze ? 'medium' : 'off';
+        out.hazePreset = preset;
+        out.haze = HAZE_PRESET_VALUES[preset];
+      } else if (typeof obj.haze === 'number' && Number.isFinite(obj.haze)) {
         out.haze = Math.max(0, Math.min(1, obj.haze));
       } else if (
         typeof obj.haze === 'string' &&
@@ -405,6 +409,15 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
         Number.isFinite(obj.crowdDensity)
       ) {
         out.crowdDensity = Math.max(0, Math.min(1, obj.crowdDensity));
+      }
+      if (obj.hideWebControls && typeof obj.hideWebControls === 'object') {
+        const hc = obj.hideWebControls as Record<string, unknown>;
+        const hideOut: { haze?: boolean; aim?: boolean } = {};
+        if (typeof hc.haze === 'boolean') hideOut.haze = hc.haze;
+        if (typeof hc.aim === 'boolean') hideOut.aim = hc.aim;
+        if (hideOut.haze !== undefined || hideOut.aim !== undefined) {
+          out.hideWebControls = hideOut;
+        }
       }
       return out;
     }
@@ -625,6 +638,9 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
         obj.nudgeStepM > 0
       ) {
         out.nudgeStepM = Math.max(0.01, Math.min(1.0, obj.nudgeStepM));
+      }
+      if (obj.calibrationActions === 'web' || obj.calibrationActions === 'host') {
+        out.calibrationActions = obj.calibrationActions;
       }
       return out;
     }

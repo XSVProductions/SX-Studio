@@ -143,7 +143,7 @@ class _AimPointEditorState extends State<AimPointEditor> {
       'type': 'aim.set',
       'enabled': _fixtures.isNotEmpty,
       'mode': _calibrating ? 'calibrate' : 'point',
-      'showConfirm': false,
+      'calibrationActions': 'host',
       'label': _calibrating ? 'Calibration mark' : (_corner ? 'Corner' : 'Center'),
       'nudgeStepM': .15,
       'target': null,
@@ -402,6 +402,7 @@ class _AimPointEditorState extends State<AimPointEditor> {
                     if (_calibrating) ...[
                       OutlinedButton(onPressed: _valid && !_busy ? _previewFixtures : null, child: const Text('Check on fixtures')),
                       if (_live) OutlinedButton(onPressed: _busy ? null : () => _run(_release), child: const Text('Release fixtures')),
+                      if (_mark != null) OutlinedButton(onPressed: _busy ? null : _restartCalibration, child: const Text('Reset mark')),
                       FilledButton(onPressed: _valid && !_busy ? _confirm : null, child: const Text('Confirm mark')),
                     ] else ...[
                       OutlinedButton(onPressed: _busy ? null : _restartCalibration, child: const Text('Calibrate again')),

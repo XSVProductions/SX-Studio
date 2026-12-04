@@ -34,9 +34,10 @@ class _Engine {
   List<CueList> lists = const [_list];
   List<Hotkey> keys;
   CueNow? now;
+  int revision = 1;
   final calls = <(String, Json)>[];
 
-  Json info() => CuesInfo(lists: lists, keys: keys, now: now, playing: playing, pages: _pages, on: const ['RED']).toJson();
+  Json info() => CuesInfo(lists: lists, keys: keys, now: now, playing: playing, pages: _pages, on: const ['RED'], revision: '$revision').toJson();
 
   late final client = SxClient(
     Uri.parse('http://engine'),
@@ -47,6 +48,20 @@ class _Engine {
         final b = jsonDecode(req.body) as Json;
         calls.add((path, b));
         if (path == '/api/cues/save') {
+          if (b['baseRevision'] != '$revision') {
+            return http.Response(
+              jsonEncode({
+                'ok': false,
+                'code': 'edit_conflict',
+                'error': 'Changed on another device',
+                'updatedBy': 'Computer',
+                'serverRevision': '$revision',
+                'serverState': info(),
+              }),
+              409,
+            );
+          }
+          revision++;
           lists = b.list('lists', CueList.fromJson);
           keys = b.list('keys', Hotkey.fromJson);
         }
@@ -131,6 +146,41 @@ void main() {
     expect(app.dirtyTabs, isEmpty);
     // the pad is there after saving
     expect(find.text('A'), findsOneWidget);
+    await _close(tester, app);
+  });
+
+  testWidgets('phone keeps a cue draft after the computer saves, and can load the latest', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final e = _Engine();
+    final app = await _open(tester, e, const Size(390, 844));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    final name = find.byType(TextFormField).first;
+    await tester.enterText(name, 'Phone draft');
+    await tester.pumpAndSettle();
+    e.lists = [_list.copyWith(name: 'Computer saved')];
+    e.revision = 2;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Changed on another device'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('Your draft: Phone draft'), findsOneWidget);
+    expect(find.text('Saved elsewhere: Computer saved'), findsOneWidget);
+    await tester.tap(find.text('Stay in draft'));
+    await tester.pumpAndSettle();
+    expect(find.text('Phone draft'), findsWidgets);
+    expect(e.calls.single.$2['baseRevision'], '1');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reload latest'));
+    await tester.pumpAndSettle();
+    expect(find.text('Computer saved'), findsWidgets);
+    expect(app.dirtyTabs, isEmpty);
     await _close(tester, app);
   });
 

@@ -31,9 +31,14 @@ String fxRateText(double r) => switch (r) {
   _ => '${r == r.roundToDouble() ? r.round() : r} beats',
 };
 
-/// One of the 8 effect slots (the APC40's 8 columns).
+const fxLegacySlotCount = 8;
+const fxMaxSlots = 64;
+String fxSlotId(int number) => 'fx_${number.toString().padLeft(2, '0')}';
+
+/// An ordered effect with an identity independent of its display position.
 class FxSlot {
   const FxSlot({
+    this.id = '',
     this.kind = 'pulse',
     this.group = 'all',
     this.rate = 4,
@@ -45,6 +50,7 @@ class FxSlot {
   });
 
   factory FxSlot.fromJson(Json j) => FxSlot(
+    id: j.str('id'),
     kind: fxKinds.containsKey(j.str('kind')) ? j.str('kind') : 'pulse',
     group: j.str('group').isEmpty ? 'all' : j.str('group'),
     rate: fxRates.contains(j.number('rate')) ? j.number('rate') : 4,
@@ -54,6 +60,8 @@ class FxSlot {
     mirror: j.boolean('mirror'),
     spreadOrder: fxSpreadOrders.containsKey(j.str('spreadOrder')) ? j.str('spreadOrder') : 'rig',
   );
+
+  final String id;
 
   /// A key of [fxKinds].
   final String kind;
@@ -79,7 +87,8 @@ class FxSlot {
   /// How phase spread traverses the selected group.
   final String spreadOrder;
 
-  FxSlot copyWith({String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
+  FxSlot copyWith({String? id, String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
+    id: id ?? this.id,
     kind: kind ?? this.kind,
     group: group ?? this.group,
     rate: rate ?? this.rate,
@@ -90,11 +99,22 @@ class FxSlot {
     spreadOrder: spreadOrder ?? this.spreadOrder,
   );
 
-  Json toJson() => {'kind': kind, 'group': group, 'rate': rate, 'size': size, 'spread': spread, 'on': on, 'mirror': mirror, 'spreadOrder': spreadOrder};
+  Json toJson() => {
+    if (id.isNotEmpty) 'id': id,
+    'kind': kind,
+    'group': group,
+    'rate': rate,
+    'size': size,
+    'spread': spread,
+    'on': on,
+    'mirror': mirror,
+    'spreadOrder': spreadOrder,
+  };
 
   @override
   bool operator ==(Object other) =>
       other is FxSlot &&
+      other.id == id &&
       other.kind == kind &&
       other.group == group &&
       other.rate == rate &&
@@ -105,7 +125,7 @@ class FxSlot {
       other.spreadOrder == spreadOrder;
 
   @override
-  int get hashCode => Object.hash(kind, group, rate, size, spread, on, mirror, spreadOrder);
+  int get hashCode => Object.hash(id, kind, group, rate, size, spread, on, mirror, spreadOrder);
 }
 
 /// A set of heads an effect can run on.
@@ -129,15 +149,20 @@ class FxGroup {
   Json toJson() => {'key': key, 'name': name, 'heads': heads, 'moves': moves, 'color': color};
 }
 
-/// The Effects tab: the 8 slots, the groups of heads, and whether the SX
+/// The Effects tab: the slots, the groups of heads, and whether the SX
 /// Player is there to run them.
 class FxInfo {
-  const FxInfo({this.slots = const [], this.groups = const [], this.playing = false, this.error = ''});
+  const FxInfo({this.slots = const [], this.groups = const [], this.playing = false, this.error = '', this.revision = ''});
 
-  factory FxInfo.fromJson(Json j) =>
-      FxInfo(slots: j.list('slots', FxSlot.fromJson), groups: j.list('groups', FxGroup.fromJson), playing: j.boolean('playing'), error: j.str('error'));
+  factory FxInfo.fromJson(Json j) => FxInfo(
+    slots: [for (final (i, slot) in j.list('slots', FxSlot.fromJson).indexed) slot.id.isEmpty ? slot.copyWith(id: fxSlotId(i + 1)) : slot],
+    groups: j.list('groups', FxGroup.fromJson),
+    playing: j.boolean('playing'),
+    error: j.str('error'),
+    revision: j.str('revision'),
+  );
 
-  /// Always 8.
+  /// In the order shown and applied by the player.
   final List<FxSlot> slots;
   final List<FxGroup> groups;
 
@@ -146,9 +171,11 @@ class FxInfo {
 
   /// Why the show's heads couldn't be read, or ''.
   final String error;
+  final String revision;
 
   Json toJson() => {
     'ok': true,
+    if (revision.isNotEmpty) 'revision': revision,
     'slots': [for (final s in slots) s.toJson()],
     'groups': [for (final g in groups) g.toJson()],
     'playing': playing,
@@ -160,9 +187,92 @@ class FxInfo {
 extension EffectsApi on SxClient {
   Future<FxInfo> effects() => get('/api/effects', FxInfo.fromJson);
 
-  /// Sets slot [n] (0 to 7).
-  Future<FxInfo> effectSet(int n, FxSlot slot) => post('/api/effects/set', {'slot': n, ...slot.toJson()}, FxInfo.fromJson);
+  Future<FxInfo> effectSet(String id, FxSlot slot, {required String baseRevision}) =>
+      post('/api/effects/set', {'slot': id, ...slot.toJson(), 'baseRevision': baseRevision}, FxInfo.fromJson);
+
+  Future<FxInfo> effectOn(String id, bool on) => post('/api/effects/on', {'slot': id, 'on': on}, FxInfo.fromJson);
+  Future<FxInfo> effectAdd({required String baseRevision}) => post('/api/effects/add', {'baseRevision': baseRevision}, FxInfo.fromJson);
+  Future<FxInfo> effectDelete(String id, {required String baseRevision}) =>
+      post('/api/effects/delete', {'slot': id, 'baseRevision': baseRevision}, FxInfo.fromJson);
+  Future<FxInfo> effectOrder(List<String> ids, {required String baseRevision}) =>
+      post('/api/effects/order', {'order': ids, 'baseRevision': baseRevision}, FxInfo.fromJson);
 
   /// Turns every effect off.
   Future<FxInfo> effectsOff() => post('/api/effects/off', const {}, FxInfo.fromJson);
+}
+
+/// A stable hardware bank. Empty IDs are unassigned columns.
+class FxBank {
+  const FxBank({required this.id, required this.name, required this.slots});
+
+  factory FxBank.fromJson(Json json) => FxBank(id: json.str('id'), name: json.str('name'), slots: json.strList('slots'));
+
+  final String id, name;
+  final List<String> slots;
+
+  Json toJson() => {'id': id, 'name': name, 'slots': slots};
+
+  FxBank copyWith({String? name, List<String>? slots}) => FxBank(id: id, name: name ?? this.name, slots: slots ?? this.slots);
+
+  @override
+  bool operator ==(Object other) =>
+      other is FxBank &&
+      id == other.id &&
+      name == other.name &&
+      slots.length == other.slots.length &&
+      slots.indexed.every((entry) => entry.$2 == other.slots[entry.$1]);
+
+  @override
+  int get hashCode => Object.hash(id, name, Object.hashAll(slots));
+}
+
+/// Controller configuration and current capture status.
+class FxControllers {
+  const FxControllers({
+    this.banks = const [],
+    this.miniEnabled = false,
+    this.miniBank = '',
+    this.apc40Bank = '',
+    this.apc40Waiting = const [],
+    this.miniActive = false,
+    this.miniSelected = '',
+    this.miniWaiting = const [],
+    this.revision = '',
+  });
+
+  factory FxControllers.fromJson(Json json) => FxControllers(
+    banks: json.list('banks', FxBank.fromJson),
+    miniEnabled: json.boolean('miniEnabled'),
+    miniBank: json.str('miniBank'),
+    apc40Bank: json.str('apc40Bank'),
+    apc40Waiting: json.intList('apc40Waiting'),
+    miniActive: json.boolean('miniActive'),
+    miniSelected: json.str('miniSelected'),
+    miniWaiting: json.intList('miniWaiting'),
+    revision: json.str('revision'),
+  );
+
+  final List<FxBank> banks;
+  final bool miniEnabled, miniActive;
+  final String miniBank, apc40Bank, miniSelected, revision;
+  final List<int> apc40Waiting, miniWaiting;
+}
+
+const fxMiniFaders = ['Size', 'Spread', 'Speed', 'Effect', 'Heads', 'Mirror', 'Spread order'];
+
+extension EffectsControllersApi on SxClient {
+  Future<FxControllers> effectsControllers() => get('/api/effects/controllers', FxControllers.fromJson);
+  Future<FxControllers> effectsControllersSave({
+    required List<FxBank> banks,
+    required bool miniEnabled,
+    required String miniBank,
+    required String baseRevision,
+  }) => post('/api/effects/controllers/save', {
+    'banks': [for (final bank in banks) bank.toJson()],
+    'miniEnabled': miniEnabled,
+    'miniBank': miniBank,
+    'baseRevision': baseRevision,
+  }, FxControllers.fromJson);
+  Future<FxControllers> effectsMiniLayer(bool active) => post('/api/effects/controllers/mini', {'active': active}, FxControllers.fromJson);
+  Future<FxControllers> effectsApc40Bank(String id) => post('/api/effects/controllers/apc40', {'bank': id}, FxControllers.fromJson);
 }

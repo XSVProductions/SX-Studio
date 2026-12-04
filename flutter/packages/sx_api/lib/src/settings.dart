@@ -12,6 +12,7 @@ const settingsTabIds = [
   'auto',
   'fx',
   'cues',
+  'presets',
   'viz',
   'rig',
   'skip',

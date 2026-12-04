@@ -142,7 +142,7 @@ void main() {
     if (s is! Map) return null;
     return {
       ...s,
-      'tabOrder': (s['tabOrder'] as List).where((t) => !const {'apc40', 'fx', 'cues', 'viz'}.contains(t)).toList(),
+      'tabOrder': (s['tabOrder'] as List).where((t) => !const {'apc40', 'fx', 'cues', 'presets', 'viz'}.contains(t)).toList(),
     };
   }
 
@@ -186,6 +186,7 @@ void main() {
 
     final r = await newImport(d);
     expect(r['warn'], isEmpty);
+    expect(r.obj('settings').strList('tabOrder'), contains('presets'));
     expect(r['done'], ['the tabs and the SX Player pages', 'the Auto Show', 'the APC mini pads', 'the speed faders']);
     expect(ini(newShow), ini(oldShow));
     expect(jsonDecode(File(p.join(newShow, 'auto_show.json')).readAsStringSync()), jsonDecode(File(p.join(oldShow, 'auto_show.json')).readAsStringSync()));

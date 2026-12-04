@@ -3,13 +3,17 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:sx_api/sx_api.dart' show CueList, FxSlot;
+import 'package:sx_api/sx_api.dart' show CueList, DropSettings, FxSlot;
 
+import '../audio/drop_engine.dart';
+import '../audio/music_detector.dart';
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
 import 'effects.dart';
+import 'mini_effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
+import 'preset_layers.dart';
 import 'sx_show.dart';
 
 /// One button the player can play: a live.ini button, or one on the SX
@@ -404,9 +408,14 @@ class PlayerCore {
     }
   }
 
+  final miniEffects = MiniEffects();
+  List<String> _miniGroups = const [];
+  bool _miniPainted = false;
+
   /// A MIDI message (status | d1 << 8 | d2 << 16). Port of `Midi`.
   void midi(int m, double now) {
     final st = m & 0xF0, ch = (m & 0x0F) + 1, d1 = (m >> 8) & 0x7F, d2 = (m >> 16) & 0x7F;
+    if (miniEffects.handle(st, ch, d1, d2, _fx, _miniGroups)) return;
     if (st == 0x90 && d2 > 0) {
       final b = _byNote[(ch << 8) | d1];
       if (b != null) press(b.sec, now);
@@ -422,6 +431,25 @@ class PlayerCore {
   /// Pad lights: what each pad should show now. Sends only changes through
   /// [send] (a MIDI short message). Port of `SyncLeds`.
   void syncLeds(bool allOff, void Function(int msg)? send) {
+    final mini = miniEffects.hardware && miniEffects.active && !allOff;
+    if (_miniPainted != mini) {
+      _miniPainted = mini;
+      for (var pad = 0; pad < 64; pad++) {
+        send?.call(MiniEffects.led | pad << 8);
+      }
+      _ledSent.clear();
+    }
+    if (mini) {
+      for (var pad = 0; pad < 8; pad++) {
+        final slot = miniEffects.slotAt(pad, _fx);
+        final value = slot == null ? 0 : (slot.on ? 21 : (slot.id == miniEffects.selected ? 37 : 1));
+        final note = MiniEffects.padStart + pad, key = (MiniEffects.led << 8) | note;
+        if (_ledSent[key] == value) continue;
+        _ledSent[key] = value;
+        send?.call(MiniEffects.led | note << 8 | value << 16);
+      }
+      return;
+    }
     final want = <int, int>{};
     final on = {for (final p in _plays) p.slot};
     for (final b in _btns.values) {
@@ -491,15 +519,25 @@ class PlayerCore {
     _plays.clear();
     _cue = null;
     _aimOverride = const {};
+    presetLayers.clear();
+    _dropEngine.release();
+    _applyDrop(_lastNow);
   }
 
-  void blackout(bool on) => _blackout = on;
+  void blackout(bool on) {
+    _blackout = on;
+    if (on) {
+      _dropEngine.release();
+      _applyDrop(_lastNow);
+    }
+  }
 
   /// The frame at [now]: every playing button, the last pressed winning.
   /// Port of `Frame`.
   Uint8List frame(double now) {
     _lastNow = now;
     _cueFollow(now);
+    if (_dropEngine.tick(now / 1000)) _applyDrop(now);
     final f = Uint8List(dmxFrameSize);
     final b = _beatAt(now);
     _lastB = b;
@@ -542,10 +580,11 @@ class PlayerCore {
     if (_blackout) return Uint8List(dmxFrameSize);
     final fx = _fx.any((s) => s.on);
     final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
-    if (!fx && !dim && _aimOverride.isEmpty) return f;
+    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty) return f;
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
-    if (fx) applyEffects(o, b, _fxRig, _fx);
+    presetLayers.apply(o, now);
+    if (fx) applyEffects(o, b, _fxRig, _fx, protectedColours: presetLayers.paletteChannels);
     if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
@@ -560,6 +599,28 @@ class PlayerCore {
   double _dimLevel(int k) => k >= 0 && k < fv.length && !_isSpeed[k] ? fv[k] : 1;
 
   // ---------------------------------------------------------------- effects
+  final presetLayers = PlayerPresetLayers();
+  final _dropEngine = DropEngine(const DropSettings());
+  double _detectorBeatAt = -1e9, _lastDropBeat = -1e9;
+  int _os2lPosition = 0;
+
+  void _applyDrop(double now) => presetLayers.drop(_dropEngine.state, now);
+
+  void _dropMusic(MusicEvent event, double now) {
+    if (event.kind == MusicEventKind.beat) _detectorBeatAt = now;
+    _feedDrop(event, now);
+  }
+
+  void _feedDrop(MusicEvent event, double now) {
+    if (_blackout || !_dropEngine.settings.on) return;
+    if (event.kind == MusicEventKind.beat) {
+      // A detector starting while VirtualDJ is connected can race the last fallback beat.
+      if (now - _lastDropBeat < 120) return;
+      _lastDropBeat = now;
+    }
+    if (_dropEngine.event(event, now / 1000)) _applyDrop(now);
+  }
+
   var _fxRig = const FxRig();
   var _fx = const <FxSlot>[];
 
@@ -615,6 +676,7 @@ class PlayerCore {
     if (c == null) return;
     final cue = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
     _startFade(cue?.fade ?? 0, now);
+    presetLayers.cue(const [], now, cue?.fade ?? 0);
     _plays.removeWhere((p) => c.owned.contains(p.slot));
     _cue = null;
   }
@@ -646,6 +708,7 @@ class PlayerCore {
       }
     }
     _cue = _CueRun(l.id, i, now, secs);
+    presetLayers.cue(cue.presets, now, cue.fade);
     _snapJumps(secs);
     final name = cue.name.isEmpty ? 'Cue ${i + 1}' : cue.name;
     if (errs.isNotEmpty) lastError = '$name: ${errs.join(', ')}';
@@ -667,7 +730,7 @@ class PlayerCore {
 
   /// A hotkey: the buttons called [titles] on together, or all off when they
   /// all are on already. New in SX Studio.
-  void stack(List<String> titles, double fade, bool only, double now) {
+  void stack(List<String> titles, double fade, bool only, double now, {bool? turnOff}) {
     final secs = <String>{};
     final errs = <String>[];
     for (final t in titles) {
@@ -680,7 +743,7 @@ class PlayerCore {
     }
     if (secs.isNotEmpty) {
       _startFade(fade, now);
-      if (secs.every(isOn)) {
+      if (turnOff ?? secs.every(isOn)) {
         _plays.removeWhere((p) => secs.contains(p.slot));
       } else {
         if (only) _plays.removeWhere((p) => !secs.contains(p.slot));
@@ -811,6 +874,11 @@ class PlayerCore {
     'err': lastError,
     'fd': [for (final v in fv) csFixed(v, 3)],
     'midi': midiName,
+    if (miniEffects.enabled) ...{
+      'miniEffectsActive': miniEffects.active,
+      'miniEffectSelected': miniEffects.selected,
+      'miniEffectsWaiting': miniEffects.waiting,
+    },
     'led': {for (final MapEntry(:key, :value) in _ledSent.entries) '${key & 0x7F}': value},
     'bpm': csFixed(_bpm, 2),
     'beat': csFixed(_lastB, 3),
@@ -823,6 +891,9 @@ class PlayerCore {
     'reconn': reconnects,
     'warn': [..._warns],
     'cue': ?_cueStatus(),
+    if (_dropEngine.settings.on) 'drop': _dropEngine.state.toJson(),
+    if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
+    if (presetLayers.playing.isNotEmpty) 'playingPresets': presetLayers.playing.map((ref) => ref.toJson()).toList(),
   };
 
   // ---------------------------------------------------------------- commands
@@ -882,7 +953,31 @@ class PlayerCore {
           if (was && b.path.isNotEmpty) on(b.sec, b.path, now); // edited while playing: carries on with the new settings
         case RemoveButtonCommand(:final sec):
           if (sec.startsWith('x')) removeButton(sec);
+        case PresetCatalogCommand(:final catalog):
+          presetLayers.catalog(catalog, now);
+        case PresetLayerCommand(:final refs, :final fade):
+          presetLayers.cue(refs, now, fade);
+        case PresetPreviewCommand(:final preset, :final leaseMs):
+          presetLayers.preview(preset, now, leaseMs: leaseMs);
+        case DropSettingsCommand(:final settings):
+          _dropEngine.settings = settings;
+          _applyDrop(now);
+        case DropMusicCommand(:final event):
+          _dropMusic(event, now);
+        case DropArmCommand(:final on):
+          if (!_blackout && _dropEngine.arm(on ?? !_dropEngine.state.armed)) _applyDrop(now);
+        case DropFireCommand():
+          if (!_blackout) {
+            _dropEngine.tempo(_bpm);
+            if (_dropEngine.fire(now / 1000)) _applyDrop(now);
+          }
+        case DropLayerCommand(:final state):
+          presetLayers.drop(state, now);
+        case MiniEffectsCommand(:final enabled, :final ids, :final active, :final groups):
+          miniEffects.configure(enabled, ids, active);
+          _miniGroups = groups;
         case EffectsCommand(:final slots, :final rig):
+          miniEffects.syncSlots();
           _fx = List.unmodifiable(slots);
           if (rig != null) {
             _fxRig = rig;
@@ -891,10 +986,15 @@ class PlayerCore {
               if (k >= 0 && k < fv.length && !_moved.contains(k)) fv[k] = 1;
             }
           }
-        case CuesCommand(:final lists):
+        case CuesCommand(:final lists, :final keys):
+          presetLayers.syncHotkeys(keys, now);
           _cueLists = {for (final l in lists) l.id: l};
           final c = _cue;
-          if (c != null && (_cueLists[c.list]?.cues.length ?? 0) <= c.n) _cue = null; // its cue is gone
+          if (c != null) {
+            final active = _cueLists[c.list]?.cues.elementAtOrNull(c.n);
+            if (active == null) _cue = null;
+            presetLayers.cue(active?.presets ?? const [], now, 0);
+          }
         case CueGoCommand(:final list, :final n):
           lastError = '';
           cueGo(list, n, now);
@@ -903,9 +1003,10 @@ class PlayerCore {
           cueBack(list, now);
         case CueReleaseCommand():
           cueRelease(now);
-        case StackCommand(:final titles, :final fade, :final only):
+        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets):
           lastError = '';
-          stack(titles, fade, only, now);
+          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade);
+          stack(titles, fade, only, now, turnOff: turnOff);
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }
@@ -920,8 +1021,17 @@ class PlayerCore {
     final evt = jsonStr(j, 'evt');
     if (evt == 'beat') {
       final bs = jsonStr(j, 'bpm');
-      extBeat(now, (bs == null ? null : csDouble(bs)) ?? 0);
+      final bpm = (bs == null ? null : csDouble(bs)) ?? 0.0;
+      extBeat(now, bpm);
       os2lBeats++;
+      // The detector's direct event has its own bar. Suppress its OS2L echo.
+      if (jsonStr(j, 'origin') != 'sx-audio') {
+        final pos = int.tryParse(jsonStr(j, 'pos') ?? '') ?? _os2lPosition;
+        _os2lPosition = pos + 1;
+        if (now - _detectorBeatAt > 2 * _per()) {
+          _feedDrop(MusicEvent(now / 1000, MusicEventKind.beat, value: bpm, bar: pos % 4 + 1), now);
+        }
+      }
     } else if (evt == 'btn') {
       final name = jsonStr(j, 'name'), state = jsonStr(j, 'state');
       if (name == null || name.isEmpty) return;

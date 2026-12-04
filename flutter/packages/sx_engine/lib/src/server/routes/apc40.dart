@@ -1,7 +1,5 @@
 import 'dart:io';
 
-import 'package:sx_api/sx_api.dart';
-
 import '../../apc40/player_link.dart';
 import '../../apc40/runner.dart';
 import '../../player/lab_player.dart';
@@ -11,6 +9,7 @@ import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
 import '../../tools/apc40.dart';
 import '../../tools/cues.dart';
+import '../../tools/controller_effects.dart';
 import '../../tools/effects.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -88,7 +87,8 @@ Apc40PlayerState? _playerState(Engine e) {
   return Apc40PlayerState(
     on: on,
     colors: _buttonColors(e.show()),
-    fx: fx?.slots ?? const <FxSlot>[],
+    fx: fx?.slots ?? const [],
+    banks: e.find<ControllerEffects>()?.banks ?? const [],
     groups: fx?.groupKeys ?? const [],
     cues: e.find<CueControl>()?.hasCues ?? false,
   );
@@ -97,6 +97,7 @@ Apc40PlayerState? _playerState(Engine e) {
 /// Does what was pressed or turned on the APC40 for the SX Player.
 void _onPlayer(Engine e, Apc40PlayerAction a) {
   final pl = e.find<PlayerControl>();
+  if (pl?.running != true || e.sx.running) return;
   final fx = e.find<EffectsControl>();
   switch (a) {
     case Apc40PlayerPad(:final title, :final on):

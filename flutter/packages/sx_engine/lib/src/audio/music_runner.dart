@@ -57,7 +57,7 @@ void writeMusicSettings(File f, MusicSettings s) {
 
 /// Starts and stops the listener, passes it new settings, and keeps its last status.
 class MusicRunner {
-  MusicRunner({required this.settingsFile, required this.os2lPort, required this.playerRunning, String Function()? recordingsFolder})
+  MusicRunner({required this.settingsFile, required this.os2lPort, required this.playerRunning, String Function()? recordingsFolder, this.onEvent})
     : recordingsFolder = recordingsFolder ?? defaultRecordingsFolder;
 
   final File Function() settingsFile;
@@ -67,6 +67,7 @@ class MusicRunner {
 
   /// True while the SX Player plays: then it, not ShowXpress, gets the messages.
   final bool Function() playerRunning;
+  final void Function(MusicEvent)? onEvent;
 
   /// Where recordings of what it hears go.
   final String Function() recordingsFolder;
@@ -99,7 +100,7 @@ class MusicRunner {
     try {
       final s = readMusicSettings(settingsFile());
       _device = s.device;
-      _l = await _Listener.spawn((settings: s.toJson(), port: os2lPort()), (s) => _status = s);
+      _l = await _Listener.spawn((settings: s.toJson(), port: os2lPort()), (s) => _status = s, onEvent);
       // give it a moment to open the input, so the answer says whether it worked
       await Future<void>.delayed(const Duration(milliseconds: 400));
     } on Object catch (e) {
@@ -165,13 +166,14 @@ class _Listener {
   Future<void> get exited => _exited.future;
   bool get alive => !_exited.isCompleted;
 
-  static Future<_Listener> spawn(_Args args, void Function(MusicStatus) onStatus) async {
+  static Future<_Listener> spawn(_Args args, void Function(MusicStatus) onStatus, void Function(MusicEvent)? onEvent) async {
     final l = _Listener();
     final from = ReceivePort(), exit = ReceivePort();
     final first = Completer<SendPort>();
     from.listen((m) {
       if (m is SendPort) first.complete(m);
       if (m is Json) onStatus(MusicStatus.fromJson(m));
+      if (m is MusicEvent) onEvent?.call(m);
     });
     exit.listen((_) {
       exit.close();
@@ -332,6 +334,7 @@ Future<void> _main((_Args, SendPort) a) async {
           final d = DateTime.now();
           lastDrop = '${d.hour}:${d.minute.toString().padLeft(2, '0')}:${d.second.toString().padLeft(2, '0')}';
         }
+        owner.send(e);
         out.send(actions.event(e, t));
       }
     }

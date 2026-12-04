@@ -4,7 +4,7 @@ import 'json.dart';
 
 typedef PlayerCell = ({int row, int col});
 
-const playerGridWidgets = {'widget_tempo': 'tempo', 'widget_faders': 'faders', 'widget_hotkeys': 'hotkeys', 'widget_3d': 'viz3d'};
+const playerGridWidgets = {'widget_tempo': 'tempo', 'widget_faders': 'faders', 'widget_hotkeys': 'hotkeys', 'widget_3d': 'viz3d', 'widget_drop': 'drop'};
 final _pageId = RegExp(r'^(?:\d{1,4}|x\d{1,3})$', caseSensitive: false);
 const playerGridMaxRows = 80;
 

@@ -21,6 +21,7 @@ import '../ps_compat.dart';
 import '../viz/model_store.dart';
 import '../viz/stream.dart';
 import 'api.dart';
+import 'edit_revision.dart';
 import 'lifetime.dart';
 import 'phone.dart';
 import 'queue.dart';
@@ -367,7 +368,8 @@ class Engine {
       }
     }
     final request = ApiRequest(body: body, query: req.url.queryParameters, fromPhone: fromPhone);
-    return _json(await (route.method == 'POST' ? runSave(route, request) : runRoute(route, request)));
+    final result = await (route.method == 'POST' ? runSave(route, request) : runRoute(route, request));
+    return _json(result, result['code'] == 'edit_conflict' ? 409 : 200);
   }
 
   /// `/api/phone/pair`: the one call a phone may make without a key.
@@ -414,6 +416,8 @@ Future<Json> runRoute(ApiRoute route, ApiRequest req) async {
     // Through JSON text, so wire types become plain maps.
     final plain = jsonDecode(jsonEncode(r ?? const {'ok': true}));
     return plain is Map ? plain.cast<String, Object?>() : {'ok': true, 'value': plain};
+  } on EditConflict catch (e) {
+    return e.body;
   } on ToolError catch (e) {
     return ToolResult.failed(e.message).toJson();
   } catch (e, st) {

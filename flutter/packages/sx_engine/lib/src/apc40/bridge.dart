@@ -169,6 +169,14 @@ class Apc40Bridge {
 
   /// The effect the knobs on the right edit, 0 to 7.
   var _fxPick = 0;
+  String _fxBankId = '';
+  bool _shift = false;
+  final _pickup = <int, EffectPickup>{};
+
+  FxBank? get _fxBank {
+    final banks = playerState?.banks ?? const <FxBank>[];
+    return banks.where((bank) => bank.id == _fxBankId).firstOrNull ?? banks.firstOrNull;
+  }
 
   /// When each knob was last turned: its ring isn't set back from the
   /// engine's answer until a moment after.
@@ -215,8 +223,14 @@ class Apc40Bridge {
     apc: _apc,
     sx: _sxState,
     page: _page + 1,
-    pageName: _page < _lay.pages.length ? _lay.pages[_page].name : (_onFx ? 'EFFECTS' : ''),
+    pageName: _page < _lay.pages.length ? _lay.pages[_page].name : (_onFx ? (_fxBank?.name ?? 'EFFECTS') : ''),
     pages: _lay.pages.length,
+    effectsBank: _onFx && _onPlayer ? (_fxBank?.id ?? '') : '',
+    effectsWaiting: [
+      if (_onFx && _onPlayer)
+        for (final entry in _pickup.entries)
+          if (entry.value.waiting) entry.key,
+    ],
     last: _last,
     error: _error,
     at: netRoundTrip(now()),
@@ -436,6 +450,8 @@ class Apc40Bridge {
     }
     _led.clear();
     _knobAt.clear();
+    _pickup.clear();
+    _shift = false;
     _apc = 'ok';
     if (psLike(_error, '*APC40*')) _error = '';
   }
@@ -490,14 +506,14 @@ class Apc40Bridge {
   /// The effects page: top row lit in the effect's colour, bright while on;
   /// the row under it white on the effect the knobs edit.
   void _updateFxLeds() {
-    final st = playerState;
-    final fx = st?.fx ?? const <FxSlot>[];
+    final st = _onPlayer ? playerState : null;
+    final bank = _fxBank;
     for (var n = 0; n < 40; n++) {
       var v = 0;
-      if (n >= 32 && n - 32 < fx.length) {
-        final c = _fxColors[fx[n - 32].kind] ?? 3;
-        v = fx[n - 32].on ? c : c + 2;
-      } else if (n >= 24 && n < 32) {
+      if (st?.effectAt(n - 32, bank) case final effect? when n >= 32) {
+        final c = _fxColors[effect.kind] ?? 3;
+        v = effect.on ? c : c + 2;
+      } else if (n >= 24 && n < 32 && (st == null || st.effectAt(n - 24, bank) != null)) {
         v = n - 24 == _fxPick ? 3 : 1;
       }
       _setLed(0x90, n, st == null && v != 0 ? 1 : v);
@@ -508,7 +524,8 @@ class Apc40Bridge {
   /// picked effect's settings. A knob just turned is left alone a moment.
   void _updateRings() {
     final st = playerState;
-    if (st == null) return;
+    if (!_onPlayer || st == null) return;
+    final bank = _fxBank;
     final t = now();
     void ring(int cc, int v) {
       final at = _knobAt[cc];
@@ -516,13 +533,13 @@ class Apc40Bridge {
       _setLed(0xB0, cc, v);
     }
 
-    for (var i = 0; i < 8 && i < st.fx.length; i++) {
-      ring(48 + i, apc40FxKnobValue(st.fx[i], 'size', st.groups));
+    for (var i = 0; i < 8; i++) {
+      final slot = st.effectAt(i, bank);
+      ring(48 + i, slot == null ? 0 : apc40FxKnobValue(slot, 'size', st.groups));
     }
-    if (_fxPick < st.fx.length) {
-      for (var i = 0; i < apc40FxKnobs.length; i++) {
-        ring(16 + i, apc40FxKnobValue(st.fx[_fxPick], apc40FxKnobs[i], st.groups));
-      }
+    final picked = st.effectAt(_fxPick, bank);
+    for (var i = 0; i < apc40FxKnobs.length; i++) {
+      ring(16 + i, picked == null ? 0 : apc40FxKnobValue(picked, apc40FxKnobs[i], st.groups));
     }
   }
 
@@ -625,7 +642,7 @@ class Apc40Bridge {
   /// A pad on the effects page: the top row turns an effect on or off, the
   /// row under it picks the one the knobs on the right edit. New in SX Studio.
   void _fxPad(int n) {
-    final st = playerState;
+    final st = _onPlayer ? playerState : null;
     if (n >= 32) {
       final slot = n - 32;
       _pickFx(slot);
@@ -633,14 +650,18 @@ class Apc40Bridge {
         _last = 'Effects play on the SX Player only';
         return;
       }
-      onPlayer?.call(Apc40FxToggle(slot));
-      if (slot < st.fx.length) {
-        final fx = [...st.fx];
-        fx[slot] = fx[slot].copyWith(on: !fx[slot].on);
-        playerState = st.copyWith(fx: fx);
-        _last = 'Effect ${slot + 1} ${fx[slot].on ? 'on' : 'off'}';
+      if (st.effectAt(slot, _fxBank) case final effect?) {
+        onPlayer?.call(Apc40FxToggle(effect.id.isEmpty ? fxSlotId(slot + 1) : effect.id));
+        _replaceFx(st, effect, effect.copyWith(on: !effect.on));
+        _last = 'Effect ${slot + 1} ${effect.on ? 'off' : 'on'}';
+      } else {
+        _last = 'Unassigned effect slot';
       }
     } else if (n >= 24) {
+      if (st?.effectAt(n - 24, _fxBank) == null) {
+        _last = 'Unassigned effect slot';
+        return;
+      }
       _pickFx(n - 24);
       _last = 'Knobs edit effect ${n - 23}';
     }
@@ -667,14 +688,66 @@ class Apc40Bridge {
       slot = _fxPick;
       what = apc40FxKnobs[i];
     }
-    _knobAt[cc] = now();
-    _led['${0xB0}/$cc'] = v; // the knob is there already
-    if (playerState == null) {
+    final st = _onPlayer ? playerState : null;
+    if (st == null) {
       _last = 'Effects play on the SX Player only';
       return;
     }
-    onPlayer?.call(Apc40FxKnob(slot, what, v));
+    final bank = _fxBank;
+    final effect = st.effectAt(slot, bank);
+    if (effect == null) {
+      _last = 'Unassigned effect slot';
+      return;
+    }
+    final id = effect.id.isEmpty ? fxSlotId(slot + 1) : effect.id;
+    final pickup = _pickup.putIfAbsent(cc, EffectPickup.new);
+    if (bank != null && !pickup.take('${bank.id}/$id', v, apc40FxKnobValue(effect, what, st.groups))) {
+      _knobAt.remove(cc);
+      _led.remove('${0xB0}/$cc');
+      _last = 'Pickup waiting for effect ${slot + 1}';
+      return;
+    }
+    _knobAt[cc] = now();
+    _led['${0xB0}/$cc'] = v;
+    onPlayer?.call(Apc40FxKnob(id, what, v));
+    if (bank != null) {
+      final updated = apc40FxFromKnob(effect, what, v, st.groups);
+      _replaceFx(st, effect, updated);
+      pickup.applied(apc40FxKnobValue(updated, what, st.groups));
+    }
     _last = 'Effect ${slot + 1} $what';
+  }
+
+  void _replaceFx(Apc40PlayerState state, FxSlot before, FxSlot after) {
+    playerState = state.copyWith(fx: [for (final slot in state.fx) identical(slot, before) ? after : slot]);
+  }
+
+  void _bank(String id) {
+    if (!_onPlayer) return;
+    final bank = playerState?.banks.where((bank) => bank.id == id).firstOrNull;
+    if (bank == null) return;
+    if (!_onFx) {
+      _page = _lay.pages.length;
+      _held = {};
+    }
+    if (_fxBankId == bank.id) return;
+    _fxBankId = bank.id;
+    _fxPick = 0;
+    _pickup.clear();
+    _knobAt.clear();
+    _last = 'Effects bank ${bank.name}';
+    _writeStatus();
+  }
+
+  void _stepFxBank(int by) {
+    final banks = playerState?.banks ?? const <FxBank>[];
+    if (banks.isEmpty) return;
+    if (!_onFx) {
+      _bank(_fxBank!.id);
+      return;
+    }
+    final at = banks.indexOf(_fxBank!);
+    _bank(banks[(at + by).clamp(0, banks.length - 1)].id);
   }
 
   /// GO, Back or Release on the Cues tab's list. New in SX Studio.
@@ -743,6 +816,10 @@ class Apc40Bridge {
           _pad(d1, on);
         } else if (d1 == 51 && on) {
           _setPage(ch);
+        } else if (ch == 0 && d1 == 98) {
+          _shift = on;
+        } else if (ch == 0 && on && (d1 == 94 || d1 == 95) && (_onFx || _shift) && _onPlayer) {
+          _stepFxBank(d1 == 94 ? -1 : 1);
         } else if (ch == 0 && on && apc40CueNotes[d1] != null) {
           _cue(apc40CueNotes[d1]!);
         }
@@ -778,6 +855,8 @@ class Apc40Bridge {
           return false;
         case 'reload':
           _readLayout();
+        case 'fxbank' when a.length == 2:
+          _bank(a[1]);
         case 'pad' when n(1) != null:
           _pad(n(1)!, !(a.length >= 3 && a[2] == 'up'));
         case 'sel' when n(1) != null:

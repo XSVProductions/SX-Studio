@@ -10,6 +10,8 @@ import '../dmx/nova.dart';
 import '../ps_compat.dart';
 import '../server/engine.dart';
 import '../show/show_env.dart';
+import '../tools/drop_control.dart';
+import '../tools/preset_player.dart';
 import 'effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart' show PlayerError;
@@ -94,6 +96,9 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// The player while it is meant to run, even if it has just stopped by itself.
   SxPlayer? get player => _player;
   String _root = '';
+
+  /// The show the running player opened.
+  String get activeShowRoot => _root;
   Map<String, Object?>? _snap;
   final _tries = <DateTime>[];
   Timer? _watch;
@@ -225,6 +230,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         _labXSent = {};
         syncExtras();
         e.find<PlayerEffectsLink>()?.playerStarted();
+        final mini = e.find<PlayerMiniEffectsLink>();
+        pl.onMiniEffect = mini?.miniEdit;
+        mini?.playerStarted();
+        e.find<PresetPlayer>()?.playerStarted();
+        e.find<DropControl>()?.playerStarted(root);
         e.find<PlayerCuesLink>()?.playerStarted();
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {

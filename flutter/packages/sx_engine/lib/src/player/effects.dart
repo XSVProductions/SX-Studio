@@ -18,6 +18,12 @@ class FxHead {
     this.upan = -1,
     this.tilt = -1,
     this.utilt = -1,
+    this.zoom = -1,
+    this.focus = -1,
+    this.prism = -1,
+    this.colourWheel = -1,
+    this.shutter = -1,
+    this.strobe = -1,
     this.dim = -1,
     this.udim = -1,
     this.red = const [],
@@ -29,6 +35,7 @@ class FxHead {
   /// The fixture's id in fixtures.ini.
   final String id;
   final int pan, upan, tilt, utilt, dim, udim;
+  final int zoom, focus, prism, colourWheel, shutter, strobe;
   final List<int> red, green, blue, white;
 
   bool get moves => pan >= 0 && tilt >= 0;
@@ -75,7 +82,7 @@ void applyMasters(Uint8List f, Map<int, List<int>> masters, double Function(int 
 const fxSwing = 34.0;
 
 /// Runs every slot that is on over frame [f] at beat [beat], in slot order.
-void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots) {
+void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots, {Set<int> protectedColours = const {}}) {
   for (final s in slots) {
     if (!s.on || s.size <= 0) continue;
     final ix = (s.spreadOrder == 'around' ? rig.aroundGroups[s.group] : null) ?? rig.groups[s.group];
@@ -90,6 +97,7 @@ void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots) {
       // evenly behind one another; the first head leads
       final ph = _frac(beat / s.rate - s.spread * k / n);
       final head = heads[k];
+      if (s.kind == 'rainbow' && head.red.any(protectedColours.contains)) continue;
       _one(f, head, s, ph, s.mirror && rig.rightSide.contains(head.id) ? -1 : 1);
     }
   }

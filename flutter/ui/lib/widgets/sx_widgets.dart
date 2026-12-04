@@ -118,6 +118,33 @@ class SxHeader extends StatelessWidget {
   );
 }
 
+/// A compact switch with a tappable label for card headers and inline controls.
+class SxLabeledSwitch extends StatelessWidget {
+  const SxLabeledSwitch(this.label, {super.key, required this.value, this.onChanged});
+
+  final String label;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: GestureDetector(
+          onTap: onChanged == null ? null : () => onChanged!(!value),
+          child: Text(label, style: Sx.sub.copyWith(color: onChanged == null ? Sx.mute : Sx.text2)),
+        ),
+      ),
+      const SizedBox(width: 4),
+      Semantics(
+        label: label,
+        child: Switch(value: value, onChanged: onChanged, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      ),
+    ],
+  );
+}
+
 /// The scrolling body every screen uses: centered, capped at [Sx.contentWidth],
 /// with room at the bottom for the [SaveBar]. The last save's [ResultCard]
 /// comes after the screen's own cards, as the old `#result` did.

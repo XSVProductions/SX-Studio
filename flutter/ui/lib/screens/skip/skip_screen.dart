@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../drop/drop_card.dart';
 import '../rig/rig_widgets.dart';
 import 'music_card.dart';
 
@@ -137,6 +138,7 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
         ),
         if (d != null) SxCard(child: _order(d)),
         const MusicCard(),
+        const DropCard(),
       ],
     );
   }

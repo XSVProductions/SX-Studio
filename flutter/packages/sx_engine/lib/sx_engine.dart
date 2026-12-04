@@ -2,6 +2,7 @@
 library;
 
 export 'src/audio/music_detector.dart';
+export 'src/audio/drop_engine.dart';
 export 'src/dmx/dmx_hub.dart';
 export 'src/dmx/dmx_output.dart';
 export 'src/dmx/efk_dmx.dart' show dmxNotFound;
@@ -46,6 +47,7 @@ export 'src/tools/color.dart';
 export 'src/tools/looks.dart';
 export 'src/tools/cues.dart';
 export 'src/tools/effects.dart';
+export 'src/tools/presets.dart';
 export 'src/tools/gdrive.dart';
 export 'src/system/laptop.dart';
 export 'src/tools/apc.dart';

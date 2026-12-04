@@ -482,7 +482,7 @@ extension SceneEditApi on SxClient {
 
   Future<Json> sceneImpact(String file) => get('/api/scene/impact', (json) => json, query: {'f': file});
 
-  Future<Json> sceneReleaseLayer(String file, String show, int slot) =>
+  Future<Json> sceneReleaseLayer(String file, String show, String slot) =>
       post('/api/scene/release-layer', {'f': file, 'show': show, 'slot': slot}, (json) => json);
 
   Future<Json> scenePolicy(String file, String show, {bool? allMovers, bool? roomAim}) =>

@@ -255,11 +255,46 @@ void main() {
       expect(((saved['slots'] as List)[2] as Map)['on'], isFalse, reason: 'on is never saved');
 
       final again = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
-      expect(again.slots[2], const FxSlot(kind: 'circle', group: 'movers', rate: 8, size: 0.2, spread: 0.5));
+      expect(again.slots[2], const FxSlot(id: 'fx_03', kind: 'circle', group: 'movers', rate: 8, size: 0.2, spread: 0.5));
 
       fx.off();
       expect(player.sent.last.$1.any((s) => s.on), isFalse);
       expect(() => fx.set(8, const FxSlot()), throwsA(isA<ToolError>()));
+    });
+
+    test('migrates legacy effects, preserving the controller and hotkey target when moved or deleted', () {
+      final player = _Player();
+      Directory(settings).createSync(recursive: true);
+      File(p.join(settings, 'effects.json')).writeAsStringSync(
+        jsonEncode({
+          'slots': [const FxSlot(kind: 'circle', on: true).toJson(), const FxSlot(kind: 'pulse').toJson()],
+        }),
+      );
+      final fx = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      final cues = CueControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player, effects: () => fx);
+      expect(fx.slots.map((s) => s.id), List.generate(8, (i) => fxSlotId(i + 1)));
+      expect(fx.slots.first.on, isFalse);
+      cues.save([], [const Hotkey(key: 'a', does: 'effect', effectId: 'fx_01')]);
+      final order = fx.slots.map((s) => s.id).toList().reversed.toList();
+      fx.reorder(order);
+      cues.press('a');
+      expect(fx.slots.last.on, isTrue);
+      expect(fx.legacyBank[0]?.kind, 'circle');
+      fx.set(0, const FxSlot(kind: 'pan', on: true));
+      expect(fx.slots.last.kind, 'pan');
+      fx.delete('fx_01');
+      expect(player.sent.last.$1.any((s) => s.on), isFalse);
+      expect(fx.legacyBank[0], isNull);
+      expect(() => cues.press('a'), throwsA(isA<ToolError>()));
+      expect(() => fx.set(0, const FxSlot()), throwsA(isA<ToolError>()));
+      final added = fx.add().slots.last.id;
+      expect(added, 'fx_09');
+      for (final slot in fx.slots) {
+        fx.delete(slot.id);
+      }
+      final restarted = EffectsControl(show: () => ShowEnv(root), settingsFolder: settings, player: () => player);
+      expect(restarted.slots, isEmpty);
+      expect(restarted.add().slots.single.id, 'fx_10');
     });
 
     test('a knob turned: the player has each change at once, the file once the knob stops', () async {

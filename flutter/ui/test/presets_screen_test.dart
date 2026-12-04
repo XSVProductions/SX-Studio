@@ -11,6 +11,92 @@ import 'package:sx_studio/screens/presets/presets_screen.dart';
 import 'package:sx_studio/theme.dart';
 
 void main() {
+  testWidgets('phone reviews a linked scene before submitting it to the queue', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const scene = 'BEAM FAN.scex';
+    const preset = Preset(id: 'p1', name: 'FAN', kind: 'position');
+    final writes = <Json>[];
+    final app = AppState(
+      SxClient(
+        Uri.parse('http://engine'),
+        token: 't',
+        client: MockClient((req) async {
+          final answer = switch (req.url.path) {
+            '/api/presets' => const PresetBook(rev: 3, presets: [preset]).toJson(),
+            '/api/presets/editor' => {
+              'scenes': [scene],
+            },
+            '/api/presets/showxpress/review' => {
+              'ok': true,
+              'revision': 'reviewed',
+              'sxOpen': true,
+              'show': 'Test show',
+              'changes': [
+                {
+                  'file': 'scenes/$scene',
+                  'detail': 'One channel changes.',
+                  'diff': [
+                    {'head': '11', 'channel': 'Pan', 'step': 1, 'before': '10', 'after': '20'},
+                  ],
+                },
+              ],
+            },
+            '/api/presets/showxpress/apply' => () {
+              writes.add(jsonDecode(req.body) as Json);
+              return {'ok': true, 'queued': true};
+            }(),
+            _ => {'ok': true},
+          };
+          return http.Response(jsonEncode(answer), 200);
+        }),
+      ),
+      tab: 'presets',
+    );
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(touch: true),
+          home: Scaffold(body: Builder(builder: PresetsScreen.new)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('FAN'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Link ShowXpress scenes'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Choose a scene'));
+    await tester.tap(find.text('Choose a scene'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BEAM FAN'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Add scene link'));
+    await tester.tap(find.text('Add scene link'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save preset'));
+    await tester.tap(find.text('Save preset'));
+    await tester.pumpAndSettle();
+    expect(find.text('Review linked scene changes'), findsOneWidget);
+    expect(writes, isEmpty);
+    await tester.tap(find.text('View differences'));
+    await tester.pumpAndSettle();
+    expect(find.text('10 becomes 20'), findsOneWidget);
+    await tester.tap(find.text('Close differences'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Queue save'));
+    await tester.pumpAndSettle();
+    expect(writes.single.str('review'), 'reviewed');
+    expect(writes.single.list('links', PresetSceneLink.fromJson), [const PresetSceneLink(scene, '')]);
+    expect(writes.single.boolean('queue'), isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('all kinds use three sections on desktop and keep scene capture with the position preset', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1300, 900);

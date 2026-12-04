@@ -8,6 +8,8 @@ import '../show/show_env.dart';
 import 'aim/aim_show.dart';
 import 'aim/review.dart';
 import 'effects.dart';
+import 'preset_scene_links.dart';
+import 'presets.dart';
 import 'rig_layout.dart';
 import 'rig_scope.dart';
 
@@ -64,6 +66,23 @@ Json sceneImpact(
     if (matches('scenes/${entry.value}') && env.file('Editor/Generator/projects/${entry.key}').existsSync()) {
       add('Generator', 'Rebuilt from ${entry.key}');
     }
+  }
+
+  try {
+    final links = [
+      for (final entry in presetSceneLinks(env).entries)
+        for (final link in entry.value)
+          if (matches('scenes/${link.scene}')) (entry.key, link.group),
+    ];
+    if (links.isNotEmpty) {
+      final book = presetBook(env, settingsFolder: settings);
+      final groups = {'': 'Every compatible head', for (final group in book.groups) group.key: group.name};
+      for (final (id, group) in links) {
+        add('ShowXpress preset', '${book.byId(id)?.name ?? 'Missing preset'}, ${groups[group] ?? group}');
+      }
+    }
+  } on ToolError {
+    add('ShowXpress presets', 'Preset links could not be read.');
   }
 
   final titles = <String, String>{};

@@ -40,11 +40,14 @@ typedef _BeforeSave = ({ShowEnv show, Map<String, List<int>> files, Map<String, 
 /// Exact changes to the show files, kept in SX Studio's settings. The same
 /// entry points cover queued saves as well as saves made with ShowXpress closed.
 class ShowChangeHistory implements SaveWatcher {
-  ShowChangeHistory(this._show, this.settings, {required this.linkedVenue});
+  ShowChangeHistory(this._show, this.settings, {required this.linkedVenue, int maxEntries = 200, int maxBytes = 150 * 1000 * 1000})
+    : _maxEntries = maxEntries,
+      _maxBytes = maxBytes;
 
   final ShowEnv Function() _show;
   final String settings;
   final bool Function(ShowEnv) linkedVenue;
+  final int _maxEntries, _maxBytes;
   final _inFlight = <_BeforeSave>[];
 
   static ShowEnv _canonical(ShowEnv show) => ShowEnv(Directory(show.root).resolveSymbolicLinksSync(), sxRunning: show.sxRunning, now: show.now);
@@ -181,7 +184,34 @@ class ShowChangeHistory implements SaveWatcher {
         for (final edit in edits) {...edit.toJson(), 'beforeSha': fileDigest(edit.before), 'afterSha': fileDigest(edit.after)},
       ],
     };
-    writeBytesSafely(p.join(folder.path, '$id.gz'), gzip.encode(utf8.encode(jsonEncode(entry))));
+    final path = p.join(folder.path, '$id.gz');
+    writeBytesSafely(path, gzip.encode(utf8.encode(jsonEncode(entry))));
+    try {
+      _prune(folder, keep: path);
+    } on FileSystemException catch (error) {
+      // The save and its record are already committed. Retry pruning on the next save.
+      stderr.writeln('Could not prune show change history: $error');
+    }
+  }
+
+  Iterable<File> _records(Directory folder) => folder.listSync(followLinks: false).whereType<File>().where((file) {
+    return p.extension(file.path) == '.gz' && _idPattern.hasMatch(p.basenameWithoutExtension(file.path));
+  });
+
+  /// Keep the newest records by count and compressed size. If the new record
+  /// alone exceeds the size limit, it is kept as the only record.
+  void _prune(Directory folder, {required String keep}) {
+    final files = _records(folder).toList()..sort((a, b) => a.path.compareTo(b.path));
+    final sizes = files.map((file) => file.lengthSync()).toList();
+    var count = files.length;
+    var bytes = sizes.fold(0, (sum, size) => sum + size);
+    for (final (index, file) in files.indexed) {
+      if (count <= _maxEntries && bytes <= _maxBytes) break;
+      if (file.path == keep) continue;
+      file.deleteSync();
+      count--;
+      bytes -= sizes[index];
+    }
   }
 
   Json _read(File file) => jsonDecode(utf8.decode(gzip.decode(file.readAsBytesSync()))) as Json;
@@ -190,8 +220,7 @@ class ShowChangeHistory implements SaveWatcher {
     final folder = _folder(_canonical(_show()));
     final entries = <Json>[];
     if (folder.existsSync()) {
-      final files = folder.listSync(followLinks: false).whereType<File>().where((file) => _idPattern.hasMatch(p.basenameWithoutExtension(file.path))).toList()
-        ..sort((a, b) => b.path.compareTo(a.path));
+      final files = _records(folder).toList()..sort((a, b) => b.path.compareTo(a.path));
       for (final record in files) {
         final entry = _read(record);
         final paths = entry.list('changes', (edit) => edit.str('path'));

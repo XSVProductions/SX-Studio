@@ -85,12 +85,12 @@ void main() {
     final settings = p.join(p.dirname(show.root), 'settings');
     final sx = _QueueSx();
     final engine = Engine(
-      EngineConfig(port: 47351, token: 't', showPath: show.root, settingsDir: settings, dmx: const FakeDmxSpec()),
+      EngineConfig(port: 0, token: 't', showPath: show.root, settingsDir: settings, dmx: const FakeDmxSpec()),
       sx: sx,
     );
-    final client = SxClient(Uri.parse('http://127.0.0.1:47351'), token: 't');
+    await engine.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 't');
     try {
-      await engine.start();
       const preset = MovementPreset(name: 'Slow sweep', shape: 'circle', speedHz: 0.25, sizeX: 0.5);
       final fixturesBefore = show.file('fixtures.ini').readAsBytesSync();
       expect((await client.movementsPresets()).groups.firstWhere((g) => g.key == 'movers').right.length, 2);

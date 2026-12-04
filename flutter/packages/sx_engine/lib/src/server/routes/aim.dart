@@ -63,7 +63,7 @@ void registerAimRoutes(Engine e) {
 
   e.api.post('/api/apply', queue: aimQueue, (req) {
     final review = req.body.strOrNull('review');
-    final out = review == null ? applyAims(e.show(), req.body) : plan(req.body, home: false).apply(review);
+    final out = review == null ? applyAims(e.show(), req.body, e.settingsFolder) : plan(req.body, home: false).apply(review);
     // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`)
     final room = aimModeOf(bodyText(req.body['mode'])) == AimMode.room;
     e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
@@ -72,7 +72,9 @@ void registerAimRoutes(Engine e) {
 
   e.api.post('/api/home', queue: Queueable('Aim Movers (reset)', key: aimQueue.key, detail: aimQueue.detail), (req) {
     final review = req.body.strOrNull('review');
-    return review == null ? aimHome(e.show(), aimModeOf(bodyText(req.body['mode']))) : plan(req.body, home: true).apply(review);
+    if (review != null) return plan(req.body, home: true).apply(review);
+    final env = e.show(), mode = aimModeOf(bodyText(req.body['mode']));
+    return aimHome(env, mode, scenes: savedAimScenes(env, e.settingsFolder, mode, home: true));
   });
 
   // always the room: only the room has buttons to add
@@ -81,8 +83,9 @@ void registerAimRoutes(Engine e) {
 
 /// `aimApply` with the old server's input check for `/api/apply`. The route
 /// also runs for `/api/live/save`, as the old `Invoke-Action '/api/apply'`.
-String applyAims(ShowEnv env, Json body) {
+String applyAims(ShowEnv env, Json body, String settings) {
   final w = psInt(body['w']), d = psInt(body['d']);
   if (w < 20 || w > 300 || d < 20 || d > 300) throw ToolError('Size must be 20-300%.');
-  return aimApply(env, aimModeOf(bodyText(body['mode'])), size: '$w $d', force: psTruthy(body['force']));
+  final mode = aimModeOf(bodyText(body['mode']));
+  return aimApply(env, mode, size: '$w $d', force: psTruthy(body['force']), scenes: savedAimScenes(env, settings, mode));
 }

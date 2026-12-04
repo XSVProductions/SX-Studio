@@ -4,23 +4,26 @@ import 'package:sx_api/sx_api.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 
-/// Lets the operator choose Aim targets and review the staged files before applying.
-Future<({String revision, List<String> scenes})?> showAimScope(
+typedef SceneReviewChoice = ({String revision, String reviewedAt, List<String> scenes, List<String> allMovers});
+
+/// Lets the operator choose output scenes and review the staged files.
+Future<SceneReviewChoice?> showSceneScope(
   BuildContext context, {
   required Json initial,
-  required Future<Json> Function(List<String>) load,
-  required bool home,
+  required Future<Json> Function(List<String>, List<String>) load,
+  bool home = false,
+  bool rig = false,
 }) => showDialog(
   context: context,
-  builder: (context) => _AimScopeDialog(initial: initial, load: load, home: home),
+  builder: (context) => _AimScopeDialog(initial: initial, load: load, home: home, rig: rig),
 );
 
 class _AimScopeDialog extends StatefulWidget {
-  const _AimScopeDialog({required this.initial, required this.load, required this.home});
+  const _AimScopeDialog({required this.initial, required this.load, required this.home, required this.rig});
 
   final Json initial;
-  final Future<Json> Function(List<String>) load;
-  final bool home;
+  final Future<Json> Function(List<String>, List<String>) load;
+  final bool home, rig;
 
   @override
   State<_AimScopeDialog> createState() => _AimScopeDialogState();
@@ -29,6 +32,7 @@ class _AimScopeDialog extends StatefulWidget {
 class _AimScopeDialogState extends State<_AimScopeDialog> {
   late final _scenes = widget.initial.strList('scenes');
   late final _selected = widget.initial.strList('selected').toSet();
+  late final _allMovers = widget.initial.strList('allMovers').toSet();
   Json? _preview;
   var _error = '';
   var _busy = false;
@@ -39,7 +43,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
       _error = '';
     });
     try {
-      final preview = await widget.load(_selected.toList());
+      final preview = await widget.load(_selected.toList(), _allMovers.toList());
       if (mounted) setState(() => _preview = preview);
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -54,7 +58,10 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
     return AlertDialog(
       backgroundColor: Sx.panel,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      title: Text(changes == null ? 'Choose aim scenes' : 'Review aim changes', style: Sx.title),
+      title: Text(
+        changes == null ? (widget.rig ? 'Choose rig scenes' : 'Choose aim scenes') : (widget.rig ? 'Review rig changes' : 'Review aim changes'),
+        style: Sx.title,
+      ),
       content: SizedBox(
         width: 620,
         height: (MediaQuery.sizeOf(context).height * .6).clamp(140.0, 420.0).toDouble(),
@@ -63,7 +70,9 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
           children: [
             Text(
               changes == null
-                  ? 'Choose the output scenes for this show. The adjustment and check files are managed by the aim tool.'
+                  ? (widget.rig
+                        ? 'Choose the scenes that follow this save. Head reversals apply across the show.'
+                        : 'Choose the output scenes for this show. The adjustment and check files are managed by the aim tool.')
                   : widget.initial.str('show'),
               style: Sx.sub,
             ),
@@ -76,7 +85,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                       itemCount: _scenes.length,
                       itemBuilder: (context, index) {
                         final file = _scenes[index];
-                        return CheckboxListTile(
+                        final checkbox = CheckboxListTile(
                           key: ValueKey(file),
                           dense: true,
                           contentPadding: EdgeInsets.zero,
@@ -91,6 +100,29 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                                     _selected.remove(file);
                                   }
                                 }),
+                        );
+                        if (!widget.rig) return checkbox;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            checkbox,
+                            if (_selected.contains(file))
+                              CheckboxListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.only(left: 20),
+                                title: Text('Use all movers', style: Sx.sub),
+                                value: _allMovers.contains(file),
+                                onChanged: _busy
+                                    ? null
+                                    : (on) => setState(() {
+                                        if (on == true) {
+                                          _allMovers.add(file);
+                                        } else {
+                                          _allMovers.remove(file);
+                                        }
+                                      }),
+                              ),
+                          ],
                         );
                       },
                     )
@@ -126,9 +158,18 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
           MiniButton('Review selected', primary: true, onPressed: _busy ? null : _check)
         else
           MiniButton(
-            widget.home ? 'Reset selected' : 'Apply selected',
+            widget.rig
+                ? 'Save selected'
+                : widget.home
+                ? 'Reset selected'
+                : 'Apply selected',
             primary: true,
-            onPressed: () => Navigator.pop(context, (revision: _preview!.str('revision'), scenes: _selected.toList())),
+            onPressed: () => Navigator.pop(context, (
+              revision: _preview!.str('revision'),
+              reviewedAt: _preview!.str('reviewedAt'),
+              scenes: _selected.toList(),
+              allMovers: _allMovers.toList(),
+            )),
           ),
       ],
     );

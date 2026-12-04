@@ -8,7 +8,6 @@ import 'package:xml/xml.dart';
 import '../../player/sx_show.dart';
 import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
-import '../../show/text_files.dart';
 import 'aim.dart';
 import 'aim_show.dart';
 
@@ -36,7 +35,7 @@ class AimReview {
     'selected': selected.toList(),
     'changes': [
       for (final edit in files.where((edit) => edit.changed))
-        {'file': p.relative(edit.path, from: show.root).replaceAll(r'\', '/'), 'detail': edit.changedRange(), ..._affected(edit)},
+        {'file': p.relative(edit.path, from: show.root).replaceAll(r'\', '/'), 'detail': edit.changedRange(), ...affectedShowChannels(edit)},
     ],
   };
 
@@ -67,13 +66,36 @@ class AimReview {
   final full = aim.selectableScenes();
   final String? savedText = scopeBefore == null ? null : utf8.decode(scopeBefore);
   final saved = savedText == null ? null : (jsonDecode(savedText) as Json).strList('scenes').toSet();
-  final selected = choose ?? (saved == null ? candidates : candidates.intersection(saved));
-  aim.checkedSelection(selected, home: home);
+  final requested = choose ?? saved ?? candidates;
+  if (choose != null) aim.checkedSelection(choose, home: home);
+  final keys = requested.map((path) => path.toLowerCase()).toSet();
+  final selected = candidates.where((path) => keys.contains(path.toLowerCase())).toSet();
   // Reset does not offer Center Spot. Preserve that saved preference.
   final remembered = {...selected, if (home) ...full.difference(candidates).intersection(saved ?? full)};
   final ordered = remembered.toList()..sort();
   final scope = FileEdit(scopePath, scopeBefore, utf8.encode(jsonEncode({'scenes': ordered})));
   return (scenes: candidates, selected: selected, scope: scope);
+}
+
+/// The restriction used by apply entry points that already have a save flow.
+/// Existing shows without preferences still use the complete legacy set.
+Set<String>? savedAimScenes(ShowEnv show, String settings, AimMode mode, {bool home = false}) {
+  final choice = _selection(show, settings, mode, home: home);
+  return choice.scope.before == null ? null : choice.selected;
+}
+
+/// Stages the per-scene Room Aim switch without writing any show files.
+FileEdit roomAimChoice(ShowEnv show, String settings, String file, bool enabled) {
+  final initial = _selection(show, settings, AimMode.room, home: false);
+  final candidate = initial.scenes.where((path) => path.toLowerCase() == file.toLowerCase()).firstOrNull;
+  if (candidate == null) throw ToolError('Room Aim does not manage this scene.');
+  final selected = {...initial.selected};
+  if (enabled) {
+    selected.add(candidate);
+  } else {
+    selected.remove(candidate);
+  }
+  return _selection(show, settings, AimMode.room, home: false, choose: selected).scope;
 }
 
 /// Reads the saved scene choices without running the tool.
@@ -124,30 +146,24 @@ Set<String> _aimInputs(ShowEnv show) => {
     for (final f in Directory(show.path('fixtures')).listSync(followLinks: false).whereType<File>()) p.relative(f.path, from: show.root),
 };
 
-Json _affected(FileEdit edit) {
+/// Reports which fixture and channel entries change in a staged scene file.
+Json affectedShowChannels(FileEdit edit) {
   final ext = p.extension(edit.path).toLowerCase();
   String text(List<int>? bytes) => utf8.decode(bytes ?? const [], allowMalformed: true);
-  if (ext == '.gpj') {
-    final data = text(edit.after);
-    final ids = RegExp(r'^ID = (\d+)\s*$', multiLine: true, caseSensitive: false).allMatches(data).map((m) => m[1]!).toSet();
-    return {
-      'heads': ids.toList(),
-      'channels': ['Pan', 'Tilt', 'Fine pan', 'Fine tilt'],
-    };
-  }
+  if (ext == '.gpj') return _affectedMovement(text(edit.before), text(edit.after));
   if (ext != '.scex') return {};
   Map<(String, String), List<String>> channels(List<int>? bytes) {
     if (bytes == null) return {};
     final values = <(String, String), List<String>>{};
     try {
-      for (final step in XmlDocument.parse(text(bytes)).findAllElements('Step')) {
+      for (final (i, step) in XmlDocument.parse(text(bytes)).findAllElements('Step').indexed) {
         for (final fixture in step.findElements('Fixture')) {
           final id = fixture.getAttribute('id');
           if (id == null) continue;
           for (final channel in fixture.findElements('Channel')) {
             final index = channel.getAttribute('name') ?? channel.getAttribute('index');
             if (index == null) continue;
-            (values[(id, index)] ??= []).add('${channel.getAttribute('value')}:${channel.getAttribute('fade')}');
+            (values[(id, index)] ??= []).add('$i:${channel.getAttribute('value')}:${channel.getAttribute('fade')}');
           }
         }
       }
@@ -160,4 +176,44 @@ Json _affected(FileEdit edit) {
   final a = channels(edit.before), b = channels(edit.after);
   final changed = {...a.keys, ...b.keys}.where((key) => a[key]?.join(',') != b[key]?.join(',')).toList();
   return {'heads': changed.map((key) => key.$1).toSet().toList(), 'channels': changed.map((key) => key.$2).toSet().toList()};
+}
+
+Json _affectedMovement(String before, String after) {
+  final id = RegExp(r'^ID = (\d+)$', multiLine: true, caseSensitive: false);
+  final parameter = RegExp(r'^(?:Offset|Zoom|Reverse)(Pan|Tilt) = (.*)$', caseSensitive: false);
+  final point = RegExp(r'^(Point_\d+) = (-?\d+),(-?\d+)$', caseSensitive: false);
+  Map<(String, String), List<String>> axes(String source) {
+    final out = <(String, String), List<String>>{};
+    final ids = id.allMatches(source.replaceAll('\r', '')).map((match) => match[1]!).toSet();
+    String? fixture;
+    var shape = false;
+    for (final line in const LineSplitter().convert(source)) {
+      if (line.startsWith('[')) {
+        fixture = null;
+        shape = line.toLowerCase() == '[pan/tilt/upan/utilt]';
+      }
+      if (id.firstMatch(line) case final match?) fixture = match[1];
+      if (parameter.firstMatch(line) case final match? when fixture != null) {
+        (out[(fixture, match[1]!.toLowerCase())] ??= []).add(line);
+      }
+      if (point.firstMatch(line) case final match? when shape) {
+        for (final head in ids) {
+          (out[(head, 'pan')] ??= []).add('${match[1]}:${match[2]}');
+          (out[(head, 'tilt')] ??= []).add('${match[1]}:${match[3]}');
+        }
+      }
+    }
+    return out;
+  }
+
+  final a = axes(before), b = axes(after);
+  final changed = {...a.keys, ...b.keys}.where((key) => a[key]?.join('\n') != b[key]?.join('\n')).toList();
+  final axesChanged = changed.map((key) => key.$2).toSet();
+  return {
+    'heads': changed.map((key) => key.$1).toSet().toList(),
+    'channels': [
+      if (axesChanged.contains('pan')) ...['Pan', 'Fine pan'],
+      if (axesChanged.contains('tilt')) ...['Tilt', 'Fine tilt'],
+    ],
+  };
 }

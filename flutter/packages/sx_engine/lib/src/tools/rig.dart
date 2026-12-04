@@ -291,7 +291,7 @@ RigPreview rigPreview(ShowEnv env, {Set<String> leave = const {}}) {
 /// Trims or restores every chase scene for the hung [heads]. Returns the
 /// report text. Scene files in [leave] are left alone and forgotten, like
 /// SKIP FLASH: the beat scenes that follow the layout (`rig_layout.dart`).
-String rigApply(ShowEnv env, List<String> heads, {Set<String> leave = const {}}) {
+String rigApply(ShowEnv env, List<String> heads, {Set<String> leave = const {}, Set<String>? selected, Set<String> allMovers = const {}}) {
   final r = _Rig.read(env, leave: leave);
   env.requireSxClosed();
   final ids = rigHeadIds(heads);
@@ -306,7 +306,12 @@ String rigApply(ShowEnv env, List<String> heads, {Set<String> leave = const {}})
   final newState = <String, Object?>{};
   var changed = 0;
   for (final s in r.scenes) {
-    var drop = _dropSteps(s.steps, hung);
+    final path = 'scenes/${s.file}'.toLowerCase();
+    if (selected != null && !selected.contains(path)) {
+      if (r.state.scenes[s.file] case final kept?) newState[s.file] = {'original': kept.original, 'written': kept.written};
+      continue;
+    }
+    var drop = _dropSteps(s.steps, allMovers.contains(path) ? known : hung);
     var note = '';
     if (drop == null) {
       drop = const [];

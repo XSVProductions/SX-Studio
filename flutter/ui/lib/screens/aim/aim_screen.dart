@@ -259,12 +259,12 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     );
   }
 
-  Future<({String revision, List<String> scenes})?> _review(AimMode mode, {required int w, required int d, required bool force, required bool home}) async {
+  Future<SceneReviewChoice?> _review(AimMode mode, {required int w, required int d, required bool force, required bool home}) async {
     Future<Json> load(List<String>? scenes) => _client.reviewAim(mode, w: w, d: d, home: home, force: force, scenes: scenes);
     try {
       final initial = await load(null);
       if (!mounted) return null;
-      return await showAimScope(context, initial: initial, load: load, home: home);
+      return await showSceneScope(context, initial: initial, load: (scenes, _) => load(scenes), home: home);
     } on ApiException catch (error) {
       if (mounted) await showReport(context, 'Aim review', '', error: error.message);
       return null;

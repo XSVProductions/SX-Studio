@@ -253,17 +253,44 @@ extension RigApi on SxClient {
   /// Saves tonight's hung heads and the full list of reversed heads. A head
   /// left out of [flip] goes back to normal.
   /// With [places], those heads move to their spot on the Room layout grid first.
-  Future<ToolResult> rigApply(List<String> heads, Map<String, Flip> flip, {List<RigPlace>? places, RigLayoutSource? layout}) => run('/api/rig/apply', {
-    'heads': heads,
-    if (places != null && places.isNotEmpty)
-      'places': [
-        for (final p in places)
-          if (p.x != null && p.y != null) {'id': p.id, 'x': p.x, 'y': p.y, 'h': p.h, if (p.positionFeet case final pos?) 'positionFeet': vizVectorJson(pos)},
-      ],
-    if (layout != null && places != null && places.isNotEmpty) 'layout': layout.toJson(),
-    'flip': {
-      for (final e in flip.entries)
-        if (e.value.pan || e.value.tilt) e.key: {'pan': e.value.pan, 'tilt': e.value.tilt},
-    },
+  Future<ToolResult> rigApply(
+    List<String> heads,
+    Map<String, Flip> flip, {
+    List<RigPlace>? places,
+    RigLayoutSource? layout,
+    String? review,
+    String? reviewedAt,
+    List<String>? scenes,
+    List<String>? allMovers,
+  }) => run('/api/rig/apply', {
+    ..._rigEdit(heads, flip, places, layout),
+    'review': ?review,
+    'reviewedAt': ?reviewedAt,
+    'scenes': ?scenes,
+    'allMovers': ?allMovers,
   });
+
+  /// Reads the selected rig scenes or stages the selected changes for review.
+  Future<Json> rigReview(
+    List<String> heads,
+    Map<String, Flip> flip, {
+    List<RigPlace>? places,
+    RigLayoutSource? layout,
+    List<String>? scenes,
+    List<String>? allMovers,
+  }) => post('/api/rig/review', {..._rigEdit(heads, flip, places, layout), 'scenes': ?scenes, 'allMovers': ?allMovers}, (j) => j);
 }
+
+Json _rigEdit(List<String> heads, Map<String, Flip> flip, List<RigPlace>? places, RigLayoutSource? layout) => {
+  'heads': heads,
+  if (places != null && places.isNotEmpty)
+    'places': [
+      for (final p in places)
+        if (p.x != null && p.y != null) {'id': p.id, 'x': p.x, 'y': p.y, 'h': p.h, if (p.positionFeet case final pos?) 'positionFeet': vizVectorJson(pos)},
+    ],
+  if (layout != null && places != null && places.isNotEmpty) 'layout': layout.toJson(),
+  'flip': {
+    for (final e in flip.entries)
+      if (e.value.pan || e.value.tilt) e.key: {'pan': e.value.pan, 'tilt': e.value.tilt},
+  },
+};

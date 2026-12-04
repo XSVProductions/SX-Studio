@@ -75,6 +75,34 @@ void main() {
     expect(r.out, contains('\n\n  SKIP FLASH not changed (it needs at least 2 heads)$_layout'));
   });
 
+  test('rig review keeps excluded scenes intact and validates the reviewed bytes', () async {
+    const beat = 'scenes/BEAT LEFT RIGHT.scex';
+    final heads = h140.take(6).toList();
+    final original = env.file(beat).readAsBytesSync();
+    final initial = await client.rigReview(heads, {});
+    expect(initial.strList('selected'), contains(beat));
+    final chase = rigPreview(env, leave: layoutSceneFiles(env)).scenes.first.file;
+    final chasePath = 'scenes/$chase';
+    final chosen = [chasePath];
+    final all = [chasePath];
+    final preview = await client.rigReview(heads, {}, scenes: chosen, allMovers: all);
+    expect(preview.list('changes', (item) => item.str('file')), isNot(contains(beat)));
+    expect(env.file(beat).readAsBytesSync(), original);
+    Future<ToolResult> apply() =>
+        client.rigApply(heads, {}, review: preview.str('revision'), reviewedAt: preview.str('reviewedAt'), scenes: chosen, allMovers: all);
+
+    env.file(beat).writeAsBytesSync([...original, 10]);
+    expect((await apply()).error, contains('preview changed'));
+    expect((await client.rigReview(heads, {})).strList('selected'), contains(beat));
+    env.file(beat).writeAsBytesSync(original);
+    final saved = await apply();
+    expect(saved.ok, isTrue, reason: saved.error);
+    expect(env.file(beat).readAsBytesSync(), original);
+    final remembered = await client.rigReview(heads, {});
+    expect(remembered.strList('selected'), chosen);
+    expect(remembered.strList('allMovers'), all);
+  });
+
   test('rig save: a later validation failure leaves the reversed heads alone', () async {
     final before = FlipState.read(env).heads;
     final r = await client.rigApply(['999'], {h140.first: (pan: true, tilt: false)});

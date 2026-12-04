@@ -43,7 +43,7 @@ Future<Object?> _runOld(String dir, {Json? body, bool fromPhone = false}) async 
     code.block,
     // These three tabs were introduced in Flutter. Extend only the inventory
     // in the reference harness so its cleaning and serialization are still compared.
-    r"$tabIds = @($tabIds[0..5]) + @('fx','cues','viz') + @($tabIds[6..($tabIds.Length-1)])",
+    r"$tabIds = @($tabIds[0..5]) + @('fx','cues','presets','viz') + @($tabIds[6..($tabIds.Length-1)])",
     r'function Send-Json($c, $o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Depth 10 -Compress)) }',
     if (body == null)
       r'Send-Json $null @{ ok = $true; settings = (Get-Settings) }'

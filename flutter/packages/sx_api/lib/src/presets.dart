@@ -1,6 +1,8 @@
 import 'client.dart';
+import 'color.dart';
 import 'effects.dart';
 import 'json.dart';
+import 'looks.dart';
 
 // PRESETS: named colours, positions and beam looks. Cues, hotkeys and the drop
 // engine point at a preset instead of holding DMX numbers, so changing the
@@ -249,6 +251,20 @@ class PresetOutput {
   };
 }
 
+/// Additional editor data from the show fixture definitions and saved usage.
+class PresetEditorInfo {
+  const PresetEditorInfo({this.models = const {}, this.wheels = const {}, this.usedBy = const {}});
+
+  factory PresetEditorInfo.fromJson(Json json) => PresetEditorInfo(
+    models: {for (final entry in json.obj('models').entries) entry.key: ModelCaps.fromJson((entry.value as Map).cast<String, Object?>())},
+    wheels: {for (final id in json.obj('wheels').keys) id: json.obj('wheels').list(id, WheelColor.fromJson)},
+    usedBy: {for (final id in json.obj('usedBy').keys) id: json.obj('usedBy').strList(id)},
+  );
+  final Map<String, ModelCaps> models;
+  final Map<String, List<WheelColor>> wheels;
+  final Map<String, List<String>> usedBy;
+}
+
 extension PresetsApi on SxClient {
   Future<PresetBook> presets() => get('/api/presets', PresetBook.fromJson);
 
@@ -264,6 +280,13 @@ extension PresetsApi on SxClient {
   /// A new, unsaved preset of [kind] for [group], taken from step 1 of [scene].
   Future<Preset> presetFromScene(String kind, String group, String scene) =>
       post('/api/presets/capture', {'kind': kind, 'group': group, 'scene': scene}, Preset.fromJson);
+
+  Future<PresetEditorInfo> presetEditor() => get('/api/presets/editor', PresetEditorInfo.fromJson);
+
+  Future<Preset> presetFromPlaying(String group) => post('/api/presets/capture-playing', {'group': group}, Preset.fromJson);
+
+  Future<Preset> presetAimPosition(String group, PresetTarget target, {String? rigId}) =>
+      post('/api/presets/aim', {'group': group, 'target': target.toJson(), 'rigId': ?rigId}, Preset.fromJson);
 
   /// Starts or renews a short preview lease. Null releases this editor's lease.
   Future<Json> presetPreview(String owner, Preset? preset) => post('/api/presets/preview', {'owner': owner, 'preset': preset?.toJson()}, (j) => j);

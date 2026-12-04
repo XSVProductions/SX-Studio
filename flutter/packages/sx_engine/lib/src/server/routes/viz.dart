@@ -130,6 +130,7 @@ void registerVizRoutes(Engine e) {
     }),
   );
   final aim = VizAim(scene: stream.scene, show: e.show, player: () => e.find<LabPlayer>()?.player);
+  e.provide<VizAim>(aim);
   registerVizAimPointRoutes(e, aim);
   e.api.get('/api/viz/selection', (_) => aim.selection);
   e.api.post('/api/viz/selection/set', (req) => _validate(() => aim.setSelection(req.body)));

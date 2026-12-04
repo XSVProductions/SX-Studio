@@ -162,6 +162,7 @@ class CueControl implements PlayerCuesLink {
       effects: effects?.call()?.slots ?? const [],
       presetNames: presetNames,
       presetKeysOn: st?.strList('presetKeysOn') ?? const [],
+      playingPresets: st?.list('playingPresets', PresetRef.fromJson) ?? const [],
       on: on,
       revision: configurationRevision(_config(_lists, _keys)),
       error: st == null ? '' : '${st['err'] ?? ''}',

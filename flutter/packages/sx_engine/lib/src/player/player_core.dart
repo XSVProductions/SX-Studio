@@ -860,6 +860,7 @@ class PlayerCore {
     'warn': [..._warns],
     'cue': ?_cueStatus(),
     if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
+    if (presetLayers.playing.isNotEmpty) 'playingPresets': presetLayers.playing.map((ref) => ref.toJson()).toList(),
   };
 
   // ---------------------------------------------------------------- commands

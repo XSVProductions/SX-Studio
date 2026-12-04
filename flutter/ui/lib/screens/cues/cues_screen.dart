@@ -8,6 +8,7 @@ import '../../theme.dart';
 import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
 import 'hotkeys.dart';
+import 'preset_chips.dart';
 
 /// Cues: lists of looks stepped through with GO, each fading in over its
 /// own time, for the formalities (entrance, speeches, cake, first dance).
@@ -770,6 +771,11 @@ class _CueEditor extends StatelessWidget {
               info: info,
               onChanged: (l) => onChanged(cue.copyWith(looks: l)),
             ),
+            CuePresetChips(
+              refs: cue.presets,
+              info: info,
+              onChanged: (refs) => onChanged(cue.copyWith(presets: refs)),
+            ),
             const SizedBox(height: 10),
             Wrap(
               spacing: 12,
@@ -953,6 +959,11 @@ class _KeyEditor extends StatelessWidget {
             looks: h.looks,
             info: info,
             onChanged: (l) => onChanged(h.copyWith(looks: l)),
+          ),
+          CuePresetChips(
+            refs: h.presets,
+            info: info,
+            onChanged: (refs) => onChanged(h.copyWith(presets: refs)),
           ),
           const SizedBox(height: 10),
           Wrap(

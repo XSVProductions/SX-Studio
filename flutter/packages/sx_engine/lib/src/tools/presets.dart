@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:sx_api/sx_api.dart';
 
@@ -321,6 +322,36 @@ PresetOutput presetOutput(PresetRig rig, Preset p) {
     if (out.length == before) skipped.add(h.id);
   }
   return PresetOutput(channels: out, skipped: skipped);
+}
+
+/// Reads pan and tilt from a sampled output or resolved 3D aim.
+Preset presetPosition(PresetRig rig, String group, int? Function(int) read, {PresetTarget? target}) {
+  final positions = <String, PresetPos>{};
+  for (final h in _inGroup(rig, group)) {
+    int? value(List<String> names) {
+      final offset = presetChannel(h.caps, names);
+      return offset < 0 ? null : read(h.addr + offset);
+    }
+
+    final pan = value(['pan']), tilt = value(['tilt']);
+    if (pan == null || tilt == null) continue;
+    final panFine = value(['upan', 'pan_fine', 'pan fine']), tiltFine = value(['utilt', 'tilt_fine', 'tilt fine']);
+    positions[h.id] = PresetPos((pan << 8) + (panFine ?? 0), (tilt << 8) + (tiltFine ?? 0));
+  }
+  if (positions.isEmpty) throw ToolError('No moving heads in this group have a position.');
+  return Preset(id: '', kind: 'position', group: group, heads: positions, target: target);
+}
+
+/// Captures the actual output patch rather than assuming current fixture addresses.
+Preset presetPositionFromFrame(PresetRig rig, String group, Map<String, int> addresses, Uint8List frame) {
+  final patched = (
+    heads: [
+      for (final h in rig.heads)
+        if (addresses[h.id] case final address?) (id: h.id, model: h.model, addr: address, caps: h.caps),
+    ],
+    groups: rig.groups,
+  );
+  return presetPosition(patched, group, (address) => address > 0 && address <= frame.length ? frame[address - 1] : null);
 }
 
 /// A new, unsaved preset of [kind] for [group], from step 1 of [scene] (its

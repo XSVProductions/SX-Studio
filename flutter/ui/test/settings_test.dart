@@ -95,6 +95,9 @@ void main() {
   _test('the laptop sees every section, a phone only the shared ones', (tester) async {
     await _pump(tester, _Engine());
     for (final t in ['Tabs', 'Google Drive', 'Phone & iPad', 'ShowXpress', 'DMX output', 'Updates']) {
+      if (find.text(t).evaluate().isEmpty) {
+        await tester.scrollUntilVisible(find.text(t), 250, scrollable: find.byType(Scrollable).first);
+      }
       expect(find.text(t), findsOneWidget, reason: t);
     }
   });
@@ -112,7 +115,7 @@ void main() {
   _test('an update asks first, then says why it failed', (tester) async {
     final engine = _Engine();
     await _pump(tester, engine);
-    await tester.ensureVisible(find.text('Check now'));
+    await tester.scrollUntilVisible(find.text('Check now'), 250, scrollable: find.byType(Scrollable).first);
     await tester.pump();
     await tester.tap(find.text('Check now'));
     await tester.pumpAndSettle();

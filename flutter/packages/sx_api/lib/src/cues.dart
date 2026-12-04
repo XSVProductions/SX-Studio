@@ -282,6 +282,7 @@ class CuesInfo {
     this.effects = const [],
     this.presetNames = const {},
     this.presetKeysOn = const [],
+    this.playingPresets = const [],
     this.on = const [],
     this.error = '',
     this.revision = '',
@@ -296,6 +297,7 @@ class CuesInfo {
     effects: j.list('effects', FxSlot.fromJson),
     presetNames: {for (final e in j.obj('presetNames').entries) e.key: e.value.toString()},
     presetKeysOn: j.strList('presetKeysOn'),
+    playingPresets: j.list('playingPresets', PresetRef.fromJson),
     on: j.strList('on'),
     error: j.str('error'),
     revision: j.str('revision'),
@@ -315,6 +317,7 @@ class CuesInfo {
   final List<FxSlot> effects;
   final Map<String, String> presetNames;
   final List<String> presetKeysOn;
+  final List<PresetRef> playingPresets;
 
   /// Titles of the buttons playing now, oldest first.
   final List<String> on;
@@ -335,6 +338,7 @@ class CuesInfo {
     if (effects.isNotEmpty) 'effects': [for (final effect in effects) effect.toJson()],
     if (presetNames.isNotEmpty) 'presetNames': presetNames,
     if (presetKeysOn.isNotEmpty) 'presetKeysOn': presetKeysOn,
+    if (playingPresets.isNotEmpty) 'playingPresets': [for (final ref in playingPresets) ref.toJson()],
     'error': error,
   };
 }

@@ -1,6 +1,12 @@
 import 'package:sx_api/sx_api.dart';
 
+import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
+import '../../tools/color.dart';
+import '../../tools/cues.dart';
+import '../../tools/drop_settings.dart';
+import '../../tools/looks.dart';
+import '../../viz/aim.dart';
 import '../../tools/preset_player.dart';
 import '../../tools/presets.dart';
 import '../engine.dart';
@@ -32,6 +38,80 @@ void registerPresetRoutes(Engine e) {
   }
 
   e.api.get('/api/presets', (req) => presetBook(e.show(), settingsFolder: e.settingsFolder));
+
+  e.api.get('/api/presets/editor', (req) {
+    final env = e.show();
+    final uses = <String, Set<String>>{};
+    void used(String id, String label) {
+      if (id.isNotEmpty) uses.putIfAbsent(id, () => {}).add(label);
+    }
+
+    final cues = e.find<CueControl>();
+    if (cues != null) {
+      for (final list in cues.lists) {
+        for (final (i, cue) in list.cues.indexed) {
+          for (final ref in cue.presets) {
+            used(ref.preset, '${list.name} cue ${cue.name.isEmpty ? i + 1 : cue.name}');
+          }
+        }
+      }
+      for (final key in cues.keys.where((key) => key.does == 'looks')) {
+        for (final ref in key.presets) {
+          used(ref.preset, 'Hotkey ${hotkeyText(key.key)}');
+        }
+      }
+    }
+    try {
+      final drop = readDropSettings(env);
+      for (final id in [drop.colour1, if (drop.palette == 'couple') drop.colour2, drop.position, drop.beam]) {
+        used(id, 'Drop engine');
+      }
+    } on ToolError {
+      // A malformed drop configuration does not block the preset editor.
+    }
+    return {
+      'ok': true,
+      'models': looksRig(env).models,
+      'wheels': {'140SR': wheel140, '251SR': wheel251},
+      'usedBy': {for (final e in uses.entries) e.key: e.value.toList()},
+    };
+  });
+
+  e.api.post('/api/presets/capture-playing', (req) async {
+    final env = e.show(), lab = e.find<LabPlayer>();
+    final player = lab?.player;
+    if (player == null || !player.running || lab!.activeShowRoot != env.root) throw ToolError('Start the SX Player for this show before capturing a position.');
+    final rig = presetRig(env, settingsFolder: e.settingsFolder);
+    final frame = await player.sampleFrame();
+    if (frame == null) throw ToolError('The SX Player did not return an output frame.');
+    return presetPositionFromFrame(rig, req.body.str('group'), player.patch, frame.bytes);
+  });
+
+  e.api.post('/api/presets/aim', (req) {
+    final env = e.show();
+    final aim = e.find<VizAim>();
+    if (aim == null) throw ToolError('The 3D venue is unavailable.');
+    final body = req.body;
+    final target = PresetTarget.fromJson(body.obj('target'));
+    final point = (x: target.x, y: target.y, z: target.z);
+    if (!point.x.isFinite || !point.y.isFinite || !point.z.isFinite || target.venueId.isEmpty) throw ToolError('Choose a point in a saved venue.');
+    final scene = aim.scene((venueId: target.venueId, rigId: body.strOrNull('rigId')));
+    final rig = presetRig(env, settingsFolder: e.settingsFolder);
+    final group = body.str('group');
+    final ids = group.isEmpty ? rig.heads.map((head) => head.id).toSet() : rig.groups[group]?.toSet();
+    if (ids == null) throw ToolError('That fixture group is unavailable.');
+    final selected = [
+      for (final slot in scene.patch.slots)
+        if (slot.visible &&
+            slot.profile.canAim &&
+            slot.id.member == 0 &&
+            ids.contains(slot.id.fixtureId) &&
+            (scene.rig?.placements.containsKey(slot.id) ?? false))
+          slot.id,
+    ];
+    final solution = aim.solve(scene, env, point, selected);
+    return presetPosition(rig, group, (address) => solution.writes[address], target: target);
+  });
 
   e.api.post('/api/presets/save', (req) => changed(presetSave(e.show(), rev(req.body), preset(req.body), settingsFolder: e.settingsFolder)));
 

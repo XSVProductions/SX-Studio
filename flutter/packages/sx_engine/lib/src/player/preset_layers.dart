@@ -122,6 +122,10 @@ class PlayerPresetLayers {
   List<PresetRef> _cueRefs = const [];
   final _hotkeys = <String, List<PresetRef>>{};
   List<String> get hotkeysOn => _hotkeys.keys.toList();
+  List<PresetRef> get playing => [
+    for (final ref in [..._cueRefs, ..._hotkeys.values.expand((refs) => refs)])
+      if (_catalog.book.containsKey(ref.preset)) ref,
+  ];
   Preset? _draft;
   double _previewUntil = 0;
   DropState _dropState = const DropState();
@@ -166,7 +170,7 @@ class PlayerPresetLayers {
 
   void _refreshCue(double now, double fadeS) => _cues.set(
     _catalog._fields({
-      for (final ref in [..._cueRefs, ..._hotkeys.values.expand((refs) => refs)])
+      for (final ref in playing)
         if (_catalog.book[ref.preset] case final preset?) ..._catalog.resolve(ref.group.isEmpty ? preset : preset.copyWith(group: ref.group)),
     }),
     now,

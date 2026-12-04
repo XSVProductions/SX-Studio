@@ -118,6 +118,9 @@ class Script {
           'ok': true,
           'settings': {'playerLayout': layout},
         };
+      case '/api/settings/player-grid':
+        layout = {...layout, 'version': 2, body['profile']! as String: body['grid']};
+        j = {'ok': true, 'layout': layout};
       case '/api/lab/status':
         j = {'ok': true, 'running': running, 'status': running ? status : null, 'event': event, if (handAt.isNotEmpty) 'handAt': handAt};
       case '/api/lab/handat':
@@ -152,8 +155,8 @@ class Script {
 }
 
 /// Pumps the SX Player screen against [s] at [width] px. Call [Harness.end] last.
-Future<Harness> pumpLab(WidgetTester t, Script s, {double width = 1200}) async {
-  t.view.physicalSize = Size(width, 2400);
+Future<Harness> pumpLab(WidgetTester t, Script s, {double width = 1200, double height = 2400}) async {
+  t.view.physicalSize = Size(width, height);
   t.view.devicePixelRatio = 1;
   final app = AppState(
     SxClient(Uri.parse('http://engine'), token: 'dev', client: MockClient(s.answer)),

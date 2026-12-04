@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
@@ -17,6 +16,7 @@ import 'compare_card.dart';
 import 'hand_later.dart';
 import 'lab_board.dart';
 import 'lab_dialogs.dart';
+import 'lab_grid.dart';
 import 'lab_live.dart';
 
 /// Debug only: a board and status the screen draws instead of asking the
@@ -99,6 +99,10 @@ class _LabScreenState extends State<LabScreen> {
   var _phone = false;
   var _test = false;
   var _arranging = false;
+  var _editingPhone = false;
+  PlayerGrid? _gridDraft;
+  final _gridUndo = <PlayerGrid>[], _gridRedo = <PlayerGrid>[];
+  final _gridCanvasKey = GlobalKey();
   var _gigHelp = false;
   static const _dockPreference = 'sxh_live_show_3d';
   PageStore? _pageStore;
@@ -120,9 +124,6 @@ class _LabScreenState extends State<LabScreen> {
   final _fdTouched = <int, DateTime>{};
   final _fdWant = <int, int>{};
   final _fdTimer = <int, Timer>{};
-
-  /// A drag in Arrange: the page and its tiles in their order so far.
-  ({String page, List<LabTile> tiles, List<String> start})? _drag;
 
   @override
   void initState() {
@@ -849,32 +850,6 @@ class _LabScreenState extends State<LabScreen> {
     }
   }
 
-  /// The pages on screen in Arrange, with [page]'s tiles replaced by [tiles].
-  List<(String, List<String>)> _onScreen({String? page, List<LabTile>? tiles}) => [
-    for (final p in placedPages(_board!, _lay, arranging: true)) (p.page.id, [for (final t in (p.page.id == page ? tiles! : p.tiles)) t.sec]),
-  ];
-
-  void _movePage(String id, int by) {
-    final shown = _onScreen();
-    final i = shown.indexWhere((x) => x.$1 == id);
-    final j = i + by;
-    if (i < 0 || j < 0 || j >= shown.length) return;
-    final x = shown[i];
-    shown[i] = shown[j];
-    shown[j] = x;
-    _saveLayout(layoutFromScreen(_lay, shown));
-  }
-
-  Future<void> _resetLayout() async {
-    final ok = await askUser(
-      context,
-      "Back to ShowXpress's order?",
-      'The pages and buttons go back to the order they have in ShowXpress, and hidden pages show again. Your own pages stay, at the end.',
-      'Reset',
-    );
-    if (ok) await _saveLayout(_lay.copyWith(pages: [], order: {}, hidden: [], collapsed: []));
-  }
-
   Future<void> _newPage() async {
     if (_lay.custom.length >= 40) {
       _toast(_amber("That's the most pages the player can have (40)."));
@@ -928,7 +903,7 @@ class _LabScreenState extends State<LabScreen> {
       'The page and its $n button${n == 1 ? '' : 's'} go from the SX Player. The scenes themselves stay in the show.',
       'Delete the page',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     bool keep(String x) => x != c.id;
     await _saveLayout(
       _lay.copyWith(
@@ -943,34 +918,183 @@ class _LabScreenState extends State<LabScreen> {
   void _deleteButton(String page, String sec) =>
       _saveLayout(_lay.copyWith(custom: [for (final c in _lay.custom) c.id == page ? c.copyWith(buttons: c.buttons.where((b) => b.id != sec).toList()) : c]));
 
-  /// While dragging [sec]'s tile over [over], moves it before or after
-  /// [over], by which half of it the pointer is on.
-  void _dragOver(String page, String over, Offset pointer, RenderBox box) {
-    final d = _drag;
-    if (d == null || d.page != page) return;
-    final tiles = [...d.tiles];
-    final from = tiles.indexWhere((t) => t.sec == _dragSec);
-    if (from < 0 || over == _dragSec) return;
-    final moving = tiles.removeAt(from);
-    final rect = box.localToGlobal(Offset.zero) & box.size;
-    final at = tiles.indexWhere((t) => t.sec == over);
-    tiles.insert(pointer.dx > rect.center.dx ? at + 1 : at, moving);
-    if ([for (final t in tiles) t.sec].join('|') == [for (final t in d.tiles) t.sec].join('|')) return;
-    setState(() => _drag = (page: d.page, tiles: tiles, start: d.start));
-  }
-
-  String? _dragSec;
-
-  void _dragDone() {
-    final d = _drag;
-    setState(() => _drag = null);
-    _dragSec = null;
-    if (d == null) return;
-    if ([for (final t in d.tiles) t.sec].join('|') == d.start.join('|')) return;
-    _saveLayout(layoutFromScreen(_lay, _onScreen(page: d.page, tiles: d.tiles)));
-  }
-
   // ---- building
+
+  void _editGrid() {
+    final board = _board;
+    if (board == null || _arranging) return;
+    final width = MediaQuery.sizeOf(context).width - 2 * sxSide(context);
+    setState(() {
+      _editingPhone = sxPhone(context);
+      _gridDraft = labGrid(board, _lay, phone: _editingPhone, width: width);
+      _gridUndo.clear();
+      _gridRedo.clear();
+      _arranging = true;
+    });
+  }
+
+  void _gridChange(PlayerGrid grid) {
+    final current = _gridDraft;
+    if (current == null || identical(current, grid)) return;
+    setState(() {
+      _gridUndo.add(current);
+      if (_gridUndo.length > 30) _gridUndo.removeAt(0);
+      _gridRedo.clear();
+      _gridDraft = grid;
+    });
+  }
+
+  void _gridStep(List<PlayerGrid> from, List<PlayerGrid> to) {
+    if (from.isEmpty || _gridDraft == null) return;
+    setState(() {
+      to.add(_gridDraft!);
+      _gridDraft = from.removeLast();
+    });
+  }
+
+  void _endGrid() => setState(() {
+    _gridDraft = null;
+    _arranging = false;
+  });
+
+  void _preset(String preset) {
+    final current = _gridDraft;
+    if (current == null) return;
+    final ordered = current.sections.toList()..sort((a, b) => (a.y * current.gridCols + a.x).compareTo(b.y * current.gridCols + b.x));
+    var bottom = 0;
+    final columns = [0, 0, 0];
+    var index = 0;
+    final next = <PlayerGridSection>[];
+    for (final section in ordered) {
+      if (preset == 'Board and 3D' && section.id == 'widget_3d') {
+        next.add(section.copyWith(x: 8, y: 0, w: 4, h: 7));
+      } else if (preset == 'Three columns') {
+        final col = index++ % 3;
+        next.add(section.copyWith(x: col * 4, y: columns[col], w: 4));
+        columns[col] += section.h;
+      } else {
+        next.add(section.copyWith(x: 0, y: bottom, w: preset == 'Board and 3D' ? 8 : current.gridCols));
+        bottom += section.h;
+      }
+    }
+    _gridChange(PlayerGrid(current.gridCols, next));
+  }
+
+  Future<void> _saveGrid() async {
+    if (_gridDraft == null || _busy != null) return;
+    final width = MediaQuery.sizeOf(context).width - 2 * sxSide(context);
+    final local = _editingPhone ? _lay.copyWith(phone: _gridDraft) : _lay.copyWith(desktop: _gridDraft);
+    final grid = labGrid(_board!, local, phone: _editingPhone, width: width);
+    setState(() => _busy = 'Saving layout.');
+    try {
+      final saved = widget.fixture != null ? local : await _client.savePlayerGrid(grid, phone: _editingPhone);
+      if (!mounted) return;
+      _lay = saved;
+      _endGrid();
+    } on ApiException catch (error) {
+      if (mounted) _toast(_amber(error.message));
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
+  Future<void> _saveLiveGrid(PlayerGrid grid, bool phone) async {
+    if (widget.fixture != null) {
+      setState(() => _lay = phone ? _lay.copyWith(phone: grid) : _lay.copyWith(desktop: grid));
+      return;
+    }
+    try {
+      final saved = await _client.savePlayerGrid(grid, phone: phone);
+      if (mounted) setState(() => _lay = saved);
+    } on ApiException catch (error) {
+      if (mounted) _toast(_amber(error.message));
+    }
+  }
+
+  List<Widget> _gridPageActions(PlacedPage page) {
+    final custom = _lay.custom.where((c) => c.id == page.page.id).firstOrNull;
+    if (custom == null) return const [];
+    return [MiniButton('Buttons', onPressed: () => _addButtons(custom.id)), MiniButton('Settings', onPressed: () => _editPage(custom))];
+  }
+
+  Widget? _gridDeletePage(PlacedPage page) {
+    final custom = _lay.custom.where((c) => c.id == page.page.id).firstOrNull;
+    return custom == null ? null : MiniButton('Delete page', danger: true, onPressed: () => _deletePage(custom));
+  }
+
+  Widget _phonePlayback() {
+    final master = _board?.faders.where((fader) => fader.type == '0').firstOrNull;
+    return Material(
+      color: Sx.panel,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (master != null)
+                ValueListenableBuilder(
+                  valueListenable: _live.fader(master.k),
+                  builder: (context, value, _) => Row(
+                    children: [
+                      Text('Master', style: Sx.sub),
+                      Expanded(
+                        child: Slider(
+                          label: 'Master',
+                          value: value.$1.toDouble().clamp(0, 127),
+                          min: 0,
+                          max: 127,
+                          divisions: 127,
+                          onChanged: (position) => _moveFader(master.k, position.round()),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ValueListenableBuilder(
+                    valueListenable: _live.bo,
+                    builder: (context, blackout, _) => MiniButton(blackout ? 'Blackout is ON' : 'Blackout', danger: true, on: blackout, onPressed: _blackout),
+                  ),
+                  MiniButton('Release all', onPressed: _releaseAll),
+                  MiniButton('Tap tempo', onPressed: _tap),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _popOutDock(String tier) async {
+    final app = _app;
+    if (_phone || app.vizPoppedOut) return;
+    final scene = app.vizScene;
+    app.setVizPoppedOut(true);
+    try {
+      final result = await _client.vizWindow(tier, venueId: scene.venueId, rigId: scene.rigId);
+      if (!result.ok) throw ApiException(result.error);
+    } on ApiException catch (error) {
+      app.setVizPoppedOut(false);
+      if (mounted) _toast(_amber(error.message));
+    }
+  }
+
+  Future<void> _returnDock() async {
+    try {
+      final result = await _client.closeVizWindow();
+      if (!result.ok) throw ApiException(result.error);
+      _app.setVizPoppedOut(false);
+    } on ApiException catch (error) {
+      if (mounted) _toast(_amber(error.message));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -983,31 +1107,92 @@ class _LabScreenState extends State<LabScreen> {
         LayoutBuilder(
           builder: (context, box) {
             final width = box.maxWidth - 2 * sxSide(context);
-            final beside = docked && width >= 940;
+            final boardData = _board;
+            final phone = _arranging ? _editingPhone : sxPhone(context);
+            final profile = phone ? _lay.phone ?? _lay.desktop : _lay.desktop;
+            final useGrid = boardData != null && (_arranging || profile != null);
+            final beside = !useGrid && docked && width >= 940;
             final boardWidth = beside ? (width - 16) * .6 : width;
             final board = _boardCard(boardWidth - 40);
             final scene = app.vizScene;
-            final dock = docked
+            final dock = docked && !useGrid
                 ? SizedBox(
                     key: const ValueKey('live-viz-dock'),
                     height: beside ? 460 : (width * .75).clamp(240.0, 430.0),
                     child: LiveVizDock(key: ValueKey(scene), client: app.client, venueId: scene.venueId, rigId: scene.rigId),
                   )
                 : null;
-            return ScreenBody(
+            final tempo = BpmCard(live: _live, input: _bpmInput, focus: _bpmFocus, onTap: _tap, onSet: _setBpm, onSync: () => _cmd(LabCmd.sync, quiet: true));
+            final faders = boardData == null ? null : FadersCard(live: _live, faders: boardData.faders, onMove: _moveFader);
+            final draft = _arranging ? (phone ? _lay.copyWith(phone: _gridDraft) : _lay.copyWith(desktop: _gridDraft)) : _lay;
+            final grid = useGrid ? labGrid(boardData, draft, phone: phone, width: width) : null;
+            final gridPages = grid == null || boardData == null
+                ? const <String, PlacedPage>{}
+                : {for (final page in placedPages(boardData, _lay, arranging: true)) page.page.id: page};
+            final body = ScreenBody(
+              bar: _arranging || sxPhone(context) && _running
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_arranging && grid != null) ...[
+                          LabGridTray(grid, gridPages),
+                          Material(
+                            color: Sx.panel,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                child: Wrap(
+                                  alignment: WrapAlignment.end,
+                                  spacing: 7,
+                                  runSpacing: 5,
+                                  children: [
+                                    MiniButton('Undo', onPressed: _gridUndo.isEmpty ? null : () => _gridStep(_gridUndo, _gridRedo)),
+                                    MiniButton('Redo', onPressed: _gridRedo.isEmpty ? null : () => _gridStep(_gridRedo, _gridUndo)),
+                                    MiniButton('Cancel', onPressed: _endGrid),
+                                    MiniButton('Save layout', primary: true, onPressed: _saveGrid),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (sxPhone(context) && _running) _phonePlayback(),
+                      ],
+                    )
+                  : null,
               children: [
-                _top(),
-                if (_running && _board != null) ...[
-                  SxCard(
-                    child: BpmCard(live: _live, input: _bpmInput, focus: _bpmFocus, onTap: _tap, onSet: _setBpm, onSync: () => _cmd(LabCmd.sync, quiet: true)),
-                  ),
-                  SxCard(
-                    child: FadersCard(live: _live, faders: _board!.faders, onMove: _moveFader),
-                  ),
-                ],
-                if (_board != null && !_arranging) const HotkeysCard(tab: 'lab'),
+                if (!_arranging || !sxPhone(context)) _top(),
+                if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
+                if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
-                if (beside && dock != null)
+                if (grid != null && boardData != null)
+                  LabGridCanvas(
+                    grid: grid,
+                    width: width,
+                    canvasKey: _gridCanvasKey,
+                    editing: _arranging,
+                    onEdit: _arranging ? _gridChange : (grid) => _saveLiveGrid(grid, phone),
+                    liveTile: _tile,
+                    pageActions: _gridPageActions,
+                    deletePageAction: _gridDeletePage,
+                    removeButton: _deleteButton,
+                    pages: gridPages,
+                    widgets: {
+                      if (_running) 'widget_tempo': tempo,
+                      if (_running && faders != null) 'widget_faders': faders,
+                      'widget_hotkeys': const HotkeysCard(tab: 'lab'),
+                      if (docked && !_arranging)
+                        'widget_3d': LiveVizDock(
+                          key: ValueKey(scene),
+                          client: app.client,
+                          venueId: scene.venueId,
+                          rigId: scene.rigId,
+                          onPopOut: _phone ? null : _popOutDock,
+                        ),
+                    },
+                  )
+                else if (beside && dock != null)
                   SliverCrossAxisGroup(
                     slivers: [
                       SliverCrossAxisExpanded(flex: 3, sliver: board is SxListCard ? board : SliverToBoxAdapter(child: board)),
@@ -1024,6 +1209,16 @@ class _LabScreenState extends State<LabScreen> {
                 ],
                 const CompareCard(),
               ],
+            );
+            if (!_arranging) return body;
+            return CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () => _gridStep(_gridUndo, _gridRedo),
+                const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true): () => _gridStep(_gridRedo, _gridUndo),
+                const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () => _gridStep(_gridUndo, _gridRedo),
+                const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): () => _gridStep(_gridRedo, _gridUndo),
+              },
+              child: Focus(autofocus: true, child: body),
             );
           },
         ),
@@ -1058,10 +1253,10 @@ class _LabScreenState extends State<LabScreen> {
             Tooltip(
               message: "Order, hide and add pages and buttons (only here, ShowXpress's live screen stays as it is)",
               child: MiniButton(
-                _arranging ? 'Arranging' : 'Arrange',
+                _arranging ? 'Editing layout' : 'Edit layout',
                 icon: _arranging ? Icons.check : Icons.swap_vert,
                 on: _arranging,
-                onPressed: _board == null ? null : () => setState(() => _arranging = !_arranging),
+                onPressed: _board == null || _arranging ? null : _editGrid,
               ),
             ),
           ],
@@ -1090,7 +1285,7 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ),
         const SizedBox(height: 14),
-        MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock),
+        if (_app.vizPoppedOut && !_phone) MiniButton('Dock 3D', onPressed: _returnDock) else MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock),
         const SizedBox(height: 12),
         _controls(),
         _messages(),
@@ -1160,12 +1355,14 @@ class _LabScreenState extends State<LabScreen> {
                 ],
               ),
             ),
-            MiniButton('Release all', onPressed: _releaseAll),
-            ValueListenableBuilder(
-              valueListenable: _live.bo,
-              builder: (context, bo, _) =>
-                  MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout),
-            ),
+            if (!sxPhone(context)) ...[
+              MiniButton('Release all', onPressed: _releaseAll),
+              ValueListenableBuilder(
+                valueListenable: _live.bo,
+                builder: (context, bo, _) =>
+                    MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout),
+              ),
+            ],
           ],
         ),
         Wrap(
@@ -1256,14 +1453,12 @@ class _LabScreenState extends State<LabScreen> {
           TextSpan(
             children: [
               TextSpan(
-                text: 'Arrange  ',
+                text: _editingPhone ? 'Editing phone layout. ' : 'Editing desktop layout. ',
                 style: TextStyle(fontWeight: FontWeight.w700, color: Sx.text),
               ),
               const TextSpan(
                 text:
-                    'Drag a button to move it inside its page. The arrows move a whole page, and Hide takes a page out of the player. '
-                    "New page makes a page that's only in the SX Player, with copies of any of the show's buttons. "
-                    'Every change shows and is saved straight away, for this computer, the phone and the iPad. ShowXpress and its live screen stay exactly as they are.',
+                    'Drag a section title to move it or its corner to resize it. Drag buttons to any cell in their section. Tapping the layout will not trigger lights.',
               ),
             ],
           ),
@@ -1275,8 +1470,21 @@ class _LabScreenState extends State<LabScreen> {
           runSpacing: 8,
           children: [
             MiniButton('New page', icon: Icons.add, onPressed: _newPage),
-            MiniButton("Reset to ShowXpress's order", onPressed: _resetLayout),
-            MiniButton('Done', icon: Icons.check, on: true, onPressed: () => setState(() => _arranging = false)),
+            PopupMenuButton<String>(
+              tooltip: 'Layout presets',
+              onSelected: _preset,
+              itemBuilder: (context) => [
+                const PopupMenuItem(value: 'Classic stack', child: Text('Classic stack')),
+                if (!_editingPhone) ...[
+                  const PopupMenuItem(value: 'Board and 3D', child: Text('Board and 3D')),
+                  const PopupMenuItem(value: 'Three columns', child: Text('Three columns')),
+                ],
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                child: Text('Presets', style: Sx.sub),
+              ),
+            ),
           ],
         ),
       ],
@@ -1310,7 +1518,7 @@ class _LabScreenState extends State<LabScreen> {
           Padding(
             padding: const EdgeInsets.only(top: 14),
             child: Text(
-              nh == 1 ? '1 page is hidden. Press Arrange to show it again.' : '$nh pages are hidden. Press Arrange to show them again.',
+              nh == 1 ? '1 page is hidden. Use Edit layout to show it again.' : '$nh pages are hidden. Use Edit layout to show them again.',
               style: Sx.sub,
             ),
           ),
@@ -1321,8 +1529,7 @@ class _LabScreenState extends State<LabScreen> {
   /// A page's rows: its heading, then its tiles [cols] to a row.
   List<Widget> _page(PlacedPage p, double w, int cols, {required bool first}) {
     final id = p.page.id;
-    final custom = _lay.custom.where((c) => c.id == id).firstOrNull;
-    final tiles = _drag?.page == id ? _drag!.tiles : p.tiles;
+    final tiles = p.tiles;
     final head = Wrap(
       spacing: 6,
       runSpacing: 4,
@@ -1346,7 +1553,6 @@ class _LabScreenState extends State<LabScreen> {
           ),
         ),
         if (p.page.custom) const Tooltip(message: 'Only in the SX Player, not in ShowXpress', child: _Tag('SX PLAYER')),
-        if (p.hidden) const _Tag('HIDDEN'),
         ValueListenableBuilder(
           valueListenable: _live.pageOn(id),
           builder: (context, n, _) => n == 0
@@ -1362,34 +1568,12 @@ class _LabScreenState extends State<LabScreen> {
                   ],
                 ),
         ),
-        if (_arranging) ...[
-          const SizedBox(width: 2),
-          IconMini(Icons.arrow_drop_up, () => _movePage(id, -1), tip: 'Move this page up'),
-          IconMini(Icons.arrow_drop_down, () => _movePage(id, 1), tip: 'Move this page down'),
-          Tooltip(
-            message: p.hidden
-                ? 'This page is hidden. Press to show it in the player again'
-                : 'Hide this page from the player (it still plays from the APC and the Auto Show)',
-            child: MiniButton(
-              p.hidden ? 'Unhide' : 'Hide',
-              icon: p.hidden ? Icons.visibility : null,
-              on: p.hidden,
-              onPressed: () => _saveLayout(_lay.copyWith(hidden: toggled(_lay.hidden, id))),
-            ),
-          ),
-          if (custom != null) ...[
-            MiniButton('Buttons', icon: Icons.add, onPressed: () => _addButtons(id)),
-            MiniButton('Settings', onPressed: () => _editPage(custom)),
-            MiniButton('Delete', danger: true, onPressed: () => _deletePage(custom)),
-          ],
-        ],
       ],
     );
-    final dim = _arranging && p.hidden;
     return [
       Padding(
         padding: EdgeInsets.only(top: first ? 0 : 16, bottom: 6),
-        child: dim ? Opacity(opacity: .45, child: head) : head,
+        child: head,
       ),
       if (!p.collapsed)
         for (var r = 0; r < tiles.length; r += cols)
@@ -1399,15 +1583,11 @@ class _LabScreenState extends State<LabScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final (j, t) in tiles.skip(r).take(cols).indexed) ...[
-                  if (j > 0) const SizedBox(width: 8),
-                  _arranging ? _dragTile(id, t, w, tiles, dim: dim) : _tile(t, w),
-                ],
+                for (final (j, t) in tiles.skip(r).take(cols).indexed) ...[if (j > 0) const SizedBox(width: 8), _tile(t, w)],
               ],
             ),
           ),
-      if (!p.collapsed && p.page.custom && tiles.isEmpty)
-        Text(_arranging ? 'No buttons yet. Press Buttons.' : 'No buttons yet. Press Arrange, then Buttons.', style: Sx.sub),
+      if (!p.collapsed && p.page.custom && tiles.isEmpty) Text('No buttons yet. Use Edit layout to add buttons.', style: Sx.sub),
     ];
   }
 
@@ -1468,59 +1648,6 @@ class _LabScreenState extends State<LabScreen> {
     );
     if (edit == true && tab != null && mounted) _app.openFile(tab, t.file);
   }
-
-  /// A tile in Arrange. Moving it to another row while it is dragged, or
-  /// scrolling its row away, disposes its [Draggable], so the drag ends in
-  /// [Draggable.onDragCompleted] and [Draggable.onDraggableCanceled], which
-  /// run either way, and the tile being dragged shows faded wherever it is.
-  Widget _dragTile(String page, LabTile t, double w, List<LabTile> tiles, {required bool dim}) {
-    Widget view({bool delete = true}) => TileView(
-      tile: t,
-      state: _live.tile(t),
-      width: w,
-      idle: !_running,
-      arranging: true,
-      dim: dim,
-      onMenu: (at) => _menu(t, at),
-      onDelete: delete && t.custom ? () => _deleteButton(page, t.sec) : null,
-    );
-    final ghost = Opacity(opacity: .35, child: view(delete: false));
-    return Builder(
-      key: ValueKey(t.sec),
-      builder: (target) => DragTarget<String>(
-        onWillAcceptWithDetails: (d) => _drag?.page == page,
-        onMove: (d) {
-          if (target.findRenderObject() case final RenderBox box) _dragOver(page, t.sec, d.offset, box);
-        },
-        builder: (context, _, _) {
-          // a mouse drags a tile straight away, a finger after a long press,
-          // so a finger can still scroll the board over the tiles
-          Widget drag(bool touch, Widget child) => _TileDrag<String>(
-            touch: touch,
-            data: t.sec,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
-            // `.lbghost`: tilted, under the pointer.
-            feedback: Transform.translate(
-              offset: Offset(-w / 2, -24),
-              child: Transform.rotate(
-                angle: -.035,
-                child: Material(type: MaterialType.transparency, child: view(delete: false)),
-              ),
-            ),
-            childWhenDragging: ghost,
-            onDragStarted: () {
-              _dragSec = t.sec;
-              setState(() => _drag = (page: page, tiles: [...tiles], start: [for (final x in tiles) x.sec]));
-            },
-            onDragCompleted: _dragDone,
-            onDraggableCanceled: (_, _) => _dragDone(),
-            child: child,
-          );
-          return drag(false, drag(true, _dragSec == t.sec ? ghost : MouseRegion(cursor: SystemMouseCursors.grab, child: view())));
-        },
-      ),
-    );
-  }
 }
 
 /// A page's tag (`.pgtag`).
@@ -1578,29 +1705,4 @@ class _WarnListState extends State<_WarnList> {
       ),
     );
   }
-}
-
-/// A tile's drag in arrange mode: for a mouse, or ([touch]) for a finger
-/// after a long press.
-class _TileDrag<T extends Object> extends Draggable<T> {
-  const _TileDrag({
-    required this.touch,
-    super.data,
-    required super.feedback,
-    super.dragAnchorStrategy,
-    super.childWhenDragging,
-    super.onDragStarted,
-    super.onDragCompleted,
-    super.onDraggableCanceled,
-    required super.child,
-  });
-
-  final bool touch;
-
-  @override
-  MultiDragGestureRecognizer createRecognizer(GestureMultiDragStartCallback onStart) => touch
-      ? (DelayedMultiDragGestureRecognizer(
-          supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.stylus, PointerDeviceKind.invertedStylus, PointerDeviceKind.unknown},
-        )..onStart = onStart)
-      : (ImmediateMultiDragGestureRecognizer(supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.trackpad})..onStart = onStart);
 }

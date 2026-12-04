@@ -10,6 +10,7 @@ export 'src/apc.dart';
 export 'src/apc40.dart';
 export 'src/aim.dart';
 export 'src/client.dart';
+export 'src/player_grid.dart';
 export 'src/color.dart';
 export 'src/json.dart';
 export 'src/remote.dart';

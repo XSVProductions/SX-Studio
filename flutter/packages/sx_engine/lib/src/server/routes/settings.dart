@@ -20,8 +20,19 @@ void registerSettingsRoutes(Engine e) {
 
   e.api.get('/api/settings', (req) => SettingsInfo(settings: store.read(), ver: e.config.appVersion, phone: req.fromPhone));
 
+  e.api.post('/api/settings/player-grid', (req) {
+    final profile = req.body.str('profile');
+    final draft = req.body.objOrNull('grid');
+    if (draft == null || profile != 'desktop' && profile != 'phone') throw ToolError('Choose a Player layout profile.');
+    final current = store.read().playerLayout;
+    final grid = PlayerGrid.fromJson(draft, phone: profile == 'phone');
+    final next = profile == 'phone' ? current.copyWith(phone: grid) : current.copyWith(desktop: grid);
+    final saved = store.apply({'playerLayout': next.toJson()}, fromPhone: req.fromPhone);
+    return {'ok': true, 'layout': saved.playerLayout.toJson()};
+  });
+
   e.api.post('/api/settings/set', (req) {
-    final s = store.apply(req.body, fromPhone: req.fromPhone);
+    final s = store.apply(req.body, fromPhone: req.fromPhone, keepPlayerGrid: true);
     if (!req.fromPhone) e.queue.reopen = s.reopen;
     // a button added to or changed on one of the player's own pages plays straight away
     if (req.body['playerLayout'] != null) e.find<LabPlayerHooks>()?.syncExtras();

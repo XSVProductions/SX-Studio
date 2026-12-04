@@ -87,7 +87,6 @@ class _VizScreenState extends State<VizScreen> {
   var _streamMessage = '';
 
   var _tier = 'auto';
-  var _haze = true;
   var _labels = false;
   final _picked = <VizPick>[];
   Timer? _selectionPoll;
@@ -306,7 +305,7 @@ class _VizScreenState extends State<VizScreen> {
 
   /// Everything the page should know, sent again whenever it (re)starts.
   void _sendState() {
-    _host.send({'type': 'view.options', 'tier': _tier, 'haze': _haze ? 1.0 : 0.0, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
+    _host.send({'type': 'view.options', 'tier': _tier, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
     _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
     _host.send({'type': 'tool.set', 'tool': _tool});
     if (_dirty) _sendPreview();
@@ -913,14 +912,6 @@ class _VizScreenState extends State<VizScreen> {
             width: 150,
             child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
-        MiniButton(
-          'Haze',
-          on: _haze,
-          onPressed: () {
-            setState(() => _haze = !_haze);
-            _host.send({'type': 'view.options', 'haze': _haze ? 1.0 : 0.0});
-          },
-        ),
         MiniButton(
           'Labels',
           on: _labels,

@@ -21,9 +21,11 @@ Future<void> startUpdate(BuildContext context, UpdateInfo u) async {
   // while the SX Player or the Auto Show runs, say what updating does to the lights
   final stops = await quitStops(app.client);
   if (!context.mounted) return;
-  final warn = stops == null ? '' : '\n\n${quitWarning(stops, update: true)}';
-  final yes = stops == null ? 'Update' : 'Update anyway';
-  if (!await confirm(context, 'Update to version ${u.latest}?', "Downloads it from GitHub and installs it. $how Your show isn't touched.$warn", yes)) return;
+  if (stops != null) {
+    await showReport(context, 'Update', '', error: 'Stop live output and Auto Show before installing the update.');
+    return;
+  }
+  if (!await confirm(context, 'Update to version ${u.latest}?', "Downloads it from GitHub and installs it. $how Your show isn't touched.", 'Update')) return;
   if (!context.mounted) return;
   final line = ValueNotifier('Downloading the update...');
   unawaited(

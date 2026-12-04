@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:sx_engine/src/dmx/artnet.dart';
+import 'package:sx_engine/src/show/file_edits.dart';
 import 'package:test/test.dart';
 
 import '../player/test_show.dart';
@@ -194,6 +195,23 @@ void main() {
       fixturesBefore = File(fixtures).readAsBytesSync();
     });
     tearDown(() => s.tmp.deleteSync(recursive: true));
+
+    test('reviewed setup is read-only until applied and puts back only the same unedited show', () {
+      final on = sxArtNetPlan(env, settings, on: true);
+      expect(on.files.map((file) => file['path']), [param, fixtures]);
+      expect(on.revision, sxArtNetPlan(env, settings, on: true).revision);
+      expect(File(param).readAsBytesSync(), paramBefore);
+      expect(File(fixtures).readAsBytesSync(), fixturesBefore);
+      applyFileEdits(on.edits);
+      expect(sxSendsArtNet(env), isTrue);
+      final other = ShowEnv(p.join(p.dirname(s.root), 'Another show'));
+      expect(() => sxArtNetPlan(other, settings, on: false), throwsA(isA<ToolError>()));
+      final off = sxArtNetPlan(env, settings, on: false);
+      File(fixtures).writeAsStringSync('External fixture edit', mode: FileMode.append);
+      expect(() => sxArtNetPlan(env, settings, on: false), throwsA(isA<ToolError>()));
+      expect(() => applyFileEdits(off.edits), throwsA(isA<ToolError>()));
+      expect(sxArtNetChanged(settings), isTrue);
+    });
 
     test('turned on and put back byte for byte', () {
       expect(sxSendsArtNet(env), isFalse);

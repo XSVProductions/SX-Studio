@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../show/file_edits.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../tools/rig.dart';
@@ -25,6 +26,69 @@ class VizRigLayout {
   final VizVenueStore venues;
   final String settings;
   final VizPatch Function() patch;
+
+  /// Runs the combined rig plan against a temporary copy before writing any
+  /// ShowXpress file. The linked venue, if changed, joins the same commit.
+  String applyTogether(ShowEnv env, String Function(ShowEnv show, VizRigLayout layout) plan) {
+    env.requireSxClosed();
+    final temp = Directory.systemTemp.createTempSync('sx_rig_save_');
+    try {
+      final stage = Directory(p.join(temp.path, 'show'))..createSync();
+      final draft = ShowEnv(stage.path, now: env.now);
+      final draftSettings = p.join(temp.path, 'settings');
+      final layout = VizRigLayout(VizVenueStore(draftSettings), draftSettings, () => VizPatch.read(draft));
+      final before = <String, List<int>>{};
+      for (final rel in _rigInputs(env)) {
+        final bytes = env.file(rel).readAsBytesSync();
+        before[rel] = bytes;
+        final copy = draft.file(rel)..parent.createSync(recursive: true);
+        copy.writeAsBytesSync(bytes);
+      }
+      final old = _connected(env);
+      final linkBefore = fileBytes(_link(env).path);
+      final String? venuePath;
+      final List<int>? venueBefore;
+      if (old != null) {
+        venuePath = p.join(settings, 'viz', 'venues', '${old.venue.id}.json');
+        venueBefore = fileBytes(venuePath);
+        final copy = File(p.join(draftSettings, 'viz', 'venues', '${old.venue.id}.json'))..parent.createSync(recursive: true);
+        copy.writeAsBytesSync(venueBefore!);
+        final link = layout._link(draft)..parent.createSync(recursive: true);
+        link.writeAsBytesSync(linkBefore!);
+      } else {
+        venuePath = null;
+        venueBefore = null;
+      }
+      final out = plan(draft, layout);
+      env.requireSxClosed();
+      if (fileDigest(fileBytes(_link(env).path)) != fileDigest(linkBefore)) {
+        throw ToolError("The linked venue changed while Tonight's Rig was being checked.");
+      }
+      final now = _rigInputs(env);
+      if (now.length != before.length || now.any((rel) => !before.containsKey(rel) || fileDigest(fileBytes(env.path(rel))) != fileDigest(before[rel]))) {
+        throw ToolError("The show changed while Tonight's Rig was being checked. Review it and try again.");
+      }
+      final files = [
+        for (final rel in {...before.keys, ..._rigInputs(draft)})
+          if (rel != 'fixtures.ini') FileEdit(env.path(rel), before[rel], fileBytes(draft.path(rel))),
+      ];
+      final newVenue = old == null ? null : layout.venues.read(old.venue.id);
+      if (newVenue != null && newVenue.revision != old!.venue.revision) {
+        venues.save(
+          newVenue,
+          old.venue.revision,
+          write: (path, text) {
+            applyFileEdits([...files, FileEdit(venuePath!, venueBefore, utf8.encode(text))]);
+          },
+        );
+      } else {
+        applyFileEdits(files);
+      }
+      return out;
+    } finally {
+      temp.deleteSync(recursive: true);
+    }
+  }
 
   File _link(ShowEnv env) {
     final key = sha256.convert(utf8.encode(env.root));
@@ -237,6 +301,25 @@ class VizRigLayout {
   }
 }
 
+Set<String> _rigInputs(ShowEnv env) => {
+  for (final rel in [
+    'fixtures.ini',
+    'Live/live.ini',
+    'Editor/2DView/fixtures.ini',
+    '3DView/fixtures.ini',
+    'Editor/groups.ini',
+    'rig_state.json',
+    'rig_layout.json',
+    'flip_state.json',
+    'rig_test.json',
+  ])
+    if (env.file(rel).existsSync()) rel,
+  for (final dir in ['fixtures', 'scenes', 'Editor/Generator/projects'])
+    if (Directory(env.path(dir)).existsSync())
+      for (final file in Directory(env.path(dir)).listSync(followLinks: false).whereType<File>())
+        if (dir == 'fixtures' || const {'.scex', '.gpj'}.contains(p.extension(file.path).toLowerCase())) p.relative(file.path, from: env.root),
+};
+
 _Layout _replaced(_Layout layout, Map<VizMemberId, VizPlacement> places) {
   final v = layout.venue;
   final r = VizRig(layout.rig.id, layout.rig.name, layout.rig.patchBinding, places);
@@ -305,5 +388,9 @@ Json _grid(_Layout layout, List<RigPlace> legacy) => {
         ]
       : null,
   positionsFeet: {for (final m in moves) m.id: ?m.positionFeet},
+  roughHeads: {
+    for (final m in moves)
+      if (m.positionFeet == null) m.id,
+  },
   journal: journal,
 );

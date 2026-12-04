@@ -44,6 +44,7 @@ const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
+const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
 
 let passed = 0;
 let failed = 0;
@@ -2483,6 +2484,124 @@ runTest('H1 hotfix: camera room-bounds retention, scroll zoom-through reach, min
   assert.ok(Math.abs(fx1.root.position.y - 3.9) < 1e-4);
   assert.ok(Math.abs(fx1.root.position.z - 3.2) < 1e-4);
   assert.equal(fx2.root.position.x, 2);
+});
+
+runTest('A10 phone overlays: Keys panel collapses by default on narrow viewports and mobile CSS guards exist', () => {
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 390), true);
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 620), true);
+  assert.equal(configMod.shouldCollapseKeysByDefault(null, 1280), false);
+  assert.equal(configMod.shouldCollapseKeysByDefault('0', 390), false);
+  assert.equal(configMod.shouldCollapseKeysByDefault('1', 1280), true);
+
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+  assert.ok(html.includes('body.viz-calibrating #viz-haze-bar'), 'Calibration hides haze bar on narrow screens');
+  assert.ok(html.includes('#viz-keys-panel {\n        top: 44px;'), 'Keys panel clears top media bar on narrow screens');
+  assert.ok(html.includes('#viz-calibration-overlay {\n        top: auto;'), 'Calibration docks cleanly to bottom on narrow screens');
+  assert.ok(html.includes('body.host-dock #viz-keys-panel'), 'Dock mode suppresses Keys panel');
+});
+
+runTest('A11 unified key handler: single keydown listener and WASD disabled during aim, calibrate, or render', () => {
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'src/main.ts'), 'utf8');
+  const keydownListeners = mainSrc.match(/addEventListener\(\s*['"]keydown['"]/g) || [];
+  assert.equal(keydownListeners.length, 1, 'main.ts must register exactly one keydown listener');
+
+  const noMods = { shift: false, alt: false, ctrl: false, meta: false };
+  const baseState = {
+    mode: 'setup',
+    aimMode: false,
+    aimInteractionMode: 'live',
+    presentationMode: false,
+    renderRunning: false,
+    renderModalOpen: false,
+    hasSetupSelection: true,
+    isTypingTarget: false,
+    defaultPrevented: false,
+  };
+
+  // WASD allowed in normal live/setup view
+  assert.deepEqual(keyRouterMod.routeVizKeyDown('w', noMods, baseState), { type: 'wasdMove', key: 'w' });
+  assert.equal(keyRouterMod.canUseWasdCameraSlide(baseState), true);
+
+  // WASD blocked during aim (live/point), calibrate, render, renderModal, presentation
+  for (const override of [
+    { aimMode: true, aimInteractionMode: 'live' },
+    { aimMode: true, aimInteractionMode: 'point' },
+    { aimMode: true, aimInteractionMode: 'calibrate' },
+    { renderRunning: true },
+    { renderModalOpen: true },
+    { presentationMode: true },
+  ]) {
+    const st = { ...baseState, ...override };
+    assert.equal(keyRouterMod.canUseWasdCameraSlide(st), false);
+    assert.deepEqual(keyRouterMod.routeVizKeyDown('w', noMods, st), { type: 'none' });
+    assert.deepEqual(keyRouterMod.routeVizKeyDown('a', noMods, st), { type: 'none' });
+  }
+
+  // Arrows route to aimNudge in point/calibrate and setupNudge in setup mode
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('ArrowRight', noMods, { ...baseState, aimMode: true, aimInteractionMode: 'calibrate' }),
+    { type: 'aimNudge', key: 'ArrowRight' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('ArrowRight', noMods, baseState),
+    { type: 'setupNudge', key: 'ArrowRight' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('Escape', noMods, { ...baseState, renderRunning: true }),
+    { type: 'cancelRender' }
+  );
+  assert.deepEqual(
+    keyRouterMod.routeVizKeyDown('Escape', noMods, { ...baseState, aimMode: true, aimInteractionMode: 'calibrate' }),
+    { type: 'cancelCalibration' }
+  );
+});
+
+runTest('A9/A12 bridge: haze boolean defaults to Medium, hideWebControls validates, and calibrationActions owns Confirm button', () => {
+  const hazeTrue = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: true,
+  });
+  assert.equal(hazeTrue.hazePreset, 'medium');
+  assert.equal(hazeTrue.haze, protocol.HAZE_PRESET_VALUES.medium);
+
+  const hazeFalse = bridge.validateInboundMessage({
+    type: 'view.options',
+    haze: false,
+  });
+  assert.equal(hazeFalse.hazePreset, 'off');
+  assert.equal(hazeFalse.haze, 0);
+
+  const hideCtrl = bridge.validateInboundMessage({
+    type: 'view.options',
+    hazePreset: 'medium',
+    hideWebControls: { haze: false, aim: true },
+  });
+  assert.deepEqual(hideCtrl.hideWebControls, { haze: false, aim: true });
+  assert.equal(hideCtrl.hazePreset, 'medium');
+
+  const aimHost = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'host',
+  });
+  assert.equal(aimHost.calibrationActions, 'host');
+
+  const aimWeb = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'web',
+  });
+  assert.equal(aimWeb.calibrationActions, 'web');
+
+  const aimInvalid = bridge.validateInboundMessage({
+    type: 'aim.set',
+    enabled: true,
+    mode: 'calibrate',
+    calibrationActions: 'bogus',
+  });
+  assert.equal(aimInvalid.calibrationActions, undefined);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

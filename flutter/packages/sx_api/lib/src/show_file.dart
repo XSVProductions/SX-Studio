@@ -22,6 +22,7 @@ class ShowFileInfo {
     this.masterPath = '',
     this.pending = const [],
     this.message = '',
+    this.canUndoRestore = false,
   });
 
   factory ShowFileInfo.fromJson(Json j) => ShowFileInfo(
@@ -41,6 +42,7 @@ class ShowFileInfo {
     masterPath: j.str('masterPath'),
     pending: j.list('pending', ShowFileChange.fromJson),
     message: j.str('message'),
+    canUndoRestore: j.boolean('canUndoRestore'),
   );
 
   /// The SX Player plays from the show file.
@@ -80,6 +82,7 @@ class ShowFileInfo {
 
   /// What the last action did, for the screen.
   final String message;
+  final bool canUndoRestore;
 
   Json toJson() => {
     'ok': true,
@@ -99,22 +102,34 @@ class ShowFileInfo {
     'masterPath': masterPath,
     'pending': [for (final c in pending) c.toJson()],
     'message': message,
+    'canUndoRestore': canUndoRestore,
   };
 }
 
 /// A ShowXpress file that differs from the master show file's copy of it.
 class ShowFileChange {
-  const ShowFileChange(this.rel, this.kind);
+  const ShowFileChange(this.rel, this.kind, {this.detail = ''});
 
-  factory ShowFileChange.fromJson(Json j) => ShowFileChange(j.str('rel'), j.str('kind'));
+  factory ShowFileChange.fromJson(Json j) => ShowFileChange(j.str('rel'), j.str('kind'), detail: j.str('detail'));
 
   /// The file, relative to the show folder with `/`.
   final String rel;
 
   /// `changed`, `added` (the show file has no copy) or `gone` (deleted from the show folder).
   final String kind;
+  final String detail;
 
-  Json toJson() => {'rel': rel, 'kind': kind};
+  Json toJson() => {'rel': rel, 'kind': kind, if (detail.isNotEmpty) 'detail': detail};
+}
+
+/// The exact show and changed files available to restore or undo.
+class ShowFileRestorePreview {
+  const ShowFileRestorePreview(this.show, this.revision, this.files);
+
+  factory ShowFileRestorePreview.fromJson(Json j) => ShowFileRestorePreview(j.str('show'), j.str('revision'), j.list('files', ShowFileChange.fromJson));
+
+  final String show, revision;
+  final List<ShowFileChange> files;
 }
 
 extension ShowFileApi on SxClient {
@@ -132,6 +147,11 @@ extension ShowFileApi on SxClient {
   /// Master copy: takes every change made outside SX Studio into the show file.
   Future<ShowFileInfo> showFileKeep() => post('/api/show-file/keep', const <String, Object?>{}, ShowFileInfo.fromJson);
 
-  /// Master copy: writes the show file's copy back over the changed ShowXpress files.
-  Future<ShowFileInfo> showFilePutBack() => post('/api/show-file/put-back', const <String, Object?>{}, ShowFileInfo.fromJson);
+  /// Lists the files and binds the user's review to their current revisions.
+  Future<ShowFileRestorePreview> showFileRestorePreview({bool undo = false}) =>
+      get('/api/show-file/${undo ? 'undo-restore' : 'put-back'}/preview', ShowFileRestorePreview.fromJson);
+
+  /// Restores the selected files of a reviewed plan.
+  Future<ShowFileInfo> showFilePutBack(String revision, List<String> files, {required bool patch, bool undo = false}) =>
+      post('/api/show-file/${undo ? 'undo-restore' : 'put-back'}', {'revision': revision, 'files': files, 'patch': patch}, ShowFileInfo.fromJson);
 }

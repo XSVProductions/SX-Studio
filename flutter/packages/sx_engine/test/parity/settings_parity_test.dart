@@ -41,6 +41,9 @@ Future<Object?> _runOld(String dir, {Json? body, bool fromPhone = false}) async 
     '\$cfgDir = ${q(dir)}',
     r"$setF = Join-Path $cfgDir 'settings.json'",
     code.block,
+    // These three tabs were introduced in Flutter. Extend only the inventory
+    // in the reference harness so its cleaning and serialization are still compared.
+    r"$tabIds = @($tabIds[0..5]) + @('fx','cues','viz') + @($tabIds[6..($tabIds.Length-1)])",
     r'function Send-Json($c, $o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Depth 10 -Compress)) }',
     if (body == null)
       r'Send-Json $null @{ ok = $true; settings = (Get-Settings) }'
@@ -95,6 +98,20 @@ void _case(String name, {String? file, Json? body, bool fromPhone = false}) {
 }
 
 void main() {
+  test('Effects, Cues and 3D tab preferences survive a new settings store', () {
+    final dir = Directory.systemTemp.createTempSync('sx_settings_tabs_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    SettingsStore(dir.path).apply({
+      'tabOrder': ['viz', 'fx', 'cues'],
+      'tabHidden': ['fx', 'cues', 'viz'],
+      'tabNames': {'viz': 'Room', 'fx': 'Motion', 'cues': 'Go'},
+    }, fromPhone: false);
+    final saved = SettingsStore(dir.path).read();
+    expect(saved.tabOrder.take(3), ['viz', 'fx', 'cues']);
+    expect(saved.tabHidden, ['fx', 'cues', 'viz']);
+    expect(saved.tabNames, {'viz': 'Room', 'fx': 'Motion', 'cues': 'Go'});
+  });
+
   final messyLayout = {
     'pages': ['3', '3', 'X12', 'x1', 'page4', 7, '1000'],
     'order': {

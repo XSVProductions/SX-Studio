@@ -143,6 +143,7 @@ class _AimPointEditorState extends State<AimPointEditor> {
       'type': 'aim.set',
       'enabled': _fixtures.isNotEmpty,
       'mode': _calibrating ? 'calibrate' : 'point',
+      'calibrationActions': 'host',
       'label': _calibrating ? 'Calibration mark' : (_corner ? 'Corner' : 'Center'),
       'nudgeStepM': .15,
       'target': null,
@@ -181,8 +182,6 @@ class _AimPointEditorState extends State<AimPointEditor> {
         }
       case 'aim.calibration' when _calibrating && !_loading && !_busy:
         switch (message['action']) {
-          case 'confirm':
-            _confirm();
           case 'nudge':
             if (_mark == null) return;
             try {
@@ -313,19 +312,22 @@ class _AimPointEditorState extends State<AimPointEditor> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final narrow = size.width < 600;
     return PopScope(
       canPop: !_busy && !_live,
       child: Dialog(
         backgroundColor: Sx.card,
+        insetPadding: EdgeInsets.symmetric(horizontal: narrow ? 10 : 40, vertical: narrow ? 10 : 24),
         child: SizedBox(
           width: 1000,
-          height: size.height * .87,
+          height: size.height * (narrow ? .94 : .87),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.all(narrow ? 12 : 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text('Aim from 3D', style: Sx.title),
+                const SizedBox(height: 8),
                 Flexible(
                   child: SingleChildScrollView(
                     child: Column(
@@ -343,15 +345,20 @@ class _AimPointEditorState extends State<AimPointEditor> {
                           ),
                         Wrap(
                           spacing: 6,
+                          runSpacing: 6,
                           children: [
                             for (final head in _heads)
-                              FilterChip(
-                                label: Text(head.name),
+                              Semantics(
                                 selected: _fixtures.contains(head.id),
-                                onSelected: _busy ? null : (on) => _select(head.id, on),
+                                child: MiniButton(
+                                  head.name,
+                                  on: _fixtures.contains(head.id),
+                                  onPressed: _busy ? null : () => _select(head.id, !_fixtures.contains(head.id)),
+                                ),
                               ),
                           ],
                         ),
+                        const SizedBox(height: 8),
                         Text(
                           _calibrating
                               ? 'Choose one floor mark for all selected heads. Check where they land and nudge before confirming. Use a lit look in SX Player to check the real fixtures.'
@@ -377,8 +384,10 @@ class _AimPointEditorState extends State<AimPointEditor> {
                               controller: _host,
                             ),
                 ),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     TextButton(
@@ -393,6 +402,7 @@ class _AimPointEditorState extends State<AimPointEditor> {
                     if (_calibrating) ...[
                       OutlinedButton(onPressed: _valid && !_busy ? _previewFixtures : null, child: const Text('Check on fixtures')),
                       if (_live) OutlinedButton(onPressed: _busy ? null : () => _run(_release), child: const Text('Release fixtures')),
+                      if (_mark != null) OutlinedButton(onPressed: _busy ? null : _restartCalibration, child: const Text('Reset mark')),
                       FilledButton(onPressed: _valid && !_busy ? _confirm : null, child: const Text('Confirm mark')),
                     ] else ...[
                       OutlinedButton(onPressed: _busy ? null : _restartCalibration, child: const Text('Calibrate again')),

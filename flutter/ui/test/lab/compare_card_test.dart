@@ -38,6 +38,24 @@ class _Engine {
           'q': {'items': <Object>[], 'reopen': true},
         },
         '/api/compare' => info.toJson(),
+        '/api/compare/artnet/preview' => {
+          'ok': true,
+          'revision': 'reviewed',
+          'files': [
+            {
+              'path': 'LightingController/param.ini',
+              'changed': true,
+              'before': ['ARTNETENABLE = no'],
+              'after': ['ARTNETENABLE = yes'],
+            },
+            {
+              'path': 'Show/fixtures.ini',
+              'changed': true,
+              'before': ['address = 1'],
+              'after': ['address = 1', 'artnet_ip = 127.0.0.1'],
+            },
+          ],
+        },
         '/api/compare/artnet' => {...info.toJson(), 'out': '  ShowXpress set to send Art-Net:\n  Fixtures: 4 sent to this computer over Art-Net'},
         '/api/compare/start' || '/api/compare/stop' => info.toJson(),
         _ => {'ok': false, 'error': 'Not found'},
@@ -86,8 +104,12 @@ void main() {
     expect(find.textContaining("ShowXpress doesn't send Art-Net yet"), findsOneWidget);
     expect(find.text('Put ShowXpress back'), findsNothing);
     await _tap(tester, find.text('Set up ShowXpress'));
+    expect(e.posts, isEmpty);
+    expect(find.text('LightingController/param.ini'), findsOneWidget);
+    expect(find.text('Show/fixtures.ini'), findsOneWidget);
+    await _tap(tester, find.text('Write these files'));
     expect(e.posts.single.path, '/api/compare/artnet');
-    expect(e.posts.single.body, {'on': true});
+    expect(e.posts.single.body, {'on': true, 'revision': 'reviewed'});
     await _end(tester, app);
   });
 

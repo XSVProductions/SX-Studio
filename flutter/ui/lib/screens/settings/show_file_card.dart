@@ -72,15 +72,84 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
     if (ok && mounted) await _run((c) => c.showFileMaster(on));
   }
 
-  Future<void> _putBack(int n) async {
-    final ok = await settingsAsk(
-      context,
-      'Put the show file copy back?',
-      'This writes the show file copy over ${n == 1 ? 'the changed ShowXpress file' : 'the $n changed ShowXpress files'}, '
-          'so what was changed in ShowXpress is lost. New files made in ShowXpress are kept. Close ShowXpress first.',
-      'Put it back',
+  Future<void> _putBack({bool undo = false}) async {
+    final ShowFileRestorePreview preview;
+    try {
+      preview = await AppScope.read(context).client.showFileRestorePreview(undo: undo);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+      return;
+    }
+    if (!mounted) return;
+    if (preview.files.isEmpty) {
+      setState(() => _error = 'There are no files to restore.');
+      return;
+    }
+    const patch = 'fixtures.ini';
+    final selected = {
+      for (final file in preview.files)
+        if (undo || file.rel.toLowerCase() != patch) file.rel,
+    };
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, change) => AlertDialog(
+          backgroundColor: Sx.panel,
+          title: Text(undo ? 'Undo the last restore?' : 'Review the files to restore', style: Sx.title),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(preview.show, style: TextStyle(color: Sx.text2)),
+              const SizedBox(height: 8),
+              for (final file in preview.files) ...[
+                LinkCheck(
+                  '${file.rel} (${file.kind == 'gone'
+                      ? 're-create'
+                      : file.kind == 'added'
+                      ? 'remove'
+                      : 'replace'})',
+                  value: selected.contains(file.rel),
+                  onChanged: undo
+                      ? null
+                      : (on) => change(() {
+                          if (on) {
+                            selected.add(file.rel);
+                          } else {
+                            selected.remove(file.rel);
+                          }
+                        }),
+                ),
+                if (file.detail.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12, bottom: 6),
+                    child: Text(file.detail, style: Sx.sub),
+                  ),
+              ],
+              const SizedBox(height: 8),
+              Text('Save and close ShowXpress before writing these files.', style: Sx.sub),
+            ],
+          ),
+          actions: [
+            MiniButton('Cancel', onPressed: () => Navigator.pop(dialog, false)),
+            MiniButton(undo ? 'Undo restore' : 'Put it back', primary: true, onPressed: selected.isEmpty ? null : () => Navigator.pop(dialog, true)),
+          ],
+        ),
+      ),
     );
-    if (ok && mounted) await _run((c) => c.showFilePutBack());
+    if (ok != true || !mounted) return;
+    final includesPatch = selected.any((name) => name.toLowerCase() == patch);
+    if (includesPatch &&
+        !await settingsAsk(
+          context,
+          'Write the fixture patch?',
+          'This writes fixtures.ini in ${preview.show}. Verify the fixture patch before continuing.',
+          'Write the patch',
+        )) {
+      return;
+    }
+    if (mounted) await _run((c) => c.showFilePutBack(preview.revision, selected.toList(), patch: includesPatch, undo: undo));
   }
 
   static String _kindWord(String kind) => switch (kind) {
@@ -158,7 +227,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
                       runSpacing: 8,
                       children: [
                         MiniButton('Keep the changes', icon: Icons.check, onPressed: _busy ? null : () => _run((c) => c.showFileKeep())),
-                        MiniButton('Put the copy back', icon: Icons.undo, onPressed: _busy ? null : () => _putBack(i.pending.length)),
+                        MiniButton('Put the copy back', icon: Icons.undo, onPressed: _busy ? null : () => _putBack()),
                       ],
                     ),
                   ],
@@ -188,6 +257,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
                 decoration: Sx.tint(Sx.blue),
                 child: Text(i.message, style: TextStyle(color: Sx.text, fontSize: 13)),
               ),
+            if (i.canUndoRestore) MiniButton('Undo last restore', icon: Icons.undo, onPressed: _busy ? null : () => _putBack(undo: true)),
             if (!i.master) ...[
               const SizedBox(height: 12),
               MiniButton('Make it now', icon: Icons.refresh, onPressed: _busy ? null : () => _run((c) => c.showFileBuild())),

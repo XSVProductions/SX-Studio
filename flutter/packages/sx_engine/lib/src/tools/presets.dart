@@ -225,7 +225,7 @@ List<PresetHead> _inGroup(PresetRig rig, String group) {
 }
 
 /// The channel of [caps] with one of [names] (lowercase, `#2` ignored), or -1.
-int _chan(ModelCaps caps, List<String> names) {
+int presetChannel(ModelCaps caps, List<String> names) {
   for (final n in names) {
     for (final c in caps.chans) {
       if (c.name.replaceFirst(RegExp(r'#\d+$'), '').trim().toLowerCase() == n) return c.ix;
@@ -303,11 +303,11 @@ PresetOutput presetOutput(PresetRig rig, Preset p) {
         }
       case 'position':
         final pos = p.heads[h.id];
-        final pan = _chan(h.caps, ['pan']), tilt = _chan(h.caps, ['tilt']);
+        final pan = presetChannel(h.caps, ['pan']), tilt = presetChannel(h.caps, ['tilt']);
         if (pos != null && pan >= 0 && tilt >= 0) {
           out[base + pan] = pos.pan >> 8;
           out[base + tilt] = pos.tilt >> 8;
-          final upan = _chan(h.caps, ['upan', 'pan_fine', 'pan fine']), utilt = _chan(h.caps, ['utilt', 'tilt_fine', 'tilt fine']);
+          final upan = presetChannel(h.caps, ['upan', 'pan_fine', 'pan fine']), utilt = presetChannel(h.caps, ['utilt', 'tilt_fine', 'tilt fine']);
           if (upan >= 0) out[base + upan] = pos.pan & 255;
           if (utilt >= 0) out[base + utilt] = pos.tilt & 255;
         }
@@ -345,9 +345,9 @@ Preset presetFromScene(ShowEnv env, String kind, String group, String scene, {St
     if (fx == null) continue;
     int at(int ix) => ix < 0 ? -1 : (fx.ch.where((c) => c.ix == ix).firstOrNull?.v ?? -1);
     if (kind == 'position') {
-      final pan = at(_chan(h.caps, ['pan'])), tilt = at(_chan(h.caps, ['tilt']));
+      final pan = at(presetChannel(h.caps, ['pan'])), tilt = at(presetChannel(h.caps, ['tilt']));
       if (pan < 0 || tilt < 0) continue;
-      final upan = at(_chan(h.caps, ['upan', 'pan_fine', 'pan fine'])), utilt = at(_chan(h.caps, ['utilt', 'tilt_fine', 'tilt fine']));
+      final upan = at(presetChannel(h.caps, ['upan', 'pan_fine', 'pan fine'])), utilt = at(presetChannel(h.caps, ['utilt', 'tilt_fine', 'tilt fine']));
       heads[h.id] = PresetPos(pan * 256 + (upan < 0 ? 0 : upan), tilt * 256 + (utilt < 0 ? 0 : utilt));
     } else if (!beam.keys.any((m) => psEq(m, h.model))) {
       final parts = <String, int>{

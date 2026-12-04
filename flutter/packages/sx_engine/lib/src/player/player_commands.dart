@@ -1,6 +1,7 @@
 import 'package:sx_api/sx_api.dart';
 
 import 'effects.dart';
+import 'preset_layers.dart';
 import 'sx_show.dart';
 
 /// What can be asked of the running player. These were lines on the old
@@ -176,6 +177,32 @@ class ShowFileCommand extends PlayerCommand {
 
 /// The effects layer: the 8 slots, and the show's heads when they changed
 /// (null keeps the ones the player has). New in SX Studio.
+/// Updates the preset catalog without restarting the player.
+class PresetCatalogCommand extends PlayerCommand {
+  const PresetCatalogCommand(this.catalog);
+  final PresetPlayback catalog;
+}
+
+/// Applies cue or manual preset references with their transition time.
+class PresetLayerCommand extends PlayerCommand {
+  const PresetLayerCommand(this.refs, this.fade);
+  final List<PresetRef> refs;
+  final double fade;
+}
+
+/// Temporarily previews an unsaved preset. Null releases it.
+class PresetPreviewCommand extends PlayerCommand {
+  const PresetPreviewCommand(this.preset, {this.leaseMs = 5000});
+  final Preset? preset;
+  final int leaseMs;
+}
+
+/// Applies the drop engine's latest state to the preset stack.
+class DropLayerCommand extends PlayerCommand {
+  const DropLayerCommand(this.state);
+  final DropState state;
+}
+
 class MiniEffectsCommand extends PlayerCommand {
   const MiniEffectsCommand(this.enabled, this.ids, {this.active, this.groups = const []});
 

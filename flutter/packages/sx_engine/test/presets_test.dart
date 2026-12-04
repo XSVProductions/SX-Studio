@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/player/player_core.dart';
+import 'package:sx_engine/src/player/player_files.dart';
+import 'package:sx_engine/src/player/preset_layers.dart';
 import 'package:test/test.dart';
 
 /// Two movers (pan, upan, tilt, utilt, colour wheel, dimmer, zoom, prism) at
@@ -51,6 +55,81 @@ ShowEnv _show() {
 }
 
 void main() {
+  test('preset channels fade over a scene, stay below effects and masters, refresh, and release', () {
+    final env = _show();
+    final rig = presetRig(env);
+    final core = PlayerCore(PlayerFiles({'11': 1, '12': 11, '13': 21, '14': 31}));
+    core.on('scene', env.path('scenes/BEAM WALL.scex'), 0);
+    const position = Preset(id: 'p1', name: 'Centre', kind: 'position', heads: {'11': PresetPos(40000, 51020)});
+    void catalog(Preset p, double now) => core.apply(PresetCatalogCommand(PresetPlayback(rig, {p.id: p})), now);
+    int pan(List<int> frame) => frame[0] * 256 + frame[1];
+    const base = 95 * 256 + 211;
+    expect(pan(core.frame(0)), base);
+    catalog(position, 0);
+    core.apply(const PresetLayerCommand([PresetRef('movers', 'p1')], .4), 0);
+    expect(pan(core.frame(200)), ((base + 40000) / 2).round());
+    expect(pan(core.frame(400)), 40000);
+    expect(core.frame(400)[6], 243, reason: 'a position owns only pan and tilt');
+    catalog(position.copyWith(heads: const {'11': PresetPos(50000, 51020)}), 410);
+    expect(pan(core.frame(425)), 50000, reason: 'preset edits reach the next frame');
+
+    const fx = FxRig(
+      heads: [FxHead(id: '11', pan: 0, upan: 1, tilt: 2, utilt: 3)],
+      groups: {
+        'movers': [0],
+      },
+      masters: {
+        0: [6],
+      },
+    );
+    core.setBpm(120, 0, 'manual');
+    core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1, on: true)], fx), 425);
+    core.setFader(0, 0.5);
+    final frame = core.frame(500);
+    expect(pan(frame), greaterThan(50000));
+    expect(frame[6], 122);
+    core.apply(const BlackoutCommand(true), 500);
+    expect(core.frame(520).every((v) => v == 0), isTrue);
+    core.apply(const BlackoutCommand(false), 520);
+    core.apply(const EffectsCommand([]), 520);
+    core.apply(const PresetLayerCommand([], .2), 520);
+    expect(pan(core.frame(620)), ((50000 + base) / 2).round());
+    expect(pan(core.frame(720)), base);
+  });
+
+  test('drop palette holds on idle, white wins on the hit, and tight and level only affect the active drop', () {
+    final env = _show();
+    final rig = presetRig(env);
+    final layers = PlayerPresetLayers();
+    const red = Preset(id: 'red', name: 'Red', kind: 'color', group: 'movers', hex: 'ff0000');
+    const position = Preset(id: 'stage', name: 'Stage', kind: 'position', heads: {'11': PresetPos(51200, 0)});
+    layers.catalog(PresetPlayback(rig, {...presetsById(env), red.id: red, position.id: position}, zoomAtTight: {7: 0}), 0);
+
+    Uint8List base() {
+      return Uint8List(dmxFrameSize)
+        ..[0] = 80
+        ..[4] = 25
+        ..[5] = 200
+        ..[6] = 100
+        ..[20] = 100;
+    }
+
+    layers.drop(const DropState(colour: 'red', position: 'stage', tighten: 1, level: .1), 0);
+    final held = base();
+    layers.apply(held, 0);
+    expect([held[0], held[4], held[5], held[6]], [80, 15, 200, 100]);
+    expect(held[21], 255, reason: 'the single palette also holds RGB heads outside the preset group');
+    layers.drop(const DropState(phase: 'drop', colour: 'red', position: 'stage', white: true, tighten: .5, level: .4), 100);
+    final hit = base();
+    layers.apply(hit, 100);
+    expect([hit[0], hit[4], hit[5], hit[6], hit[20]], [200, 5, 80, 50, 40]);
+    expect(hit[24], 255, reason: 'the RGBW head uses dedicated white');
+    layers.drop(const DropState(colour: 'red', fadeS: .2), 150);
+    final after = base();
+    layers.apply(after, 350);
+    expect([after[0], after[4], after[5], after[6]], [80, 15, 200, 100]);
+  });
+
   test('every show has White and Tonight\'s Color, which follows the Tonight\'s Color tab', () {
     final env = _show();
     var book = presetBook(env);

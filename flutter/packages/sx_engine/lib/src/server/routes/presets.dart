@@ -1,6 +1,7 @@
 import 'package:sx_api/sx_api.dart';
 
 import '../../show/show_env.dart';
+import '../../tools/preset_player.dart';
 import '../../tools/presets.dart';
 import '../engine.dart';
 
@@ -9,6 +10,13 @@ import '../engine.dart';
 /// which ShowXpress never reads, so saves need no queue. Phones reach them
 /// too, like the Cues screen. New in SX Studio.
 void registerPresetRoutes(Engine e) {
+  final playback = PresetPlayer(e);
+  e.provide<PresetPlayer>(playback);
+  PresetBook changed(PresetBook result) {
+    playback.refresh();
+    return result;
+  }
+
   int rev(Json b) {
     final r = b['rev'];
     if (r is! num || r != r.roundToDouble()) throw ToolError('Reload the presets and try again.');
@@ -25,17 +33,17 @@ void registerPresetRoutes(Engine e) {
 
   e.api.get('/api/presets', (req) => presetBook(e.show(), settingsFolder: e.settingsFolder));
 
-  e.api.post('/api/presets/save', (req) => presetSave(e.show(), rev(req.body), preset(req.body), settingsFolder: e.settingsFolder));
+  e.api.post('/api/presets/save', (req) => changed(presetSave(e.show(), rev(req.body), preset(req.body), settingsFolder: e.settingsFolder)));
 
   e.api.post('/api/presets/delete', (req) {
     final id = req.body['id'];
     if (id is! String || id.isEmpty) throw ToolError('Which preset?');
-    return presetDelete(e.show(), rev(req.body), id, settingsFolder: e.settingsFolder);
+    return changed(presetDelete(e.show(), rev(req.body), id, settingsFolder: e.settingsFolder));
   });
 
   e.api.post('/api/presets/starters', (req) {
     final names = req.body['names'];
-    return presetStartersAdd(e.show(), rev(req.body), names is List ? [for (final n in names) '$n'] : const [], settingsFolder: e.settingsFolder);
+    return changed(presetStartersAdd(e.show(), rev(req.body), names is List ? [for (final n in names) '$n'] : const [], settingsFolder: e.settingsFolder));
   });
 
   e.api.post('/api/presets/capture', (req) {
@@ -43,6 +51,18 @@ void registerPresetRoutes(Engine e) {
     final kind = b['kind'], group = b['group'] ?? '', scene = b['scene'];
     if (kind is! String || group is! String || scene is! String) throw ToolError('Which scene?');
     return presetFromScene(e.show(), kind, group, scene, settingsFolder: e.settingsFolder);
+  });
+
+  e.api.post('/api/presets/preview', (req) {
+    if (req.body['preset'] == null) {
+      playback.preview(req.body.str('owner'), null);
+    } else {
+      final env = e.show();
+      final draft = preset(req.body);
+      final resolved = draft.builtIn ? presetsById(env)[draft.id] ?? draft : draft;
+      playback.preview(req.body.str('owner'), resolved);
+    }
+    return const {'ok': true};
   });
 
   e.api.post('/api/presets/output', (req) {

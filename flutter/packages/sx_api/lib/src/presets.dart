@@ -181,6 +181,18 @@ class Preset {
   int get hashCode => Object.hash(id, name, kind, group, hex, heads.length, target, beam.length, builtIn);
 }
 
+/// One group and preset ID, resolved at playback against the current preset book.
+class PresetRef {
+  const PresetRef(this.group, this.preset);
+  factory PresetRef.fromJson(Json json) => PresetRef(json.str('group'), json.str('preset'));
+  final String group, preset;
+  Json toJson() => {'group': group, 'preset': preset};
+  @override
+  bool operator ==(Object other) => other is PresetRef && other.group == group && other.preset == preset;
+  @override
+  int get hashCode => Object.hash(group, preset);
+}
+
 /// What the Presets screen shows: every preset (built-ins first), the groups a
 /// preset can apply to, and the revision a save must match.
 class PresetBook {
@@ -252,6 +264,9 @@ extension PresetsApi on SxClient {
   /// A new, unsaved preset of [kind] for [group], taken from step 1 of [scene].
   Future<Preset> presetFromScene(String kind, String group, String scene) =>
       post('/api/presets/capture', {'kind': kind, 'group': group, 'scene': scene}, Preset.fromJson);
+
+  /// Starts or renews a short preview lease. Null releases this editor's lease.
+  Future<Json> presetPreview(String owner, Preset? preset) => post('/api/presets/preview', {'owner': owner, 'preset': preset?.toJson()}, (j) => j);
 
   /// What [preset] puts out on the rig now (it need not be saved).
   Future<PresetOutput> presetOutput(Preset preset) => post('/api/presets/output', {'preset': preset.toJson()}, PresetOutput.fromJson);

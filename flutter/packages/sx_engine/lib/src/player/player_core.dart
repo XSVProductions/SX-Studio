@@ -11,6 +11,7 @@ import 'effects.dart';
 import 'mini_effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
+import 'preset_layers.dart';
 import 'sx_show.dart';
 
 /// One button the player can play: a live.ini button, or one on the SX
@@ -516,6 +517,7 @@ class PlayerCore {
     _plays.clear();
     _cue = null;
     _aimOverride = const {};
+    presetLayers.clear();
   }
 
   void blackout(bool on) => _blackout = on;
@@ -567,10 +569,11 @@ class PlayerCore {
     if (_blackout) return Uint8List(dmxFrameSize);
     final fx = _fx.any((s) => s.on);
     final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
-    if (!fx && !dim && _aimOverride.isEmpty) return f;
+    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty) return f;
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
-    if (fx) applyEffects(o, b, _fxRig, _fx);
+    presetLayers.apply(o, now);
+    if (fx) applyEffects(o, b, _fxRig, _fx, protectedColours: presetLayers.paletteChannels);
     if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
@@ -585,6 +588,7 @@ class PlayerCore {
   double _dimLevel(int k) => k >= 0 && k < fv.length && !_isSpeed[k] ? fv[k] : 1;
 
   // ---------------------------------------------------------------- effects
+  final presetLayers = PlayerPresetLayers();
   var _fxRig = const FxRig();
   var _fx = const <FxSlot>[];
 
@@ -912,6 +916,14 @@ class PlayerCore {
           if (was && b.path.isNotEmpty) on(b.sec, b.path, now); // edited while playing: carries on with the new settings
         case RemoveButtonCommand(:final sec):
           if (sec.startsWith('x')) removeButton(sec);
+        case PresetCatalogCommand(:final catalog):
+          presetLayers.catalog(catalog, now);
+        case PresetLayerCommand(:final refs, :final fade):
+          presetLayers.cue(refs, now, fade);
+        case PresetPreviewCommand(:final preset, :final leaseMs):
+          presetLayers.preview(preset, now, leaseMs: leaseMs);
+        case DropLayerCommand(:final state):
+          presetLayers.drop(state, now);
         case MiniEffectsCommand(:final enabled, :final ids, :final active, :final groups):
           miniEffects.configure(enabled, ids, active);
           _miniGroups = groups;

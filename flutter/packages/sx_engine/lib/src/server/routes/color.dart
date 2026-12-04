@@ -1,5 +1,6 @@
 import '../../show/show_env.dart';
 import '../../tools/color.dart';
+import '../../tools/preset_player.dart';
 import '../api.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -17,7 +18,9 @@ void registerColorRoutes(Engine e) {
       if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(hex)) throw ToolError('Pick a colour first.');
       var name = bodyText(req.body['name']).replaceAll(RegExp(r'[^A-Za-z0-9 \-]'), '').trim();
       if (name.length > 30) name = name.substring(0, 30);
-      return colorApply(e.show(), hex, name: name);
+      final result = colorApply(e.show(), hex, name: name);
+      e.find<PresetPlayer>()?.refresh();
+      return result;
     },
   );
 }

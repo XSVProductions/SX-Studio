@@ -156,6 +156,7 @@ class PlayerPresetLayers {
   double _previewUntil = 0;
   DropState _dropState = const DropState();
   Set<int> _palette = const {};
+  Set<int> _dropLitDirect = const {};
 
   bool get active => _cues.active || _preview.active || _drop.active || _levels.active;
   Set<int> get paletteChannels => _palette;
@@ -214,6 +215,26 @@ class PlayerPresetLayers {
     _refreshDrop(now, state.fadeS);
   }
 
+  Iterable<PresetHead> _dropHeads(DropState state) {
+    final groups = <String>[
+      if (_catalog.book[state.position] case final preset? when preset.kind == 'position') preset.group,
+      if (_catalog.book[state.beam] case final preset? when preset.kind == 'beam') preset.group,
+    ];
+    if (groups.isEmpty) {
+      final colour = _catalog.book[state.colour];
+      if (colour != null && colour.kind == 'color' && colour.group.isNotEmpty) {
+        groups.add(colour.group);
+      } else if (_catalog.rig.groups.containsKey('movers')) {
+        groups.add('movers');
+      } else {
+        return _catalog.rig.heads;
+      }
+    }
+    if (groups.any((group) => group.isEmpty)) return _catalog.rig.heads;
+    final ids = {for (final group in groups) ...?_catalog.rig.groups[group]};
+    return _catalog.rig.heads.where((head) => ids.contains(head.id));
+  }
+
   void _refreshDrop(double now, double fadeS) {
     Map<int, int> channels(String id, String kind, {bool everyHead = false}) {
       final preset = _catalog.book[id];
@@ -226,6 +247,35 @@ class PlayerPresetLayers {
     _palette = {for (final ch in color.keys) ch - 1};
     final map = _catalog._fields({if (!state.idle) ...channels(state.position, 'position'), if (!state.idle) ...channels(state.beam, 'beam'), ...color});
     final scale = <_Field, _Mix>{};
+    final litDirect = <int>{};
+    if (state.phase == 'drop' && state.level >= 1) {
+      for (final h in _dropHeads(state)) {
+        final dim = presetChannel(h.caps, ['dimmer', 'master_dimmer', 'intensity']);
+        if (dim >= 0) {
+          final channel = h.addr + dim;
+          if (channel >= 1 && channel <= dmxFrameSize) {
+            final fine = _catalog._pairs[channel];
+            if (fine != null && fine > 0 && fine <= dmxFrameSize) {
+              map[(channel - 1, fine - 1)] = (gain: 0, offset: 65535);
+            } else {
+              map[(channel - 1, -1)] = (gain: 0, offset: 255);
+            }
+          }
+        } else {
+          for (final offset in h.caps.rgb.values.expand((chs) => chs)) {
+            final channel = h.addr + offset;
+            if (channel >= 1 && channel <= dmxFrameSize) litDirect.add(channel - 1);
+          }
+        }
+        if (h.caps.shut case final shut?) {
+          final channel = h.addr + shut.ix;
+          if (channel >= 1 && channel <= dmxFrameSize && !map.containsKey((channel - 1, -1))) {
+            map[(channel - 1, -1)] = (gain: 0, offset: shut.open.toDouble());
+          }
+        }
+      }
+    }
+    _dropLitDirect = litDirect;
     if (!state.idle) {
       for (final h in _catalog.rig.heads) {
         final zoom = h.addr + h.caps.zoom;
@@ -254,7 +304,13 @@ class PlayerPresetLayers {
       _preview.clear();
     }
     _cues.apply(frame, now, directColour: _catalog._directColour);
-    _drop.apply(frame, now, directColour: _catalog._directColour);
+    final dropDirect = _dropLitDirect.isEmpty
+        ? _catalog._directColour
+        : [
+            for (final group in _catalog._directColour)
+              if (!group.any(_dropLitDirect.contains)) group,
+          ];
+    _drop.apply(frame, now, directColour: dropDirect);
     _levels.apply(frame, now);
     _preview.apply(frame, now, directColour: _catalog._directColour);
   }
@@ -265,6 +321,7 @@ class PlayerPresetLayers {
     _dropState = const DropState();
     _draft = null;
     _palette = const {};
+    _dropLitDirect = const {};
     _cues.clear();
     _preview.clear();
     _drop.clear();

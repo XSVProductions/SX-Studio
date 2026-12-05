@@ -181,16 +181,41 @@ PresetBook presetStartersAdd(ShowEnv env, int rev, List<String> names, {String? 
   final want = names.isEmpty ? book.starters : [for (final n in names) n];
   final list = [...b.presets];
   final added = <String>[];
+  PresetRig? rig;
   var next = b.next;
   for (final s in presetStarters) {
     if (!want.any((n) => n.toLowerCase() == s.name.toLowerCase()) || !book.starters.contains(s.name)) continue;
-    final p = presetFromScene(env, s.kind, 'movers', s.scene, settingsFolder: settingsFolder);
+    var p = presetFromScene(env, s.kind, 'movers', s.scene, settingsFolder: settingsFolder);
+    if (s.kind == 'beam' && psEq(s.name, 'Prism wall')) {
+      p = _completePrismWall(rig ??= presetRig(env, settingsFolder: settingsFolder), p);
+    }
     list.add(p.copyWith(id: 'p${next++}', name: s.name));
     added.add(s.name);
   }
   if (added.isEmpty) throw ToolError('No starter presets to add. NOTHING was changed.');
   _write(env, (rev: b.rev + 1, next: next, presets: list));
   return presetBook(env, settingsFolder: settingsFolder);
+}
+
+/// Fills in any mover model in the preset's group that has zoom and a prism
+/// using that model's own channel values, so Prism wall covers models absent
+/// from BEAM WALL.scex (such as the 251SR).
+Preset _completePrismWall(PresetRig rig, Preset p) {
+  final beam = {for (final e in p.beam.entries) e.key: Map<String, int>.from(e.value)};
+  final refZoom = beam.values.map((m) => m['zoom']).whereType<int>().firstOrNull ?? 243;
+  for (final h in _inGroup(rig, p.group)) {
+    if (h.caps.zoom < 0 || h.caps.prisms.isEmpty) continue;
+    if (beam.keys.any((m) => psEq(m, h.model))) continue;
+    beam[h.model] = {
+      'zoom': refZoom,
+      'prism': h.caps.prisms.first.on,
+      if (h.caps.prisms.length > 1) 'prism2': 0,
+      if (h.caps.gobo >= 0) 'gobo': 0,
+      if (h.caps.frost >= 0) 'frost': 0,
+      if (h.caps.shut case final shut?) 'shutter': shut.open,
+    };
+  }
+  return p.copyWith(beam: beam);
 }
 
 // ------------------------------------------------------------------ the rig

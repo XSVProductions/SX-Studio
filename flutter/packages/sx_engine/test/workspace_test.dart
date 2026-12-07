@@ -423,4 +423,64 @@ void main() {
     expect(SxShow.read(oldMoved).withProjectId('../escape').projectId, isEmpty);
     expect(SxShow.read(oldMoved).withProjectId('valid_id-123456').projectId, 'valid_id-123456');
   });
+
+  test('Studio MIDI and OS2L device routes read/write player_devices.json without touching ShowXpress param.ini', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_dev_routes_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final tlc = Directory(p.join(tmp.path, 'TheLightingController'))..createSync(recursive: true);
+    final paramFile = File(p.join(tlc.path, 'param.ini'))..writeAsStringSync('MIDIINDEVICE = APC mini\nMIDIOUTDEVICE = APC mini\nOS2LPORT = 7360\n');
+    final paramBefore = paramFile.readAsBytesSync();
+    final show = ShowEnv(p.join(tlc.path, 'LightShows', 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n');
+    final project = p.join(tmp.path, 'Studio.sxshow');
+    importSxShow(show).write(project);
+
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', settingsDir: p.join(tmp.path, 'cfg'), showPath: show.root, dmx: const FakeDmxSpec()),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    // Refused in ShowXpress mode.
+    await expectLater(client.studioDevices(), throwsA(isA<ApiException>()));
+
+    final studio = await client.switchWorkspace(WorkspaceMode.studio, path: project);
+    client.workspaceRevision = studio.revision;
+
+    final initial = await client.studioDevices();
+    expect(initial.settings.midiIn, 'APC mini');
+    expect(initial.settings.midiOut, 'APC mini');
+    expect(initial.settings.os2lPort, 7360);
+    expect(initial.canMidi, Platform.isWindows);
+    expect(initial.playerRunning, isFalse);
+
+    final saved = await client.studioDevicesSave(const StudioDevices(midiIn: 'APC mini mk2', midiOut: 'APC mini mk2', os2lPort: 7377));
+    expect(saved.settings, const StudioDevices(midiIn: 'APC mini mk2', midiOut: 'APC mini mk2', os2lPort: 7377));
+    expect(saved.message, 'Saved for this project.');
+    expect(paramFile.readAsBytesSync(), paramBefore, reason: 'ShowXpress param.ini must never be touched');
+
+    // Out-of-range OS2L port refused.
+    await expectLater(
+      client.post('/api/studio/devices/save', {
+        'settings': {'os2lPort': 70000},
+      }, StudioDevicesInfo.fromJson),
+      throwsA(isA<ApiException>()),
+    );
+
+    // Saving while SX Player runs keeps player running and says it applies on next start.
+    expect((await client.run('/api/lab/start')).ok, isTrue);
+    final whilePlaying = await client.studioDevicesSave(const StudioDevices(midiIn: '', midiOut: '', os2lPort: 0));
+    expect(whilePlaying.playerRunning, isTrue);
+    expect(whilePlaying.message, 'Saved. Changes apply the next time the SX Player starts.');
+    expect(engine.dmx.playerOn(), isTrue);
+    await client.run('/api/lab/stop');
+  });
 }

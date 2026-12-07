@@ -14,6 +14,8 @@ import 'package:sx_api/sx_api.dart';
 class FxHead {
   const FxHead({
     required this.id,
+    this.firstChannel = -1,
+    this.channelCount = 0,
     this.pan = -1,
     this.upan = -1,
     this.tilt = -1,
@@ -23,6 +25,7 @@ class FxHead {
     this.prism = -1,
     this.colourWheel = -1,
     this.shutter = -1,
+    this.shutterClosed = 0,
     this.strobe = -1,
     this.dim = -1,
     this.udim = -1,
@@ -30,13 +33,19 @@ class FxHead {
     this.green = const [],
     this.blue = const [],
     this.white = const [],
+    this.amber = const [],
+    this.uv = const [],
   });
 
   /// The fixture's id in fixtures.ini.
   final String id;
+
+  /// The head's 0-based start channel and channel count on the DMX line, or
+  /// -1 / 0 when only individual channels are known.
+  final int firstChannel, channelCount;
   final int pan, upan, tilt, utilt, dim, udim;
-  final int zoom, focus, prism, colourWheel, shutter, strobe;
-  final List<int> red, green, blue, white;
+  final int zoom, focus, prism, colourWheel, shutter, shutterClosed, strobe;
+  final List<int> red, green, blue, white, amber, uv;
 
   bool get moves => pan >= 0 && tilt >= 0;
   bool get color => red.isNotEmpty && green.isNotEmpty && blue.isNotEmpty;

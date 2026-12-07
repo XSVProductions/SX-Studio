@@ -24,7 +24,7 @@ import 'dmx_output.dart';
 ///
 /// Port of `dmx_out.ps1`.
 class LiveDmx {
-  LiveDmx._(this.iface, this._commands, this._done);
+  LiveDmx._(this.iface, this._commands, this._done, this.warning);
 
   /// Opens the output and starts sending. Throws [DmxError] when the
   /// interface can't be opened.
@@ -38,7 +38,7 @@ class LiveDmx {
       fromSender.close();
       throw DmxError(first);
     }
-    final (name, commands) = first as (String, SendPort);
+    final (name, commands, warning) = first as (String, SendPort, String);
     final done = Completer<void>();
     // the only later event is "stopped"
     unawaited(
@@ -47,11 +47,14 @@ class LiveDmx {
         done.complete();
       }),
     );
-    return LiveDmx._(name, commands, done);
+    return LiveDmx._(name, commands, done, warning);
   }
 
   /// The interface's name.
   final String iface;
+
+  /// Non-empty when a saved local network adapter was missing and fell back to Automatic.
+  final String warning;
   final SendPort _commands;
   final Completer<void> _done;
 
@@ -154,5 +157,5 @@ Future<void> _sender((DmxSpec, SendPort, SendPort?) args) async {
     if (DateTime.now().difference(lastCommand) > const Duration(seconds: 30)) unawaited(stop());
   });
 
-  toOwner.send((out.name, commands.sendPort));
+  toOwner.send((out.name, commands.sendPort, dmxWarning(out)));
 }

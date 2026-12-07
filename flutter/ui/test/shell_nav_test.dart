@@ -80,7 +80,7 @@ void main() {
     final engine = _Engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'one', name: 'Copy of a show', output: 'ShowXpress');
     final app = await pump(tester, engine, size: const Size(390, 844));
     expect(find.text('ShowXpress folder'), findsOneWidget);
-    expect(find.text('Copy of a show'), findsOneWidget);
+    expect(find.text('Copy of a show'), findsNWidgets(2));
     expect(find.text('SX off'), findsOneWidget);
     expect(app.allowsTab('aim'), isTrue);
     expect(app.allowsTab('lab'), isFalse);
@@ -97,7 +97,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.postsTo('/api/workspace/switch').single['stop'], 'ShowXpress');
     expect(find.text('Standalone .sxshow'), findsOneWidget);
-    expect(find.text('Imported show'), findsOneWidget);
+    expect(find.text('Imported show'), findsNWidgets(2));
     expect(app.allowsTab('aim'), isFalse);
     expect(app.allowsTab('lab'), isTrue);
     expect(app.allowsTab('fixtures'), isTrue);

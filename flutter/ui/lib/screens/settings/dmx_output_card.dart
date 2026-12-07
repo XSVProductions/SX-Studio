@@ -171,6 +171,31 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
                 'If a node stays dark, type its IP address. You need an sACN node, or lights that take sACN, on the same network.',
               ),
             ],
+            if (k.usesArtnet || k.usesSacn) ...[
+              GroupLabel('Network adapter'),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
+                child: SxMenu<String>(
+                  items: {
+                    '': 'Automatic',
+                    for (final a in i.adapters) a.address: a.label,
+                    if (_edit.netInterface.isNotEmpty && !i.adapters.any((a) => a.address == _edit.netInterface))
+                      _edit.netInterface: '${_edit.netInterface} (not found)',
+                  },
+                  value: _edit.netInterface,
+                  onPick: _busy ? null : (v) => setState(() => _edit = _fromFields.copyWith(netInterface: v)),
+                ),
+              ),
+              _line('Automatic uses the default network route. Pick a wired Ethernet adapter if Wi-Fi is also on.'),
+            ],
+            if (i.warning.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: Sx.tint(Sx.amber),
+                child: Text(i.warning, style: TextStyle(color: Sx.amberText, fontSize: 13)),
+              ),
             if (i.message.isNotEmpty)
               Container(
                 width: double.infinity,

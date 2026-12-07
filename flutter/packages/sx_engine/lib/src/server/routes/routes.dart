@@ -18,6 +18,7 @@ import 'live.dart';
 import 'scene.dart';
 import 'rig.dart';
 import 'speed.dart';
+import 'studio_devices.dart';
 import 'sx.dart';
 import 'update.dart';
 import 'config.dart';
@@ -59,6 +60,7 @@ void registerRoutes(Engine e) {
   registerRigRoutes(e);
   registerConfigRoutes(e);
   registerDmxOutputRoutes(e);
+  registerStudioDevicesRoutes(e);
   registerMusicRoutes(e);
   registerDropRoutes(e);
   registerCompareRoutes(e);

@@ -15,6 +15,7 @@ import 'settings_bits.dart';
 import 'settings_model.dart';
 import 'show_file_card.dart';
 import 'show_transfer_card.dart';
+import 'studio_devices_card.dart';
 import 'update_card.dart';
 import 'workspace_card.dart';
 
@@ -100,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (!m.phone) ...[
               const PhoneCard(),
               const DmxOutputCard(),
+              if (app.standalone) const StudioDevicesCard(),
               if (!app.standalone) const ShowFileCard(),
               if (app.workspace?.path != '') fixtureListCard(context, fixtures),
               const UpdateCard(),

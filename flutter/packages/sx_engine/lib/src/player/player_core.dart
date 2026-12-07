@@ -577,10 +577,11 @@ class PlayerCore {
     }
     _crossfade(f, now);
     _outF = f;
-    if (_blackout) return Uint8List(dmxFrameSize);
     final fx = _fx.any((s) => s.on);
     final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
-    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty) return f;
+    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty) {
+      return _blackout ? _applyBlackout(f) : f;
+    }
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
     presetLayers.apply(o, now);
@@ -589,7 +590,114 @@ class PlayerCore {
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
     }
-    return o;
+    return _blackout ? _applyBlackout(o) : o;
+  }
+
+  /// Darkens [live] for Blackout without swinging heads to pan/tilt 0 or
+  /// resetting wheels: heads with a dimmer or shutter keep their non-intensity
+  /// channels and zero dim/udim/shutter/strobe; dimmerless colour heads zero
+  /// their colour and strobe channels; heads with none of those and unpatched
+  /// channels stay at 0 so Blackout always means dark.
+  Uint8List _applyBlackout(Uint8List live) {
+    final out = Uint8List(dmxFrameSize);
+    if (_fxRig.heads.isEmpty) return out;
+    void keep(int c) {
+      if (c >= 0 && c < out.length) out[c] = live[c];
+    }
+
+    void zero(int c) {
+      if (c >= 0 && c < out.length) out[c] = 0;
+    }
+
+    void setChannel(int c, int value) {
+      if (c >= 0 && c < out.length) out[c] = value.clamp(0, 255);
+    }
+
+    bool hasDimOrShutter(FxHead h) => h.dim >= 0 || h.shutter >= 0;
+    bool hasColour(FxHead h) => h.red.isNotEmpty || h.green.isNotEmpty || h.blue.isNotEmpty || h.white.isNotEmpty || h.amber.isNotEmpty || h.uv.isNotEmpty;
+
+    for (final head in _fxRig.heads) {
+      final byIntensity = hasDimOrShutter(head);
+      if (!byIntensity && !hasColour(head)) continue;
+      if (head.firstChannel >= 0 && head.channelCount > 0) {
+        final start = head.firstChannel.clamp(0, out.length);
+        final end = (head.firstChannel + head.channelCount).clamp(start, out.length);
+        out.setRange(start, end, live, start);
+      }
+      keep(head.pan);
+      keep(head.upan);
+      keep(head.tilt);
+      keep(head.utilt);
+      keep(head.zoom);
+      keep(head.focus);
+      keep(head.prism);
+      keep(head.colourWheel);
+      if (byIntensity) {
+        for (final c in head.red) {
+          keep(c);
+        }
+        for (final c in head.green) {
+          keep(c);
+        }
+        for (final c in head.blue) {
+          keep(c);
+        }
+        for (final c in head.white) {
+          keep(c);
+        }
+        for (final c in head.amber) {
+          keep(c);
+        }
+        for (final c in head.uv) {
+          keep(c);
+        }
+      }
+    }
+
+    for (final head in _fxRig.heads) {
+      if (hasDimOrShutter(head)) {
+        zero(head.dim);
+        zero(head.udim);
+        zero(head.strobe);
+        if (head.shutter >= 0) setChannel(head.shutter, head.shutterClosed);
+      } else if (hasColour(head)) {
+        for (final c in head.red) {
+          zero(c);
+        }
+        for (final c in head.green) {
+          zero(c);
+        }
+        for (final c in head.blue) {
+          zero(c);
+        }
+        for (final c in head.white) {
+          zero(c);
+        }
+        for (final c in head.amber) {
+          zero(c);
+        }
+        for (final c in head.uv) {
+          zero(c);
+        }
+        zero(head.strobe);
+      } else {
+        if (head.firstChannel >= 0 && head.channelCount > 0) {
+          final start = head.firstChannel.clamp(0, out.length);
+          final end = (head.firstChannel + head.channelCount).clamp(start, out.length);
+          out.fillRange(start, end, 0);
+        }
+        zero(head.pan);
+        zero(head.upan);
+        zero(head.tilt);
+        zero(head.utilt);
+        zero(head.zoom);
+        zero(head.focus);
+        zero(head.prism);
+        zero(head.colourWheel);
+        zero(head.strobe);
+      }
+    }
+    return out;
   }
 
   Map<int, int> _aimOverride = const {};

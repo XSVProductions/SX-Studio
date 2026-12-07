@@ -72,27 +72,35 @@ class EnttecProSpec extends DmxSpec {
 }
 
 /// Art-Net to [host] ('' = broadcast): universes 1 to [count] go to
-/// port-addresses [first] onward. See `artnet.dart`.
+/// port-addresses [first] onward. Optional [localAddress] binds to a specific
+/// local IPv4 interface ('' = Automatic). See `artnet.dart`.
 class ArtNetSpec extends DmxSpec {
-  const ArtNetSpec({this.host = '', this.first = 0, this.count = 1, this.port = artNetPort});
+  const ArtNetSpec({this.host = '', this.first = 0, this.count = 1, this.port = artNetPort, this.localAddress = ''});
 
   final String host;
   final int first, count;
 
   /// The UDP port. Always 6454 except in tests.
   final int port;
+
+  /// Local IPv4 interface address to bind, or '' for Automatic.
+  final String localAddress;
 }
 
 /// sACN to [host] ('' = multicast): universes 1 to [count] go to sACN
-/// universes [first] onward. See `sacn.dart`.
+/// universes [first] onward. Optional [localAddress] binds and selects the
+/// multicast interface ('' = Automatic). See `sacn.dart`.
 class SacnSpec extends DmxSpec {
-  const SacnSpec({this.host = '', this.first = 1, this.count = 1, this.port = sacnPort});
+  const SacnSpec({this.host = '', this.first = 1, this.count = 1, this.port = sacnPort, this.localAddress = ''});
 
   final String host;
   final int first, count;
 
   /// The UDP port. Always 5568 except in tests.
   final int port;
+
+  /// Local IPv4 interface address to bind, or '' for Automatic.
+  final String localAddress;
 }
 
 /// Several outputs at once, every frame to each (the Chauvet box and Art-Net, say).
@@ -123,14 +131,21 @@ Future<DmxOutput> openDmx(DmxSpec spec, {SendPort? artNetOriginRelay}) async => 
   EfkDmxSpec(:final driverDir) when Platform.isWindows || Platform.isMacOS => await HelperDmx.open(helper: dmxHelperPath(), driverDir: driverDir),
   EfkDmxSpec() => throw DmxError("The DMX output didn't start: there is no interface driver for this computer."),
   EnttecProSpec(:final port) => EnttecProDmx.open(port),
-  ArtNetSpec(:final host, :final first, :final count, :final port) => await ArtNetDmx.open(
+  ArtNetSpec(:final host, :final first, :final count, :final port, :final localAddress) => await ArtNetDmx.open(
     host: host,
     first: first,
     count: count,
     port: port,
+    localAddress: localAddress,
     originRelay: artNetOriginRelay,
   ),
-  SacnSpec(:final host, :final first, :final count, :final port) => await SacnDmx.open(host: host, first: first, count: count, port: port),
+  SacnSpec(:final host, :final first, :final count, :final port, :final localAddress) => await SacnDmx.open(
+    host: host,
+    first: first,
+    count: count,
+    port: port,
+    localAddress: localAddress,
+  ),
   MultiDmxSpec(:final parts) => await MultiDmx.open(parts, artNetOriginRelay: artNetOriginRelay),
 };
 
@@ -141,6 +156,14 @@ bool dmxEnded(DmxOutput out) => switch (out) {
   EnttecProDmx(:final alive) => !alive,
   MultiDmx(:final parts) => parts.any(dmxEnded),
   _ => false,
+};
+
+/// Non-empty when [out] fell back from a missing network adapter to Automatic.
+String dmxWarning(DmxOutput out) => switch (out) {
+  ArtNetDmx(:final warning) => warning,
+  SacnDmx(:final warning) => warning,
+  MultiDmx(:final parts) => parts.map(dmxWarning).where((w) => w.isNotEmpty).toSet().join(' '),
+  _ => '',
 };
 
 /// The name of the Chauvet interface in [out], for finding it among the

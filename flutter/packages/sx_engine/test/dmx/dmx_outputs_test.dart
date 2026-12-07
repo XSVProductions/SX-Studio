@@ -4,8 +4,10 @@ import 'dart:typed_data';
 
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/src/dmx/artnet.dart';
+import 'package:sx_engine/src/dmx/dmx_hub.dart';
 import 'package:sx_engine/src/dmx/dmx_output.dart';
 import 'package:sx_engine/src/dmx/enttec_pro.dart';
+import 'package:sx_engine/src/dmx/live_dmx.dart';
 import 'package:sx_engine/src/dmx/output_settings.dart';
 import 'package:sx_engine/src/dmx/sacn.dart';
 import 'package:test/test.dart';
@@ -68,8 +70,42 @@ void main() {
       expect(enttecPortToOpen('', ['COM3', 'COM5'], null), (port: null, gone: false)); // never found: search
     });
 
-    test('unplugged after it was found: wait for its port, no search', () {
+    test('unplugged after it was found: wait briefly for its port, then search on new COM port or after 2 retries', () {
       expect(enttecPortToOpen('', ['COM3'], 'COM5'), (port: null, gone: true));
+      expect(enttecPortToOpen('', ['COM3'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 1), (port: null, gone: true));
+      // Windows re-enumerated the Enttec Pro on COM5: search immediately.
+      expect(enttecPortToOpen('', ['COM3', 'COM5'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 0), (port: null, gone: false));
+      // Even without a new port name, after 2 failed retries fall back to probing.
+      expect(enttecPortToOpen('', ['COM3'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 2), (port: null, gone: false));
+    });
+
+    test('DmxHub.startLive retries busy Enttec COM port errors and stops immediately on permanent errors', () async {
+      var attempts = 0;
+      final hub = DmxHub(
+        const FakeDmxSpec(),
+        retryDelay: Duration.zero,
+        starter: (spec) async {
+          attempts++;
+          if (attempts < 3) throw DmxError('The Enttec DMX USB Pro on COM5 would not open: access denied');
+          return LiveDmx.start(spec);
+        },
+      );
+      final live = await hub.startLive();
+      expect(attempts, 3);
+      expect(live.running, isTrue);
+      await hub.stopLive();
+
+      var permanentAttempts = 0;
+      final failHub = DmxHub(
+        const FakeDmxSpec(),
+        retryDelay: Duration.zero,
+        starter: (_) async {
+          permanentAttempts++;
+          throw DmxError('The Enttec DMX USB Pro was not found.');
+        },
+      );
+      await expectLater(failHub.startLive(), throwsA(isA<DmxError>()));
+      expect(permanentAttempts, 1);
     });
   });
 

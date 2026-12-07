@@ -74,15 +74,24 @@ List<String> serialPortNames() {
 /// Enttec's own name is used (its serial number starts EN), else the only
 /// USB serial port. Null when none is found.
 String? findEnttecPort() {
-  final p = pickEnttecPort(serialPortNames(), probe: Platform.isWindows ? _WinSerial.probe : null);
-  if (p != null) _lastFound = p;
+  final ports = serialPortNames();
+  final ordered = _knownPorts.isEmpty ? ports : [...ports.where((p) => !_knownPorts.contains(p)), ...ports.where(_knownPorts.contains)];
+  final p = pickEnttecPort(ordered, probe: Platform.isWindows ? _WinSerial.probe : null);
+  _knownPorts = ports.toSet();
+  if (p != null) {
+    _lastFound = p;
+    _goneTries = 0;
+  }
   return p;
 }
 
 /// The port the last search found, in this isolate. While it is gone (the Pro
-/// was unplugged) [EnttecProDmx.open] waits for it instead of asking every
-/// other port again, which can take seconds each on a Bluetooth port.
+/// was unplugged) [EnttecProDmx.open] waits for it briefly instead of asking
+/// every other port again (which can take seconds each on a Bluetooth port),
+/// then probes again after two failed retries or as soon as a new port appears.
 String? _lastFound;
+Set<String> _knownPorts = const {};
+int _goneTries = 0;
 
 /// The Pro's port among [ports]. With [probe] (Windows), the first port that
 /// answers as a Pro. Without it, by name: an Enttec's own (`usbserial-EN`),
@@ -101,11 +110,16 @@ String? pickEnttecPort(List<String> ports, {bool Function(String port)? probe}) 
 
 /// Where to open a Pro set to [port] ('' = find it): the set port, else the
 /// one found last time while it is still there. Null means search, and
-/// [gone] means the last one found is not plugged in, so don't search yet.
-({String? port, bool gone}) enttecPortToOpen(String port, List<String> ports, String? lastFound) {
+/// [gone] means the last one found is not plugged in yet. Falls back to
+/// searching when a new port appears outside [knownPorts] or after [goneTries]
+/// reaches 2 so a reassigned Windows COM port recovers automatically.
+({String? port, bool gone}) enttecPortToOpen(String port, List<String> ports, String? lastFound, {Set<String>? knownPorts, int goneTries = 0}) {
   if (port.trim().isNotEmpty) return (port: port.trim(), gone: false);
   if (lastFound == null) return (port: null, gone: false);
-  return ports.contains(lastFound) ? (port: lastFound, gone: false) : (port: null, gone: true);
+  if (ports.contains(lastFound)) return (port: lastFound, gone: false);
+  if (knownPorts != null && ports.any((p) => !knownPorts.contains(p))) return (port: null, gone: false);
+  if (goneTries >= 2) return (port: null, gone: false);
+  return (port: null, gone: true);
 }
 
 /// DMX through an Enttec DMX USB Pro on serial port [port] ('' = find it).
@@ -114,9 +128,21 @@ class EnttecProDmx implements DmxOutput {
 
   /// Opens the Pro. Throws [DmxError] with a message for the user.
   static EnttecProDmx open(String port) {
-    final to = enttecPortToOpen(port, port.trim().isEmpty ? serialPortNames() : const [], _lastFound);
-    if (to.gone) throw DmxError('The Enttec DMX USB Pro on $_lastFound is unplugged. Plug it back in.');
-    final p = to.port ?? findEnttecPort();
+    final auto = port.trim().isEmpty;
+    final ports = auto ? serialPortNames() : const <String>[];
+    final to = enttecPortToOpen(port, ports, _lastFound, knownPorts: _knownPorts.isEmpty ? null : _knownPorts, goneTries: _goneTries);
+    if (to.gone) {
+      _goneTries++;
+      throw DmxError('The Enttec DMX USB Pro on $_lastFound is unplugged. Plug it back in.');
+    }
+    String? p = to.port;
+    if (p == null) {
+      _goneTries = 0;
+      p = findEnttecPort();
+    } else if (auto) {
+      _goneTries = 0;
+      _knownPorts = ports.toSet();
+    }
     if (p == null) {
       throw DmxError(
         'The Enttec DMX USB Pro was not found. Check its USB cable, and on Windows that it shows up as a COM port in Device Manager. '

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../dmx/dmx_hub.dart';
 import '../dmx/dmx_output.dart';
 import '../dmx/efk_dmx.dart';
 import '../dmx/nova.dart';
@@ -259,7 +260,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {
         why = err.message;
-        if (why != dmxNotFound) break;
+        if (why != dmxNotFound && !isRetryableDmxOpenError(err)) break;
       }
     }
     return {'ok': false, 'error': why, 'out': ''};

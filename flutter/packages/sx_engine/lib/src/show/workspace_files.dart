@@ -128,7 +128,14 @@ void writeWorkspaceFiles(String root, Map<String, List<int>> files) {
 }
 
 /// Builds the portable player model and includes the editable project inputs.
-SxShow buildWorkspaceArchive(ShowEnv draft, Map<String, List<int>> files, {required String name, Map<String, String> transferBase = const {}, DateTime? now}) {
+SxShow buildWorkspaceArchive(
+  ShowEnv draft,
+  Map<String, List<int>> files, {
+  required String name,
+  String projectId = '',
+  Map<String, String> transferBase = const {},
+  DateTime? now,
+}) {
   final show = importSxShow(draft, now: now).withRoot(name);
   final raw = {for (final e in files.entries) e.key: base64Encode(gzip.encode(e.value))};
   return SxShow(
@@ -143,5 +150,6 @@ SxShow buildWorkspaceArchive(ShowEnv draft, Map<String, List<int>> files, {requi
     hashes: {for (final e in files.entries) e.key: fileDigest(e.value)},
     raw: raw,
     transferBase: transferBase,
+    projectId: sanitizeProjectId(projectId),
   );
 }

@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/src/audio/music_runner.dart';
 import 'package:sx_engine/src/player/player_show.dart';
+import 'package:sx_engine/src/show/file_edits.dart';
 import 'package:sx_engine/src/show/show_transfer.dart';
 import 'package:sx_engine/src/tools/drop_control.dart';
 import 'package:sx_engine/sx_engine.dart';
@@ -268,5 +269,94 @@ void main() {
     final dropInfo = engine.find<DropControl>()!.info(includePresets: true);
     final sxButtons = dropInfo.list('sxButtons', (j) => j);
     expect(sxButtons.any((b) => b.str('title') == 'RED'), isFalse);
+  });
+
+  test('stable .sxshow projectId survives moves/renames and migrates legacy path-hash prefs on first open', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_project_id_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n[page1_button1]\ntitle = RED\nname = RED.scex\n');
+    write('scenes/RED.scex', '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>');
+
+    // 1. Imported .sxshow gets a stable projectId, preserves it across saves, and keeps prefs when moved/renamed.
+    final wedding = p.join(tmp.path, 'Wedding.sxshow');
+    final transfer = reviewShowTransfer(TransferKind.importShow, show.root, wedding);
+    transfer.apply(transfer.report.revision);
+    final initialId = SxShow.read(wedding).projectId;
+    expect(initialId, isNotEmpty);
+
+    final settingsDir = p.join(tmp.path, 'cfg');
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', settingsDir: settingsDir, showPath: show.root, dmx: const FakeDmxSpec()),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    final w1 = await client.switchWorkspace(WorkspaceMode.studio, path: wedding);
+    client.workspaceRevision = w1.revision;
+    await client.settingsSet(const SettingsChange(tabHidden: ['fx']));
+    saveApc40Layout(apc40LayoutFile(engine.workspace.preferences), {
+      'pages': [
+        {'name': 'Wedding Pads'},
+      ],
+    });
+    await client.presetSave(0, const Preset(id: '', name: 'Gold', hex: 'ffcc00'));
+    expect(SxShow.read(wedding).projectId, initialId, reason: 'saving the project preserves its stable projectId');
+
+    // Switch away, move and rename the .sxshow file, then reopen at the new path.
+    final back = await client.switchWorkspace(WorkspaceMode.showXpress);
+    client.workspaceRevision = back.revision;
+    final movedDir = Directory(p.join(tmp.path, 'Moved'))..createSync();
+    final reception = p.join(movedDir.path, 'Reception.sxshow');
+    File(wedding).renameSync(reception);
+
+    final w2 = await client.switchWorkspace(WorkspaceMode.studio, path: reception);
+    client.workspaceRevision = w2.revision;
+    expect((await client.settings()).settings.tabHidden, ['fx']);
+    expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Wedding Pads');
+
+    // 2. Older .sxshow with no embedded projectId migrates existing path-hash prefs on first open.
+    final back2 = await client.switchWorkspace(WorkspaceMode.showXpress);
+    client.workspaceRevision = back2.revision;
+    final oldShow = p.join(tmp.path, 'OldFormat.sxshow');
+    importSxShow(show).write(oldShow);
+    expect(SxShow.read(oldShow).projectId, isEmpty);
+    final legacyPrefsDir = p.join(settingsDir, 'projects', fileEditRevision(File(oldShow).resolveSymbolicLinksSync(), const []));
+    Directory(legacyPrefsDir).createSync(recursive: true);
+    File(p.join(legacyPrefsDir, 'settings.json')).writeAsStringSync('{"tabHidden":["cues"]}');
+    saveApc40Layout(apc40LayoutFile(legacyPrefsDir), {
+      'pages': [
+        {'name': 'Legacy Pads'},
+      ],
+    });
+
+    final w3 = await client.switchWorkspace(WorkspaceMode.studio, path: oldShow);
+    client.workspaceRevision = w3.revision;
+    final migratedId = SxShow.read(oldShow).projectId;
+    expect(migratedId, isNotEmpty);
+    expect((await client.settings()).settings.tabHidden, ['cues']);
+    expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Legacy Pads');
+
+    // Moving the migrated older file keeps those migrated prefs.
+    final back3 = await client.switchWorkspace(WorkspaceMode.showXpress);
+    client.workspaceRevision = back3.revision;
+    final oldMoved = p.join(movedDir.path, 'OldMoved.sxshow');
+    File(oldShow).renameSync(oldMoved);
+    final w4 = await client.switchWorkspace(WorkspaceMode.studio, path: oldMoved);
+    client.workspaceRevision = w4.revision;
+    expect((await client.settings()).settings.tabHidden, ['cues']);
+    expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Legacy Pads');
+
+    // 3. Path-traversal projectId values are rejected.
+    expect(SxShow.read(oldMoved).withProjectId('../escape').projectId, isEmpty);
+    expect(SxShow.read(oldMoved).withProjectId('valid_id-123456').projectId, 'valid_id-123456');
   });
 }

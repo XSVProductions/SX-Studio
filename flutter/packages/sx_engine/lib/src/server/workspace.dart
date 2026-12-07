@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../apc40/runner.dart';
 import '../audio/music_runner.dart';
 import '../dmx/default_dmx.dart';
 import '../dmx/output_settings.dart';
@@ -155,7 +156,7 @@ class WorkspaceHub {
       mode = next;
       scoped = true;
       revision = '${DateTime.now().microsecondsSinceEpoch}-${++_generation}';
-      _reloadControllers();
+      await _reloadControllers();
       previous?.close();
       return info();
     } finally {
@@ -164,10 +165,11 @@ class WorkspaceHub {
     }
   }
 
-  void _reloadControllers() {
+  Future<void> _reloadControllers() async {
     if (engine.config.dmx == null) engine.dmx.spec = dmxSpecFor(readDmxOutput(dmxOutputFile(preferences)), defaultDmxSpec());
     engine.find<CueControl>()?.reloadWorkspace();
     engine.find<EffectsControl>()?.reloadWorkspace();
+    await engine.find<Apc40Runner>()?.reloadWorkspace();
   }
 
   void close() => _active?.close();

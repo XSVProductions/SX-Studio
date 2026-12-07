@@ -72,7 +72,7 @@ void registerPresetRoutes(Engine e) {
       // A malformed drop configuration does not block the preset editor.
     }
     final rig = looksRig(env);
-    final links = presetSceneLinks(env);
+    final links = e.workspace.studio ? const <String, List<PresetSceneLink>>{} : presetSceneLinks(env);
     for (final entry in links.entries) {
       for (final link in entry.value) {
         used(entry.key, link.scene.replaceFirst(RegExp(r'\.scex$', caseSensitive: false), ''));
@@ -126,7 +126,9 @@ void registerPresetRoutes(Engine e) {
 
   e.api.post('/api/presets/save', (req) {
     final show = e.show(), draft = preset(req.body);
-    if (presetSceneLinks(show)[draft.id]?.isNotEmpty ?? false) throw ToolError('Review the linked ShowXpress scenes before saving this preset.');
+    if (!e.workspace.studio && (presetSceneLinks(show)[draft.id]?.isNotEmpty ?? false)) {
+      throw ToolError('Review the linked ShowXpress scenes before saving this preset.');
+    }
     return changed(presetSave(show, rev(req.body), draft, settingsFolder: e.settingsFolder));
   });
 
@@ -157,7 +159,9 @@ void registerPresetRoutes(Engine e) {
     final id = req.body['id'];
     if (id is! String || id.isEmpty) throw ToolError('Which preset?');
     final show = e.show();
-    if (presetSceneLinks(show)[id]?.isNotEmpty ?? false) throw ToolError('Remove the ShowXpress scene links before deleting this preset.');
+    if (!e.workspace.studio && (presetSceneLinks(show)[id]?.isNotEmpty ?? false)) {
+      throw ToolError('Remove the ShowXpress scene links before deleting this preset.');
+    }
     return changed(presetDelete(show, rev(req.body), id, settingsFolder: e.settingsFolder));
   });
 

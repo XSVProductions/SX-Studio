@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/src/player/player_show.dart';
+import 'package:sx_engine/src/show/show_transfer.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
@@ -145,5 +146,52 @@ void main() {
     expect(running.os2lOn, isTrue);
     expect(running.os2lPort, 47350);
     await client.run('/api/lab/stop');
+  });
+
+  test('Studio mode ignores ShowXpress preset scene links so presets are never deadlocked', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_preset_links_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n[page1_button1]\ntitle = RED\nname = RED.scex\n');
+    write('scenes/RED.scex', '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>');
+    write('sx_presets.json', '{"rev":1,"next":2,"presets":[{"id":"p1","kind":"color","name":"Warm","hex":"ffaa00"}]}');
+    write('sx_preset_links.json', '{"links":{"p1":[{"scene":"RED.scex","group":""}]}}');
+    final project = p.join(tmp.path, 'Project.sxshow');
+    final transfer = reviewShowTransfer(TransferKind.importShow, show.root, project);
+    transfer.apply(transfer.report.revision);
+    expect(SxShow.read(project).raw.containsKey('sx_preset_links.json'), isFalse);
+
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', showPath: show.root, dmx: const FakeDmxSpec()),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    // ShowXpress mode still enforces the linked-scene guard.
+    final sxBook = await client.presets();
+    await expectLater(client.presetSave(sxBook.rev, const Preset(id: 'p1', name: 'Edited', hex: 'ff0000')), throwsA(isA<ApiException>()));
+
+    // In Studio mode, even if sx_preset_links.json exists in the working folder, save and delete succeed.
+    final studio = await client.switchWorkspace(WorkspaceMode.studio, path: project);
+    client.workspaceRevision = studio.revision;
+    final created = await client.presetSave(0, const Preset(id: '', name: 'Studio Warm', hex: 'ffaa00'));
+    final pId = created.presets.last.id;
+    engine.show().file('sx_preset_links.json').writeAsStringSync('{"links":{"$pId":[{"scene":"RED.scex","group":""}]}}');
+
+    final meta = await client.get('/api/presets/editor', (j) => j);
+    expect(meta.obj('sceneLinks'), isEmpty);
+
+    final saved = await client.presetSave(created.rev, Preset(id: pId, name: 'Studio Warm 2', hex: 'ff8800'));
+    expect(saved.presets.any((p) => p.id == pId && p.name == 'Studio Warm 2'), isTrue);
+    final deleted = await client.presetDelete(saved.rev, pId);
+    expect(deleted.presets.any((p) => p.id == pId), isFalse);
   });
 }

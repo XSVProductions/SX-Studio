@@ -7,11 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/viz/viz_fields.dart';
 import 'package:sx_studio/screens/viz/viz_screen.dart';
 import 'package:sx_studio/theme.dart';
+import 'package:sx_studio/widgets/sx_widgets.dart';
 
 Json fixture(String id, String name, int address, List<num> at) => {
   'fixtureId': id,
@@ -32,6 +34,7 @@ class _Engine {
   final scenes = <Map<String, String>>[];
   Json? saved;
   List<Json> selected = [];
+  Json blind = {'active': false};
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
 
@@ -94,6 +97,33 @@ class _Engine {
         return {'ok': true, 'revision': 1, 'fixtures': selected};
       }(),
       '/api/viz/aim/release' => {'ok': true},
+      '/api/viz/blind' => {'ok': true, 'blind': blind},
+      '/api/viz/blind/set' => () {
+        final body = posts.last.$2;
+        blind = {'active': true, 'kind': body.str('kind'), 'label': body.str('label'), 'runnerActive': true};
+        return {'ok': true, 'blind': blind};
+      }(),
+      '/api/viz/blind/clear' => () {
+        blind = {'active': false};
+        return {'ok': true, 'blind': blind};
+      }(),
+      '/api/scenes' => {
+        'ok': true,
+        'show': 'Test Show',
+        'scenes': [
+          {'file': 'Warm Wash.scex', 'name': 'Warm Wash', 'steps': 1, 'heads': 2, 'used': <String>[], 'trimmed': false, 'at': '2026-12-07T12:00:00'},
+        ],
+      },
+      '/api/presets' => {
+        'ok': true,
+        'rev': 1,
+        'presets': [
+          {'id': 'p1', 'name': 'Amber Wash', 'kind': 'color', 'group': '', 'hex': 'ffb000'},
+        ],
+        'groups': <Object>[],
+        'starters': <String>[],
+        'error': '',
+      },
       '/api/viz/paperwork' => {'ok': true, 'filename': 'The room.pdf', 'data': base64Encode(utf8.encode('%PDF-1.4'))},
       _ => {'ok': false, 'error': 'not in this test'},
     };
@@ -120,6 +150,7 @@ class _WindowsVizBridge {
         final script = call.arguments as String;
         if (script.startsWith(prefix)) {
           final message = jsonDecode(jsonDecode(script.substring(prefix.length, script.length - 2)) as String) as Json;
+          sent.add(message);
           if (message['type'] == 'scene.load') scenes.add(message.obj('envelope').obj('scene'));
         }
       }
@@ -138,6 +169,7 @@ class _WindowsVizBridge {
   static const _events = MethodChannel('io.jns.webview.win/1/events');
   final TestDefaultBinaryMessenger messenger;
   final scenes = <Json>[];
+  final sent = <Json>[];
   late String url;
 
   Future<void> _emit(String type, Object value) =>
@@ -441,6 +473,151 @@ void main() {
       'hybrid': {'weightKg': 12.5, 'powerWatts': 350.0},
     });
     expect(target.readAsStringSync(), '%PDF-1.4');
+    await end(tester, app);
+  });
+
+  testWidgets('4-view toggle sends quad layout and remembers the choice', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, '4-view');
+    final quadMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(quadMsg['layout'], 'quad');
+    expect(quadMsg['activePane'], 'perspective');
+
+    await end(tester, app);
+
+    // Reopen the 3D tab: saved quad choice is restored and sent on ready.
+    webView.sent.clear();
+    final app2 = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad'), isTrue);
+    await end(tester, app2);
+  });
+
+  testWidgets('4-view on a phone shows a single-view switcher and remembers the active pane', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+
+    expect(find.text('3D'), findsNothing);
+    await tap(tester, '4-view');
+    expect(find.text('Top'), findsOneWidget);
+    expect(find.text('Front'), findsOneWidget);
+    expect(find.text('Side'), findsOneWidget);
+    expect(find.text('3D'), findsOneWidget);
+
+    await tap(tester, 'Side');
+    final sideMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(sideMsg['layout'], 'quad');
+    expect(sideMsg['activePane'], 'side');
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+
+    // Reopen: remembered active pane stays 'side'.
+    webView.sent.clear();
+    final app2 = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad' && m['activePane'] == 'side'), isTrue);
+    await end(tester, app2);
+  });
+
+  testWidgets('4-view shows the pane switcher in wide layout when the page reports phoneMode', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1000, 800));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, '4-view');
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad'), isTrue);
+    expect(find.text('3D'), findsNothing);
+
+    await webView.post({'type': 'view.layoutChanged', 'layout': 'quad', 'activePane': 'perspective', 'phoneMode': true});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3D'), findsOneWidget);
+    expect(find.byType(Seg<String>), findsOneWidget);
+
+    await tester.tap(find.descendant(of: find.byType(Seg<String>), matching: find.text('Front')));
+    await tester.pump();
+    final frontMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(frontMsg['layout'], 'quad');
+    expect(frontMsg['activePane'], 'front');
+
+    await webView.post({'type': 'view.layoutChanged', 'layout': 'quad', 'activePane': 'front', 'phoneMode': false});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3D'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('Blind preview shows unmistakable banner, disables Aim live, previews a scene, and exits cleanly', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
+    await tap(tester, 'Blind');
+
+    expect(find.text('BLIND PREVIEW (NOT LIVE) - Pick a scene or preset. Stage lights are unchanged.'), findsOneWidget);
+    expect(find.text('Back to Live'), findsOneWidget);
+    expect(find.text('Switch back to Live to aim real lights.'), findsOneWidget);
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['blind'] == true), isTrue);
+
+    // Aim live must be disabled while Blind preview is on.
+    final aimBtn = tester.widget<MiniButton>(find.widgetWithText(MiniButton, 'Aim live'));
+    expect(aimBtn.onPressed, isNull);
+
+    // Pick a scene in the blind target menu -> calls /api/viz/blind/set and updates banner label.
+    await tap(tester, 'Scene to preview');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Warm Wash');
+    await tester.pumpAndSettle();
+    expect(engine.posts.any((p) => p.$1 == '/api/viz/blind/set' && p.$2['kind'] == 'scene' && p.$2['path'] == 'Warm Wash.scex'), isTrue);
+    expect(find.text('BLIND PREVIEW (NOT LIVE) - Warm Wash. Stage lights are unchanged.'), findsOneWidget);
+
+    // Back to Live clears blind state, sends blind: false, hides banner, and re-enables Aim live.
+    await tap(tester, 'Back to Live');
+    expect(engine.posts.any((p) => p.$1 == '/api/viz/blind/clear'), isTrue);
+    expect(webView.sent.lastWhere((m) => m['type'] == 'view.options' && m.containsKey('blind'))['blind'], isFalse);
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
+    final aimAfter = tester.widget<MiniButton>(find.widgetWithText(MiniButton, 'Aim live'));
+    expect(aimAfter.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('Blind preview fits a 390px phone with banner and Back to Live button', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, 'Blind');
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsOneWidget);
+    expect(find.text('Back to Live'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tap(tester, 'Back to Live');
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
+    expect(tester.takeException(), isNull);
     await end(tester, app);
   });
 }

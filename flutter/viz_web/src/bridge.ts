@@ -71,6 +71,9 @@ declare global {
       } | null;
       setPlanView?: (enabled: boolean, animate?: boolean) => boolean;
       isPlanView?: () => boolean;
+      setViewLayout?: (layout: 'single' | 'quad', activePane?: 'top' | 'front' | 'side' | 'perspective') => void;
+      getViewLayout?: () => { layout: 'single' | 'quad'; activePane: 'top' | 'front' | 'side' | 'perspective'; phoneMode: boolean };
+      getOrthoPaneState?: (pane: 'top' | 'front' | 'side') => { panU: number; panV: number; zoom: number } | null;
       captureSnapshot?: (triggerDownload?: boolean) => unknown;
       startRecording?: (fps?: number) => boolean;
       stopRecording?: () => Promise<unknown>;
@@ -411,6 +414,20 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
         Number.isFinite(obj.crowdDensity)
       ) {
         out.crowdDensity = Math.max(0, Math.min(1, obj.crowdDensity));
+      }
+      if (obj.layout === 'single' || obj.layout === 'quad') {
+        out.layout = obj.layout;
+      }
+      if (
+        obj.activePane === 'top' ||
+        obj.activePane === 'front' ||
+        obj.activePane === 'side' ||
+        obj.activePane === 'perspective'
+      ) {
+        out.activePane = obj.activePane;
+      }
+      if (typeof obj.blind === 'boolean') {
+        out.blind = obj.blind;
       }
       if (obj.hideWebControls && typeof obj.hideWebControls === 'object') {
         const hc = obj.hideWebControls as Record<string, unknown>;

@@ -43,6 +43,7 @@ const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
+const quadViewMod = await loadTsModule('src/tools/QuadView.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
 const mockMod = await loadTsModule('src/mock.ts');
 const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
@@ -2717,12 +2718,126 @@ runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, 
     assert.ok(venue.getNonShadowObjects().length >= 6);
     const front = venue.getStructureTarget('truss_front');
     assert.ok(front && front.group.userData.hoistGroup);
+
+    // 4. Default people batch into <= 2 InstancedMesh draw calls
+    let peopleMeshes = 0;
+    let instancedPeople = 0;
+    venue.getPeopleGroup().traverse((o) => {
+      if (o.isMesh) {
+        peopleMeshes++;
+        if (o.isInstancedMesh) instancedPeople += o.count;
+      }
+    });
+    assert.ok(peopleMeshes <= 2, `Expected <= 2 people meshes, got ${peopleMeshes}`);
+    assert.equal(instancedPeople, 4, 'Expected all 4 default scale figures instanced');
+
+    // 5. Static shadow-caster proxy merges all visible shadow casters into 1 depth-only mesh and tracks visibility/pose edits
+    const proxyA = venue.syncShadowProxy();
+    assert.ok(proxyA && proxyA.isMesh);
+    assert.equal(proxyA.visible, false);
+    const vertsFull = proxyA.geometry.getAttribute('position').count;
+    assert.ok(vertsFull > 1000);
+    assert.equal(proxyA.geometry.getAttribute('normal'), undefined, 'shadow proxy omits normals to save RAM');
+    assert.equal(venue.syncShadowProxy(), proxyA, 'cached proxy is reused while sceneVersion is unchanged');
+
+    assert.equal(venue.setStructureVisible('truss_front', false), true);
+    const proxyHidden = venue.syncShadowProxy();
+    assert.ok(proxyHidden && proxyHidden !== proxyA);
+    assert.ok(
+      proxyHidden.geometry.getAttribute('position').count < vertsFull,
+      'hiding a truss removes its triangles from the merged shadow proxy'
+    );
+    assert.equal(venue.setStructureVisible('truss_front', true), true);
+    const proxyRestored = venue.syncShadowProxy();
+    assert.equal(proxyRestored.geometry.getAttribute('position').count, vertsFull);
+
+    // Moving a truss with bumpSceneVersion=true rebuilds the shadow proxy
+    const prevPose = venue.updateTrussPose('truss_front', [0, 3.8, 3.6], [0, 0, 0, 1], true);
+    assert.ok(prevPose);
+    const proxyMoved = venue.syncShadowProxy();
+    assert.ok(proxyMoved && proxyMoved !== proxyRestored);
+
     venue.dispose();
   } finally {
     if (prevDoc === undefined) {
       delete globalThis.document;
     } else {
       globalThis.document = prevDoc;
+    }
+  }
+
+  // 6. mergeDepthGeometries outputs position-only world-space triangles
+  const depthMerged = geoMergeMod.mergeDepthGeometries([
+    { geometry: new THREE.BoxGeometry(1, 1, 1), matrix: geoMergeMod.makePartMatrix(3, 0, 0) },
+    { geometry: new THREE.BoxGeometry(1, 1, 1), matrix: geoMergeMod.makePartMatrix(-3, 0, 0) },
+  ]);
+  assert.ok(depthMerged.getAttribute('position').count === 72);
+  assert.equal(depthMerged.getAttribute('normal'), undefined);
+  assert.ok(depthMerged.boundingBox.min.x <= -3.49 && depthMerged.boundingBox.max.x >= 3.49);
+  depthMerged.dispose();
+
+  // 7. Ultra volumetric raymarcher batches all lights into 1 single instanced draw call in ultraScene
+  const prevDocBeams = globalThis.document;
+  const noopBeamsCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createRadialGradient' || prop === 'createLinearGradient') {
+          return () => ({ addColorStop() {} });
+        }
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({
+      width: 128,
+      height: 128,
+      getContext: () => noopBeamsCtx,
+    }),
+  };
+  try {
+    const ls = new stageLightMod.StageLightSystem();
+    const beams = new beamsMod.VolumetricBeams(ls);
+    assert.equal(beams.ultraScene.children.length, 1, 'Ultra volumetric pass must use 1 instanced mesh');
+    beams.setTier('ultra');
+    beams.setHaze(0.6);
+    const dummySlots = [0, 1, 2].map((idx) => ({
+      slotIndex: idx,
+      fixture: {
+        spec: { category: 'moving_head' },
+        worldPos: new THREE.Vector3(idx * 2, 3.5, 0),
+        worldDir: new THREE.Vector3(0, -1, 0),
+        worldRight: new THREE.Vector3(1, 0, 0),
+      },
+      rangeM: 12,
+      prismFacets: 1,
+      prismSpread: 0,
+      prismAngle: 0,
+      prismLinear: false,
+      lensRadiusM: 0.08,
+      intensity: 8,
+      outerAngleRad: 0.2,
+      collimationGain: 1.2,
+      colorA: [1, 0.5, 0.2],
+      colorB: [1, 0.5, 0.2],
+      splitMix: 0,
+      goboSlot: 0,
+      goboAngle: 0,
+      shadowTile: idx,
+      edgeSoftness: 0.2,
+      frost: 0,
+      iris: 1,
+    }));
+    beams.update(dummySlots, 1.0);
+    assert.equal(beams.getLastUltraInstanceCount(), 3, 'All 3 active moving heads packed into 1 instanced Ultra draw');
+    beams.dispose();
+    ls.dispose();
+  } finally {
+    if (prevDocBeams === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocBeams;
     }
   }
 });
@@ -3253,6 +3368,152 @@ runTest('Sweep regressions: Esc closes popovers, portrait Plan view fits full ro
   assert.deepEqual(pruned.selectedIds, [{ fixtureId: 'fx_a', member: 0 }]);
   assert.equal(pruned.selectedStructureId, null);
   assert.equal(pruned.selectedObjectId, null);
+});
+
+runTest('4-view layout: 2x2 desktop panes, 390px phone single-pane switcher, ortho pan/zoom only, and bridge validation', () => {
+  // 1. Bridge validates layout and activePane on view.options and ignores invalid values
+  const parsed = bridge.validateInboundMessage({
+    type: 'view.options',
+    layout: 'quad',
+    activePane: 'side',
+  });
+  assert.equal(parsed?.type, 'view.options');
+  assert.equal(parsed?.layout, 'quad');
+  assert.equal(parsed?.activePane, 'side');
+
+  const bad = bridge.validateInboundMessage({
+    type: 'view.options',
+    layout: 'bogus',
+    activePane: 'diagonal',
+  });
+  assert.equal(bad?.type, 'view.options');
+  assert.equal(bad?.layout, undefined);
+  assert.equal(bad?.activePane, undefined);
+
+  // 2. Desktop (1280x800) splits cleanly into 4 non-overlapping quadrants; phone (390px) shows only activePane
+  assert.equal(quadViewMod.isPhoneQuadViewport(1280), false);
+  assert.equal(quadViewMod.isPhoneQuadViewport(390), true);
+
+  const topR = quadViewMod.getQuadPaneRect('top', 1280, 800, false, 'perspective');
+  const frontR = quadViewMod.getQuadPaneRect('front', 1280, 800, false, 'perspective');
+  const sideR = quadViewMod.getQuadPaneRect('side', 1280, 800, false, 'perspective');
+  const perspR = quadViewMod.getQuadPaneRect('perspective', 1280, 800, false, 'perspective');
+  assert.deepEqual(topR, { x: 0, y: 400, width: 640, height: 400 });
+  assert.deepEqual(frontR, { x: 640, y: 400, width: 640, height: 400 });
+  assert.deepEqual(sideR, { x: 0, y: 0, width: 640, height: 400 });
+  assert.deepEqual(perspR, { x: 640, y: 0, width: 640, height: 400 });
+
+  assert.deepEqual(quadViewMod.getQuadPaneRect('front', 390, 500, true, 'front'), {
+    x: 0,
+    y: 0,
+    width: 390,
+    height: 500,
+  });
+  assert.equal(quadViewMod.getQuadPaneRect('top', 390, 500, true, 'front'), null);
+  assert.equal(quadViewMod.getQuadPaneRect('perspective', 390, 500, true, 'front'), null);
+
+  // 3. Hit testing and sub-viewport NDC mapping
+  const canvasRect = { left: 100, top: 50, width: 1280, height: 800 };
+  assert.equal(quadViewMod.hitTestQuadPane(150, 100, canvasRect, false, 'perspective'), 'top');
+  assert.equal(quadViewMod.hitTestQuadPane(900, 100, canvasRect, false, 'perspective'), 'front');
+  assert.equal(quadViewMod.hitTestQuadPane(150, 600, canvasRect, false, 'perspective'), 'side');
+  assert.equal(quadViewMod.hitTestQuadPane(900, 600, canvasRect, false, 'perspective'), 'perspective');
+  assert.equal(quadViewMod.hitTestQuadPane(150, 100, { left: 0, top: 0, width: 390, height: 500 }, true, 'side'), 'side');
+
+  const centerNdc = quadViewMod.clientToPaneNdc(100 + 960, 50 + 600, canvasRect, perspR);
+  assert.ok(Math.abs(centerNdc.ndcX) < 1e-6 && Math.abs(centerNdc.ndcY) < 1e-6);
+
+  // 4. Orthographic framing, pan, and cursor-anchored zoom keep exact orthogonal directions (never rotate)
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const topF = quadViewMod.computeOrthoFraming('top', bounds, 1.6, 1, 0, 0);
+  assert.ok(topF.position[1] > bounds.maxY, 'Top ortho camera sits above ceiling');
+  assert.deepEqual(topF.up, [0, 0, 1]);
+  const frontF = quadViewMod.computeOrthoFraming('front', bounds, 1.6, 1, 0, 0);
+  assert.ok(frontF.position[2] < bounds.minZ, 'Front ortho camera sits behind back wall');
+  const sideF = quadViewMod.computeOrthoFraming('side', bounds, 1.6, 1, 0, 0);
+  assert.ok(sideF.position[0] < bounds.minX, 'Side ortho camera sits outside left wall');
+
+  const panned = quadViewMod.panOrthoState({ panU: 0, panV: 0, zoom: 1 }, 'top', 100, -50, 640, 400, bounds);
+  assert.ok(panned.panU < 0 && panned.panV < 0 && panned.zoom === 1);
+
+  const zoomed = quadViewMod.zoomOrthoState({ panU: 0, panV: 0, zoom: 1 }, 'front', 2.0, 0.5, 0.25, 1.6, bounds);
+  assert.equal(zoomed.zoom, 2.0);
+  assert.ok(zoomed.panU > 0 && zoomed.panV > 0, 'Cursor-anchored zoom shifts pan toward cursor quadrant');
+  const clamped = quadViewMod.zoomOrthoState({ panU: 0, panV: 0, zoom: 10 }, 'side', 5.0, 0, 0, 1.6, bounds);
+  assert.equal(clamped.zoom, quadViewMod.ORTHO_MAX_ZOOM);
+});
+
+runTest('Blind preview: bridge validates view.options.blind and VizStreamClient sends viewer.blind across reconnects', () => {
+  const onMsg = bridge.validateInboundMessage({ type: 'view.options', blind: true });
+  assert.equal(onMsg?.type, 'view.options');
+  assert.equal(onMsg?.blind, true);
+
+  const offMsg = bridge.validateInboundMessage({ type: 'view.options', blind: false });
+  assert.equal(offMsg?.blind, false);
+
+  const badMsg = bridge.validateInboundMessage({ type: 'view.options', blind: 'yes' });
+  assert.equal(badMsg?.blind, undefined);
+
+  const prevWindow = globalThis.window;
+  const prevWS = globalThis.WebSocket;
+  let wsInstance = null;
+  const sent = [];
+  const statuses = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      wsInstance = this;
+    }
+    send(payload) {
+      sent.push(JSON.parse(payload));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:47341' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  globalThis.WebSocket = MockWebSocket;
+  try {
+    const client = new streamMod.VizStreamClient({
+      onStatus: (state, source, message) => statuses.push({ state, source, message }),
+      onScene: () => {},
+      onTicketNeeded: () => {},
+      onError: () => {},
+    });
+    client.open('/api/viz/stream?ticket=t-blind-1');
+    wsInstance.onopen();
+    assert.equal(client.isBlind(), false);
+    assert.equal(sent.length, 0);
+
+    client.setBlind(true);
+    assert.equal(client.isBlind(), true);
+    assert.deepEqual(sent[sent.length - 1], { type: 'viewer.blind', enabled: true });
+
+    wsInstance.onmessage({
+      data: JSON.stringify({ type: 'status', state: 'blind', message: 'Blind preview: Warm Wash' }),
+    });
+    const blindStatus = statuses[statuses.length - 1];
+    assert.deepEqual(blindStatus, { state: 'blind', source: 'blind', message: 'Blind preview: Warm Wash' });
+
+    // Reopen stream while blind is still true -> automatically re-sends viewer.blind on open.
+    sent.length = 0;
+    client.open('/api/viz/stream?ticket=t-blind-2');
+    wsInstance.onopen();
+    assert.deepEqual(sent, [{ type: 'viewer.blind', enabled: true }]);
+
+    client.setBlind(false);
+    assert.equal(client.isBlind(), false);
+    assert.deepEqual(sent[sent.length - 1], { type: 'viewer.blind', enabled: false });
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.WebSocket = prevWS;
+  }
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

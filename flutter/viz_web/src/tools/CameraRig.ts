@@ -259,6 +259,12 @@ export class CameraRig {
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
   private readonly onWheelBound: (ev: WheelEvent) => void;
+  /** Optional point filter so wheel/floor-grab ignore events outside the Perspective pane in 4-view. */
+  private interactionFilter: ((clientX: number, clientY: number) => boolean) | null = null;
+  /** Optional NDC mapper for Perspective sub-viewport in 4-view. */
+  private ndcMapper:
+    | ((clientX: number, clientY: number, rect: DOMRect) => { ndcX: number; ndcY: number } | null)
+    | null = null;
   /** Setup: whether a left press on empty space may grab the floor right now. */
   private floorGrabAllowed: () => boolean = () => false;
   private placingControls = false;
@@ -313,15 +319,19 @@ export class CameraRig {
     // Capture wheel before OrbitControls so scroll glides seamlessly through the room ("zoom through")
     this.onWheelBound = (ev: WheelEvent) => {
       if (!this.controls.enabled) return;
+      if (this.interactionFilter && !this.interactionFilter(ev.clientX, ev.clientY)) return;
       if (Math.abs(ev.deltaY) < 0.01) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
 
       const rect = this.canvas.getBoundingClientRect();
+      const mapped = this.ndcMapper ? this.ndcMapper(ev.clientX, ev.clientY, rect) : null;
       const ndcX =
-        rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0;
+        mapped?.ndcX ??
+        (rect.width > 0 ? ((ev.clientX - rect.left) / rect.width) * 2 - 1 : 0);
       const ndcY =
-        rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0;
+        mapped?.ndcY ??
+        (rect.height > 0 ? -((ev.clientY - rect.top) / rect.height) * 2 + 1 : 0);
       // Lines (Firefox) and pages count as more than pixels.
       const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 100 : 1;
       this.zoomThrough(ev.deltaY * unit, ndcX, ndcY);
@@ -469,6 +479,14 @@ export class CameraRig {
     }
   }
 
+  public setInteractionFilter(
+    filter: ((clientX: number, clientY: number) => boolean) | null,
+    ndcMapper?: ((clientX: number, clientY: number, rect: DOMRect) => { ndcX: number; ndcY: number } | null) | null
+  ): void {
+    this.interactionFilter = filter;
+    this.ndcMapper = ndcMapper ?? null;
+  }
+
   /** True while a left-drag is sliding the view over the floor. */
   public isGrabbingFloor(): boolean {
     return Boolean(this.floorGrab?.active);
@@ -476,9 +494,10 @@ export class CameraRig {
 
   private rayAt(clientX: number, clientY: number): THREE.Ray {
     const rect = this.canvas.getBoundingClientRect();
+    const mapped = this.ndcMapper ? this.ndcMapper(clientX, clientY, rect) : null;
     this.ndc.set(
-      rect.width > 0 ? ((clientX - rect.left) / rect.width) * 2 - 1 : 0,
-      rect.height > 0 ? -((clientY - rect.top) / rect.height) * 2 + 1 : 0
+      mapped?.ndcX ?? (rect.width > 0 ? ((clientX - rect.left) / rect.width) * 2 - 1 : 0),
+      mapped?.ndcY ?? (rect.height > 0 ? -((clientY - rect.top) / rect.height) * 2 + 1 : 0)
     );
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.ndc, this.camera);
@@ -489,6 +508,7 @@ export class CameraRig {
     if ((!this.placingControls && !this.planMode) || ev.button !== 0 || ev.pointerType === 'touch') return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (!this.controls.enabled || !this.floorGrabAllowed()) return;
+    if (this.interactionFilter && !this.interactionFilter(ev.clientX, ev.clientY)) return;
     const ray = this.rayAt(ev.clientX, ev.clientY);
     // Below the horizon the floor is grabbed; above it, the ceiling.
     const dy = ray.direction.y;

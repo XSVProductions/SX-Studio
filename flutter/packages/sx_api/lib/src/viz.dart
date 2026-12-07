@@ -504,11 +504,29 @@ class VizInputSettings {
   Json toJson() => {'mode': mode.name, 'artnetUniverses': artnetUniverses, 'sacnUniverses': sacnUniverses, 'merge': merge};
 }
 
+/// Current Blind Preview state reported by `/api/viz/blind`.
+class VizBlindState {
+  const VizBlindState({this.active = false, this.kind = '', this.label = '', this.runnerActive = false});
+
+  factory VizBlindState.fromJson(Json json) =>
+      VizBlindState(active: json.boolean('active'), kind: json.str('kind'), label: json.str('label'), runnerActive: json.boolean('runnerActive'));
+
+  final bool active;
+  final String kind;
+  final String label;
+  final bool runnerActive;
+
+  Json toJson() => {'active': active, if (kind.isNotEmpty) 'kind': kind, if (label.isNotEmpty) 'label': label, 'runnerActive': runnerActive};
+}
+
 /// The shared SX client calls for the visualiser.
 extension VizClient on SxClient {
   Future<VizInputSettings> vizInput() => get('/api/viz/input', (j) => VizInputSettings.fromJson(j.obj('settings')));
   Future<VizInputSettings> saveVizInput(VizInputSettings settings) =>
       post('/api/viz/input/save', {'settings': settings.toJson()}, (j) => VizInputSettings.fromJson(j.obj('settings')));
+  Future<VizBlindState> vizBlind() => get('/api/viz/blind', (j) => VizBlindState.fromJson(j.obj('blind')));
+  Future<VizBlindState> setVizBlind(Json body) => post('/api/viz/blind/set', body, (j) => VizBlindState.fromJson(j.obj('blind')));
+  Future<VizBlindState> clearVizBlind() => post('/api/viz/blind/clear', const {}, (j) => VizBlindState.fromJson(j.obj('blind')));
   Future<Json> vizVenues() => get('/api/viz/venues', (j) => j);
   Future<Json> vizVenue(String id) => get('/api/viz/venue', (j) => j, query: {'id': id});
   Future<Json> vizScene({String? venueId, String? rigId}) => get('/api/viz/scene', (j) => j, query: {'venueId': ?venueId, 'rigId': ?rigId});

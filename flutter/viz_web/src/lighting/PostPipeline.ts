@@ -427,26 +427,48 @@ export class PostPipeline {
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
-    beams: VolumetricBeams
+    beams: VolumetricBeams,
+    outputViewport?: { x: number; y: number; width: number; height: number }
   ): void {
     // Lite tier or devices without half-float FBO support: direct LDR backbuffer render
     if (this.tier === 'lite' || !this.hdrTarget || this.bloomDownTargets.length === 0) {
       renderer.toneMapping = THREE.AgXToneMapping;
       renderer.toneMappingExposure = this.exposure * 1.45;
       renderer.setRenderTarget(null);
-      renderer.setViewport(
-        0,
-        0,
-        renderer.domElement.width / renderer.getPixelRatio(),
-        renderer.domElement.height / renderer.getPixelRatio()
-      );
+      if (outputViewport) {
+        renderer.setScissorTest(true);
+        renderer.setScissor(
+          outputViewport.x,
+          outputViewport.y,
+          outputViewport.width,
+          outputViewport.height
+        );
+        renderer.setViewport(
+          outputViewport.x,
+          outputViewport.y,
+          outputViewport.width,
+          outputViewport.height
+        );
+      } else {
+        renderer.setScissorTest(false);
+        renderer.setViewport(
+          0,
+          0,
+          renderer.domElement.width / renderer.getPixelRatio(),
+          renderer.domElement.height / renderer.getPixelRatio()
+        );
+      }
       renderer.clear(true, true, false);
       renderer.render(scene, camera);
+      if (outputViewport) {
+        renderer.setScissorTest(false);
+      }
       return;
     }
 
     // Balanced / Ultra: linear HDR into RGBA16F target (tone mapping applied in composite)
     renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setScissorTest(false);
     renderer.setRenderTarget(this.hdrTarget);
     renderer.setViewport(0, 0, this.hdrTarget.width, this.hdrTarget.height);
     renderer.clear(true, true, false);
@@ -524,7 +546,7 @@ export class PostPipeline {
       this.tier === 'ultra' ? 0.36 : 0.30;
     this.compositeMat.uniforms.uExposure.value = this.exposure * 1.45;
 
-    this.renderPass(renderer, this.compositeMat, null);
+    this.renderPass(renderer, this.compositeMat, null, outputViewport);
   }
 
   public dispose(): void {
@@ -540,13 +562,30 @@ export class PostPipeline {
   private renderPass(
     renderer: THREE.WebGLRenderer,
     material: THREE.Material,
-    target: THREE.WebGLRenderTarget | null
+    target: THREE.WebGLRenderTarget | null,
+    outputViewport?: { x: number; y: number; width: number; height: number }
   ): void {
     this.quadMesh.material = material;
     renderer.setRenderTarget(target);
     if (target) {
+      renderer.setScissorTest(false);
       renderer.setViewport(0, 0, target.width, target.height);
+    } else if (outputViewport) {
+      renderer.setScissorTest(true);
+      renderer.setScissor(
+        outputViewport.x,
+        outputViewport.y,
+        outputViewport.width,
+        outputViewport.height
+      );
+      renderer.setViewport(
+        outputViewport.x,
+        outputViewport.y,
+        outputViewport.width,
+        outputViewport.height
+      );
     } else {
+      renderer.setScissorTest(false);
       const dpr = renderer.getPixelRatio();
       renderer.setViewport(
         0,
@@ -556,6 +595,9 @@ export class PostPipeline {
       );
     }
     renderer.render(this.quadScene, this.quadCamera);
+    if (!target && outputViewport) {
+      renderer.setScissorTest(false);
+    }
   }
 
   private rebuildTargets(): void {

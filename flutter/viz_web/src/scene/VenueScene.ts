@@ -12,6 +12,7 @@ import type {
 import { buildStylizedPersonGeometry } from './PeopleProps';
 import {
   makePartMatrix,
+  mergeDepthGeometries,
   mergeStaticGeometries,
   type StaticGeometryPart,
 } from './geometryMerge';
@@ -235,6 +236,11 @@ export class VenueScene {
   private readonly peopleGroup = new THREE.Group();
   private readonly ceilingRiggingGroup = new THREE.Group();
   private readonly setupGuidesGroup = new THREE.Group();
+  private readonly shadowProxyMat = new THREE.MeshBasicMaterial();
+  private shadowProxyMesh: THREE.Mesh | null = null;
+  private shadowProxyVersion = -1;
+  private readonly orthoHideFloorDecals: THREE.Object3D[] = [];
+  private readonly orthoHideTrim: THREE.Object3D[] = [];
   private readonly ambientLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.AmbientLight;
   private readonly keyLight: THREE.DirectionalLight;
@@ -362,6 +368,123 @@ export class VenueScene {
     const spec = this.structureSpecs.get(structureId);
     if (!group || !spec) return null;
     return { group, spec };
+  }
+
+  public setStructureVisible(structureId: string, visible: boolean): boolean {
+    const group = this.structureGroups.get(structureId);
+    if (!group) return false;
+    if (group.visible === visible) return true;
+    group.visible = visible;
+    this.sceneVersion++;
+    return true;
+  }
+
+  public getContentGroup(): THREE.Group {
+    return this.contentGroup;
+  }
+
+  public getPeopleGroup(): THREE.Group {
+    return this.peopleGroup;
+  }
+
+  public getShadowProxy(): THREE.Mesh | null {
+    return this.shadowProxyMesh;
+  }
+
+  /**
+   * Returns decorative meshes that are invisible edge-on or redundant in
+   * orthographic drafting panes (Top/Front/Side) to keep 4-view draw calls low.
+   */
+  public getOrthoHiddenObjects(pane: 'top' | 'front' | 'side'): THREE.Object3D[] {
+    if (pane === 'top') {
+      return [this.ceilingRiggingGroup, ...this.orthoHideTrim];
+    }
+    return [
+      this.ceilingRiggingGroup,
+      ...this.orthoHideTrim,
+      ...this.orthoHideFloorDecals,
+    ];
+  }
+
+  /**
+   * Lazily builds a single merged depth-only mesh combining every visible static
+   * shadow caster (pilasters, stage, DJ booth, tables, trusses, and people) so
+   * each dirty ShadowAtlas tile renders all venue geometry in 1 draw call.
+   * Rebuilds automatically whenever sceneVersion bumps (venue edit, truss move,
+   * structure hide/show, or person GLB upgrade).
+   */
+  public syncShadowProxy(): THREE.Mesh | null {
+    if (this.shadowProxyMesh && this.shadowProxyVersion === this.sceneVersion) {
+      return this.shadowProxyMesh;
+    }
+
+    if (this.shadowProxyMesh) {
+      this.group.remove(this.shadowProxyMesh);
+      this.shadowProxyMesh.geometry.dispose();
+      this.shadowProxyMesh = null;
+    }
+
+    this.group.updateMatrixWorld(true);
+    const invRoot = this.group.matrixWorld.clone().invert();
+    const parts: StaticGeometryPart[] = [];
+    const seen = new Set<THREE.Object3D>();
+    const instMat = new THREE.Matrix4();
+
+    const isTreeVisible = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return false;
+        if (cur === this.group) break;
+        cur = cur.parent;
+      }
+      return true;
+    };
+
+    const collectFrom = (root: THREE.Object3D): void => {
+      if (!isTreeVisible(root)) return;
+      root.traverse((node) => {
+        if (seen.has(node)) return;
+        if (!isTreeVisible(node)) return;
+        if (node instanceof THREE.InstancedMesh) {
+          seen.add(node);
+          const baseWorld = new THREE.Matrix4().multiplyMatrices(invRoot, node.matrixWorld);
+          for (let i = 0; i < node.count; i++) {
+            node.getMatrixAt(i, instMat);
+            const combined = new THREE.Matrix4().multiplyMatrices(baseWorld, instMat);
+            parts.push({
+              geometry: node.geometry,
+              matrix: combined,
+              keepSource: true,
+            });
+          }
+        } else if (node instanceof THREE.Mesh) {
+          seen.add(node);
+          parts.push({
+            geometry: node.geometry,
+            matrix: new THREE.Matrix4().multiplyMatrices(invRoot, node.matrixWorld),
+            keepSource: true,
+          });
+        }
+      });
+    };
+
+    for (const caster of this.shadowCasters) {
+      collectFrom(caster);
+    }
+
+    this.shadowProxyVersion = this.sceneVersion;
+    if (parts.length === 0) {
+      return null;
+    }
+
+    const merged = mergeDepthGeometries(parts);
+    const mesh = new THREE.Mesh(merged, this.shadowProxyMat);
+    mesh.name = 'VenueShadowProxy';
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    this.group.add(mesh);
+    this.shadowProxyMesh = mesh;
+    return mesh;
   }
 
   public updateTrussPose(
@@ -526,6 +649,7 @@ export class VenueScene {
 
   public dispose(): void {
     this.clearContent();
+    this.shadowProxyMat.dispose();
     this.pbrAssets.dispose();
     this.ambientLight.dispose();
     this.fillLight.dispose();
@@ -542,6 +666,12 @@ export class VenueScene {
     this.peopleGroup.clear();
     this.ceilingRiggingGroup.clear();
     this.setupGuidesGroup.clear();
+    if (this.shadowProxyMesh) {
+      this.group.remove(this.shadowProxyMesh);
+      this.shadowProxyMesh.geometry.dispose();
+      this.shadowProxyMesh = null;
+    }
+    this.shadowProxyVersion = -1;
     for (const item of this.disposables) {
       item.dispose();
     }
@@ -550,6 +680,8 @@ export class VenueScene {
     this.stageMaterials.length = 0;
     this.shadowCasters.length = 0;
     this.nonShadowObjects.length = 0;
+    this.orthoHideFloorDecals.length = 0;
+    this.orthoHideTrim.length = 0;
   }
 
   private bindPbrMaterial(
@@ -900,6 +1032,7 @@ export class VenueScene {
     xRuler.name = 'FloorScaleX';
     this.contentGroup.add(xRuler);
     this.nonShadowObjects.push(xRuler);
+    this.orthoHideFloorDecals.push(xRuler);
 
     // Left-edge Z ruler along room length
     const zRuler = createRulerStrip(room.length, lengthFt, 'long');
@@ -908,6 +1041,7 @@ export class VenueScene {
     zRuler.name = 'FloorScaleZ';
     this.contentGroup.add(zRuler);
     this.nonShadowObjects.push(zRuler);
+    this.orthoHideFloorDecals.push(zRuler);
   }
 
   private buildRoom(room: RoomSpec): void {
@@ -962,6 +1096,7 @@ export class VenueScene {
     gridOverlay.name = 'FloorGridOverlay';
     this.contentGroup.add(gridOverlay);
     this.nonShadowObjects.push(gridOverlay);
+    this.orthoHideFloorDecals.push(gridOverlay);
 
     // Subtle feet scale rulers along the floor perimeter
     this.buildFeetScaleRulers(room);
@@ -1053,6 +1188,7 @@ export class VenueScene {
       borderMesh.name = 'DanceFloorBorder';
       this.contentGroup.add(borderMesh);
       this.nonShadowObjects.push(borderMesh);
+      this.orthoHideTrim.push(borderMesh);
     }
 
     // Optional explicit stage defined in room fields
@@ -1227,6 +1363,7 @@ export class VenueScene {
     trimMesh.name = 'RoomPerimeterTrim';
     this.contentGroup.add(trimMesh);
     this.nonShadowObjects.push(trimMesh);
+    this.orthoHideTrim.push(trimMesh);
 
     const mergedPilastersGeo = this.track(mergeStaticGeometries(pilasterParts));
     const pilastersMesh = new THREE.Mesh(mergedPilastersGeo, pilasterMat);
@@ -1999,40 +2136,6 @@ export class VenueScene {
     return boothGroup;
   }
 
-  private buildTable(
-    round: boolean,
-    width: number,
-    height: number,
-    depth: number,
-    linenMat: THREE.MeshStandardMaterial,
-    topMat: THREE.MeshStandardMaterial
-  ): THREE.Group {
-    const g = new THREE.Group();
-    if (round) {
-      const r = width * 0.5;
-      const drapeGeo = this.track(createRoundTableDrapeGeometry(r, height));
-      const drape = new THREE.Mesh(drapeGeo, linenMat);
-      drape.name = 'TableClothDrape';
-      const topGeo = this.track(
-        new THREE.CylinderGeometry(r * 0.985, r * 1.005, 0.042, 40, 1)
-      );
-      const top = new THREE.Mesh(topGeo, topMat);
-      top.position.y = height - 0.021;
-      top.name = 'TableClothTop';
-      g.add(drape, top);
-    } else {
-      const drapeGeo = this.track(createRectTableDrapeGeometry(width, height, depth));
-      const drape = new THREE.Mesh(drapeGeo, linenMat);
-      drape.name = 'TableClothDrape';
-      const topGeo = this.track(new THREE.BoxGeometry(width + 0.01, 0.042, depth + 0.01));
-      const top = new THREE.Mesh(topGeo, topMat);
-      top.position.y = height - 0.021;
-      top.name = 'TableClothTop';
-      g.add(drape, top);
-    }
-    return g;
-  }
-
   private buildCustomProps(props: StructurePropSpec[]): void {
     const darkMat = this.createStageMaterial({
       color: 0x222732,
@@ -2062,59 +2165,123 @@ export class VenueScene {
       normalScale: 0.48,
     });
 
-    for (const prop of props) {
-      let obj: THREE.Object3D;
-      if (prop.kind === 'stage') {
-        obj = this.buildStageDeck(prop.width, prop.height, prop.depth);
-        obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
-      } else if (prop.kind === 'dj_booth') {
-        obj = this.buildDjBooth(prop.width, prop.height, prop.depth, false);
-        obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
-      } else if (prop.kind === 'table_round' || prop.kind === 'table_rect') {
-        obj = this.buildTable(
-          prop.kind === 'table_round',
-          prop.width,
-          prop.height,
-          prop.depth,
-          linenMat,
-          linenTopMat
-        );
-        obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
-      } else if (prop.kind === 'person') {
-        const personMat = this.createStageMaterial({
-          color: 0x363e4f,
-          roughness: 0.72,
-          metalness: 0.08,
-        });
-        const geo = this.track(
-          buildStylizedPersonGeometry('standing', prop.height > 0.6 ? prop.height : 1.75)
-        );
-        const mesh = new THREE.Mesh(geo, personMat);
-        mesh.position.set(prop.position[0], prop.position[1], prop.position[2]);
-        obj = mesh;
-      } else {
-        const geo = this.track(
-          new THREE.BoxGeometry(prop.width, prop.height, prop.depth)
-        );
-        const mesh = new THREE.Mesh(geo, darkMat);
-        mesh.position.set(
-          prop.position[0],
-          prop.position[1] + prop.height * 0.5,
-          prop.position[2]
-        );
-        obj = mesh;
-      }
+    const customTableDrapeParts: StaticGeometryPart[] = [];
+    const customTableTopParts: StaticGeometryPart[] = [];
+    const customBoxParts: StaticGeometryPart[] = [];
+    const customPersonParts: StaticGeometryPart[] = [];
 
-      if (prop.rotationY) {
-        obj.rotation.y = prop.rotationY;
-      }
-      obj.name = prop.name;
-      if (prop.kind === 'person') {
-        this.peopleGroup.add(obj);
-      } else {
+    for (const prop of props) {
+      if (prop.kind === 'stage') {
+        const obj = this.buildStageDeck(prop.width, prop.height, prop.depth);
+        obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
+        if (prop.rotationY) obj.rotation.y = prop.rotationY;
+        obj.name = prop.name;
         this.contentGroup.add(obj);
+        this.shadowCasters.push(obj);
+      } else if (prop.kind === 'dj_booth') {
+        const obj = this.buildDjBooth(prop.width, prop.height, prop.depth, false);
+        obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
+        if (prop.rotationY) obj.rotation.y = prop.rotationY;
+        obj.name = prop.name;
+        this.contentGroup.add(obj);
+        this.shadowCasters.push(obj);
+      } else if (prop.kind === 'table_round' || prop.kind === 'table_rect') {
+        const rotY = prop.rotationY ?? 0;
+        const baseMat = makePartMatrix(prop.position[0], prop.position[1], prop.position[2], 0, rotY, 0);
+        const topMat = makePartMatrix(
+          prop.position[0],
+          prop.position[1] + prop.height - 0.021,
+          prop.position[2],
+          0,
+          rotY,
+          0
+        );
+        if (prop.kind === 'table_round') {
+          const r = prop.width * 0.5;
+          customTableDrapeParts.push({
+            geometry: createRoundTableDrapeGeometry(r, prop.height),
+            matrix: baseMat,
+          });
+          customTableTopParts.push({
+            geometry: new THREE.CylinderGeometry(r * 0.985, r * 1.005, 0.042, 40, 1),
+            matrix: topMat,
+          });
+        } else {
+          customTableDrapeParts.push({
+            geometry: createRectTableDrapeGeometry(prop.width, prop.height, prop.depth),
+            matrix: baseMat,
+          });
+          customTableTopParts.push({
+            geometry: new THREE.BoxGeometry(prop.width + 0.01, 0.042, prop.depth + 0.01),
+            matrix: topMat,
+          });
+        }
+      } else if (prop.kind === 'person') {
+        customPersonParts.push({
+          geometry: buildStylizedPersonGeometry('standing', prop.height > 0.6 ? prop.height : 1.75),
+          matrix: makePartMatrix(
+            prop.position[0],
+            prop.position[1],
+            prop.position[2],
+            0,
+            prop.rotationY ?? 0,
+            0
+          ),
+        });
+      } else {
+        customBoxParts.push({
+          geometry: new THREE.BoxGeometry(prop.width, prop.height, prop.depth),
+          matrix: makePartMatrix(
+            prop.position[0],
+            prop.position[1] + prop.height * 0.5,
+            prop.position[2],
+            0,
+            prop.rotationY ?? 0,
+            0
+          ),
+        });
       }
-      this.shadowCasters.push(obj);
+    }
+
+    if (customTableDrapeParts.length > 0) {
+      const mergedDrape = new THREE.Mesh(
+        this.track(mergeStaticGeometries(customTableDrapeParts)),
+        linenMat
+      );
+      mergedDrape.name = 'TableClothDrape';
+      mergedDrape.userData.drapedTableCount = customTableDrapeParts.length;
+      const mergedTop = new THREE.Mesh(
+        this.track(mergeStaticGeometries(customTableTopParts)),
+        linenTopMat
+      );
+      mergedTop.name = 'TableClothTop';
+      this.contentGroup.add(mergedDrape, mergedTop);
+      this.shadowCasters.push(mergedDrape, mergedTop);
+    }
+
+    if (customPersonParts.length > 0) {
+      const personMat = this.createStageMaterial({
+        color: 0x363e4f,
+        roughness: 0.72,
+        metalness: 0.08,
+      });
+      const mergedPeople = new THREE.Mesh(
+        this.track(mergeStaticGeometries(customPersonParts)),
+        personMat
+      );
+      mergedPeople.name = 'CustomPeople';
+      this.peopleGroup.add(mergedPeople);
+      this.shadowCasters.push(mergedPeople);
+    }
+
+    if (customBoxParts.length > 0) {
+      const mergedBoxes = new THREE.Mesh(
+        this.track(mergeStaticGeometries(customBoxParts)),
+        darkMat
+      );
+      mergedBoxes.name = 'CustomProps';
+      this.contentGroup.add(mergedBoxes);
+      this.shadowCasters.push(mergedBoxes);
     }
   }
 
@@ -2131,7 +2298,6 @@ export class VenueScene {
     });
     const djGeo = this.track(buildStylizedPersonGeometry('dj', 1.78));
     const perfGeo = this.track(buildStylizedPersonGeometry('performer', 1.74));
-    const standGeo = this.track(buildStylizedPersonGeometry('standing', 1.72));
 
     // Locate DJ booth height & Z from custom props or default banquet stage
     const customBooth = (spec.props ?? []).find((p) => p.kind === 'dj_booth');
@@ -2150,25 +2316,17 @@ export class VenueScene {
       ? customBooth.position[2] + Math.max(0.55, customBooth.depth * 0.55)
       : stageZ + 0.52;
 
-    const manMeshes: THREE.Mesh[] = [];
-    const womanMeshes: THREE.Mesh[] = [];
+    const manPlacements: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+    const womanPlacements: Array<{ x: number; y: number; z: number; rotY: number }> = [];
 
     if (djZ < room.length * 0.5 - 0.35) {
-      const dj = new THREE.Mesh(djGeo, figureMat);
-      dj.name = 'PersonDJ';
-      dj.position.set(djX, djY, djZ);
-      dj.rotation.y = Math.PI; // Faces -Z toward dance floor
-      this.peopleGroup.add(dj);
-      this.shadowCasters.push(dj);
-      manMeshes.push(dj);
+      manPlacements.push({ x: djX, y: djY, z: djZ, rotY: Math.PI }); // Faces -Z toward dance floor
     }
 
     // Tasteful dance floor & stage-edge scale figures for realistic human shadows & beam occlusion
     const dfOffX = room.danceFloorOffsetX ?? 0;
     const dfOffZ = room.danceFloorOffsetZ ?? 0;
     const placements: Array<{
-      name: string;
-      geo: THREE.BufferGeometry;
       model: 'man' | 'woman';
       x: number;
       y: number;
@@ -2176,8 +2334,6 @@ export class VenueScene {
       rotY: number;
     }> = [
       {
-        name: 'PersonPerformer',
-        geo: perfGeo,
         model: 'woman',
         x: dfOffX - 1.35,
         y: 0,
@@ -2185,8 +2341,6 @@ export class VenueScene {
         rotY: -0.35,
       },
       {
-        name: 'PersonGuestL',
-        geo: standGeo,
         model: 'man',
         x: dfOffX + 1.55,
         y: 0,
@@ -2194,8 +2348,6 @@ export class VenueScene {
         rotY: 0.45,
       },
       {
-        name: 'PersonGuestC',
-        geo: standGeo,
         model: 'woman',
         x: dfOffX - 0.25,
         y: 0,
@@ -2211,40 +2363,57 @@ export class VenueScene {
       ) {
         continue;
       }
-      const mesh = new THREE.Mesh(p.geo, figureMat);
-      mesh.name = p.name;
-      mesh.position.set(p.x, p.y, p.z);
-      mesh.rotation.y = p.rotY;
-      this.peopleGroup.add(mesh);
-      this.shadowCasters.push(mesh);
-      if (p.model === 'man') manMeshes.push(mesh);
-      else womanMeshes.push(mesh);
+      if (p.model === 'man') manPlacements.push(p);
+      else womanPlacements.push(p);
     }
 
+    const dummy = new THREE.Object3D();
+    const buildInstancedGroup = (
+      name: string,
+      geo: THREE.BufferGeometry,
+      items: Array<{ x: number; y: number; z: number; rotY: number }>
+    ): THREE.InstancedMesh | null => {
+      if (items.length === 0) return null;
+      const inst = new THREE.InstancedMesh(geo, figureMat, items.length);
+      inst.name = name;
+      for (let i = 0; i < items.length; i++) {
+        dummy.position.set(items[i].x, items[i].y, items[i].z);
+        dummy.rotation.set(0, items[i].rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      inst.computeBoundingBox();
+      this.peopleGroup.add(inst);
+      this.shadowCasters.push(inst);
+      return inst;
+    };
+
+    const manInst = buildInstancedGroup('PeopleMen', djGeo, manPlacements);
+    const womanInst = buildInstancedGroup('PeopleWomen', perfGeo, womanPlacements);
+
     // Lazily upgrade procedural placeholders to CC0 real-proportion architectural human GLBs
-    // (person_standing_man.glb & person_standing_woman.glb, 1 draw primitive each, 43-44 KB)
-    if (manMeshes.length > 0) {
+    // (person_standing_man.glb & person_standing_woman.glb, 1 instanced draw call each)
+    if (manInst) {
       this.pbrAssets.loadPersonGeometry('person_standing_man', (geo) => {
-        let updated = false;
-        for (const m of manMeshes) {
-          if (m.parent === this.peopleGroup) {
-            m.geometry = geo;
-            updated = true;
-          }
+        if (manInst.parent === this.peopleGroup) {
+          manInst.geometry = geo;
+          manInst.computeBoundingSphere();
+          manInst.computeBoundingBox();
+          this.sceneVersion++;
         }
-        if (updated) this.sceneVersion++;
       });
     }
-    if (womanMeshes.length > 0) {
+    if (womanInst) {
       this.pbrAssets.loadPersonGeometry('person_standing_woman', (geo) => {
-        let updated = false;
-        for (const m of womanMeshes) {
-          if (m.parent === this.peopleGroup) {
-            m.geometry = geo;
-            updated = true;
-          }
+        if (womanInst.parent === this.peopleGroup) {
+          womanInst.geometry = geo;
+          womanInst.computeBoundingSphere();
+          womanInst.computeBoundingBox();
+          this.sceneVersion++;
         }
-        if (updated) this.sceneVersion++;
       });
     }
   }

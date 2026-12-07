@@ -40,6 +40,8 @@ export function hazeValueToPreset(value: number): HazePreset {
   return 'heavy';
 }
 export type HostMode = 'webview' | 'iframe' | 'window' | 'dock' | 'standalone';
+export type ViewLayoutMode = 'single' | 'quad';
+export type ViewPaneId = 'top' | 'front' | 'side' | 'perspective';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
 export type VizMode = 'live' | 'setup';
@@ -271,6 +273,9 @@ export interface ViewOptionsPayload {
   lineMode?: boolean;
   showPeople?: boolean;
   crowdDensity?: CrowdDensityPreset | number;
+  layout?: ViewLayoutMode;
+  activePane?: ViewPaneId;
+  blind?: boolean;
   hideWebControls?: {
     haze?: boolean;
     aim?: boolean;
@@ -542,6 +547,7 @@ export interface StreamStatusMessage {
     | 'connected'
     | 'idle'
     | 'live'
+    | 'blind'
     | 'patchMismatch'
     | 'outputLost';
   source?: string;
@@ -660,6 +666,13 @@ export interface ViewStateMessage {
   tool: SetupToolKind;
 }
 
+export interface ViewLayoutChangedMessage {
+  type: 'view.layoutChanged';
+  layout: ViewLayoutMode;
+  activePane: ViewPaneId;
+  phoneMode: boolean;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -672,6 +685,7 @@ export type OutboundMessage =
   | StreamStatusMessage
   | ViewHazeMessage
   | ViewStateMessage
+  | ViewLayoutChangedMessage
   | AimTargetMessage
   | AimCalibrationMessage
   | MediaExportMessage

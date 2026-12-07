@@ -33,6 +33,9 @@ export class FixturePicker {
   private downY = 0;
   private pointerDown = false;
   private enabled = true;
+  private viewportResolver:
+    | ((clientX: number, clientY: number, rect: DOMRect) => { camera: THREE.Camera; ndcX: number; ndcY: number } | null)
+    | null = null;
 
   private readonly onPointerDownBound: (ev: PointerEvent) => void;
   private readonly onPointerUpBound: (ev: PointerEvent) => void;
@@ -86,6 +89,14 @@ export class FixturePicker {
     this.enabled = enabled;
   }
 
+  public setViewportResolver(
+    resolver:
+      | ((clientX: number, clientY: number, rect: DOMRect) => { camera: THREE.Camera; ndcX: number; ndcY: number } | null)
+      | null
+  ): void {
+    this.viewportResolver = resolver;
+  }
+
   public pickAtClientCoords(
     clientX: number,
     clientY: number,
@@ -94,10 +105,14 @@ export class FixturePicker {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const resolved = this.viewportResolver
+      ? this.viewportResolver(clientX, clientY, rect)
+      : null;
+    const cam = resolved?.camera ?? this.camera;
+    this.ndc.x = resolved?.ndcX ?? ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = resolved?.ndcY ?? -((clientY - rect.top) / rect.height) * 2 + 1;
 
-    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.raycaster.setFromCamera(this.ndc, cam);
     const hits = this.raycaster.intersectObjects(this.getPickables(), true);
 
     for (const hit of hits) {

@@ -166,7 +166,7 @@ class SacnDmx implements DmxOutput {
   }
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     if (_closed) return;
     final now = DateTime.now();
     for (var u = 0; u < count; u++) {
@@ -179,7 +179,7 @@ class SacnDmx implements DmxOutput {
         }
       }
       final last = _lastAt[u];
-      if (!changed && last != null && now.difference(last) < const Duration(seconds: 1)) continue;
+      if (!force && !changed && last != null && now.difference(last) < const Duration(seconds: 1)) continue;
       _lastAt[u] = now;
       _send(u);
     }

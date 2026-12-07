@@ -106,11 +106,11 @@ class ArtNetDmx implements DmxOutput {
 
   final _sent = Uint8List(dmxFrameSize);
   final _lastAt = <int, DateTime>{};
-  var _seq = 0;
+  final _seq = <int, int>{};
   bool _closed = false;
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     if (_closed) return;
     final now = DateTime.now();
     for (var u = 0; u < count; u++) {
@@ -123,11 +123,11 @@ class ArtNetDmx implements DmxOutput {
         }
       }
       final last = _lastAt[u];
-      if (!changed && last != null && now.difference(last) < const Duration(seconds: 1)) continue;
+      if (!force && !changed && last != null && now.difference(last) < const Duration(seconds: 1)) continue;
       _lastAt[u] = now;
-      _seq = _seq % 255 + 1;
+      final seq = _seq[u] = ((_seq[u] ?? 0) % 255) + 1;
       try {
-        _sock.send(artDmxPacket(Uint8List.sublistView(_sent, from, from + 512), universe: first + u, sequence: _seq), _to, _port);
+        _sock.send(artDmxPacket(Uint8List.sublistView(_sent, from, from + 512), universe: first + u, sequence: seq), _to, _port);
       } on SocketException {
         // no network right now: the next frame tries again
       }

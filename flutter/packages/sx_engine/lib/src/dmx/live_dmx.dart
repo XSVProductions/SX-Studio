@@ -99,7 +99,7 @@ Future<void> _sender((DmxSpec, SendPort, SendPort?) args) async {
     commands.close();
     final dark = Uint8List(dmxFrameSize);
     for (var i = 0; i < 3; i++) {
-      out.send(dark);
+      out.send(dark, force: true);
     }
     await out.close();
     toOwner.send(null);

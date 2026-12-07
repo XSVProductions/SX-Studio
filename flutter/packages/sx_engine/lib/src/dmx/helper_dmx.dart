@@ -92,7 +92,7 @@ class HelperDmx implements DmxOutput {
   bool get alive => _alive;
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     if (_closed) return;
     final b = StringBuffer();
     for (var i = 0; i < dmxFrameSize; i++) {
@@ -102,7 +102,7 @@ class HelperDmx implements DmxOutput {
       b.write('b:${i + 1}:${frame[i]}');
     }
     final now = DateTime.now();
-    if (b.isEmpty && now.difference(_lastLine) < const Duration(seconds: 1)) return;
+    if (!force && b.isEmpty && now.difference(_lastLine) < const Duration(seconds: 1)) return;
     _write(b.isEmpty ? 'k' : b.toString());
     _lastLine = now;
   }

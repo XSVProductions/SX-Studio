@@ -145,7 +145,7 @@ void main() {
       expect(got[0][18], 200);
       expect(got[1][14], 4);
       expect(got[1][18], 50);
-      expect(got[1][12], greaterThan(got[0][12])); // sequence counts up
+      expect((got[0][12], got[1][12]), (1, 1), reason: 'each universe keeps its own sequence counter');
       out.send(f);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(got, hasLength(2));
@@ -153,6 +153,19 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(got, hasLength(3));
       expect(got[2][14], 4);
+      expect(got[2][12], 2);
+
+      // Forced stop-dark frames bypass the 1 s deduplicator so all 3 rounds transmit.
+      final dark = Uint8List(dmxFrameSize);
+      for (var i = 0; i < 3; i++) {
+        out.send(dark, force: true);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(got, hasLength(9));
+      final darkPackets = got.skip(3).toList();
+      expect(darkPackets.where((p) => p[14] == 3).map((p) => p[12]).toList(), [2, 3, 4]);
+      expect(darkPackets.where((p) => p[14] == 4).map((p) => p[12]).toList(), [3, 4, 5]);
+      expect(darkPackets.every((p) => p[18] == 0), isTrue);
       await out.close();
       rx.close();
     });
@@ -236,14 +249,22 @@ void main() {
       out.send(frameWith({1: 200, 513: 51}));
       await arrived(3);
       expect((got.last.universe, got.last.data[0], seq.last), (4, 51, 1));
-      await out.close();
+      final dark = Uint8List(dmxFrameSize);
+      for (var i = 0; i < 3; i++) {
+        out.send(dark, force: true);
+      }
       await arrived(9);
+      final forcedDark = got.skip(3).take(6).toList();
+      expect(forcedDark, hasLength(6));
+      expect(forcedDark.every((p) => p.data[0] == 0 && !p.terminated), isTrue);
+      await out.close();
+      await arrived(15);
       // three each, as E1.31 asks; UDP can lose one, so each universe needs one to arrive
-      final stop = got.skip(3).toList();
+      final stop = got.skip(9).toList();
       expect(stop.length, inInclusiveRange(2, 6));
       expect(stop.every((p) => p.terminated), isTrue);
       expect({for (final p in stop) p.universe}, {3, 4});
-      expect(stop.where((p) => p.universe == 4).every((p) => p.data[0] == 51), isTrue, reason: 'the last look, marked stopped');
+      expect(stop.where((p) => p.universe == 4).every((p) => p.data[0] == 0), isTrue, reason: 'the last look, marked stopped');
       rx.close();
     });
 

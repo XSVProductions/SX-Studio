@@ -397,7 +397,7 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     midi?.close();
     final dark = Uint8List(dmxFrameSize);
     for (var i = 0; i < 3; i++) {
-      if (!lost && !reopening) out.send(dark);
+      if (!lost && !reopening) out.send(dark, force: true);
       await Future<void>.delayed(const Duration(milliseconds: 30));
     }
     await out.close();

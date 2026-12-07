@@ -170,7 +170,7 @@ class EnttecProDmx implements DmxOutput {
   bool get alive => _alive;
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     if (_closed || !_alive) return;
     var changed = false;
     for (var i = 0; i < 512; i++) {
@@ -180,7 +180,7 @@ class EnttecProDmx implements DmxOutput {
       }
     }
     final now = DateTime.now();
-    if (!changed && now.difference(_last) < const Duration(seconds: 1)) return;
+    if (!force && !changed && now.difference(_last) < const Duration(seconds: 1)) return;
     _last = now;
     try {
       _port.write(enttecDmxPacket(_sent));

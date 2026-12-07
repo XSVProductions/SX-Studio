@@ -63,6 +63,7 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
       prism: caps.prisms.isEmpty ? -1 : h.addr - 1 + caps.prisms.first.ix,
       colourWheel: caps.wheel < 0 ? -1 : h.addr - 1 + caps.wheel,
       shutter: caps.shut == null ? one(['shutter']) : h.addr - 1 + caps.shut!.ix,
+      shutterClosed: caps.shut?.closed ?? 0,
       strobe: one(['strobe', 'strobe_dimmer', 'strobe_effect']),
       dim: one(['dimmer', 'master_dimmer', 'intensity']),
       udim: one(['udimmer', 'dimmer_fine', 'dimmer fine']),

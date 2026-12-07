@@ -25,6 +25,7 @@ class FxHead {
     this.prism = -1,
     this.colourWheel = -1,
     this.shutter = -1,
+    this.shutterClosed = 0,
     this.strobe = -1,
     this.dim = -1,
     this.udim = -1,
@@ -43,7 +44,7 @@ class FxHead {
   /// -1 / 0 when only individual channels are known.
   final int firstChannel, channelCount;
   final int pan, upan, tilt, utilt, dim, udim;
-  final int zoom, focus, prism, colourWheel, shutter, strobe;
+  final int zoom, focus, prism, colourWheel, shutter, shutterClosed, strobe;
   final List<int> red, green, blue, white, amber, uv;
 
   bool get moves => pan >= 0 && tilt >= 0;

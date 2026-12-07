@@ -609,6 +609,10 @@ class PlayerCore {
       if (c >= 0 && c < out.length) out[c] = 0;
     }
 
+    void setChannel(int c, int value) {
+      if (c >= 0 && c < out.length) out[c] = value.clamp(0, 255);
+    }
+
     bool hasDimOrShutter(FxHead h) => h.dim >= 0 || h.shutter >= 0;
     bool hasColour(FxHead h) => h.red.isNotEmpty || h.green.isNotEmpty || h.blue.isNotEmpty || h.white.isNotEmpty || h.amber.isNotEmpty || h.uv.isNotEmpty;
 
@@ -654,8 +658,8 @@ class PlayerCore {
       if (hasDimOrShutter(head)) {
         zero(head.dim);
         zero(head.udim);
-        zero(head.shutter);
         zero(head.strobe);
+        if (head.shutter >= 0) setChannel(head.shutter, head.shutterClosed);
       } else if (hasColour(head)) {
         for (final c in head.red) {
           zero(c);

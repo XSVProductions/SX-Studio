@@ -229,6 +229,80 @@ void main() {
       expect(log.readAsStringSync(), '', reason: 'stop sends all-zero shutdown frame');
     });
 
+    test('writes the profile shutter closed value when the closed range does not start at 0', () {
+      final show = _tempDir('sx_blackout_shutter_');
+      addTearDown(() => show.deleteSync(recursive: true));
+
+      // Fixture 1: shutter closed range starts at 16 (not 0), open is 0..15.
+      // Fixture 2: shutter channel has no open range (fallback to one(['shutter'])), shutterClosed stays 0.
+      _write(
+        show,
+        'fixtures/OFFSET_SHUTTER.txt',
+        'ViewType = VIEW_TYPE_HEAD\r\n\r\n'
+            'Channel = pan\r\n\r\n'
+            'Channel = tilt\r\n\r\n'
+            'Channel = color\r\n white,0,9 red,10,19 \r\n\r\n'
+            'Channel = dimmer\r\n\r\n'
+            'Channel = shutter\r\n open,0,15 closed,16,31 strobe,32,255 \r\n',
+      );
+      _write(
+        show,
+        'fixtures/FALLBACK_SHUTTER.txt',
+        'ViewType = VIEW_TYPE_HEAD\r\n\r\n'
+            'Channel = pan\r\n\r\n'
+            'Channel = tilt\r\n\r\n'
+            'Channel = shutter\r\n no_function,0,9 strobe,10,255 \r\n',
+      );
+      _write(
+        show,
+        'fixtures.ini',
+        '[Fixture1]\r\naddress = 1\r\nid = 301\r\nmodel = OFFSET_SHUTTER\r\nname = Offset Head\r\nquantity = 1\r\n'
+            '[Fixture2]\r\naddress = 11\r\nid = 302\r\nmodel = FALLBACK_SHUTTER\r\nname = Fallback Head\r\nquantity = 1\r\n',
+      );
+      _write(show, 'Live/live.ini', '[live]\r\n');
+      _write(
+        show,
+        'scenes/LOOK.scex',
+        _sceneXml(
+          '<Fixture id="301">'
+          '<Channel index="0" value="140"/>'
+          '<Channel index="1" value="85"/>'
+          '<Channel index="2" value="15"/>'
+          '<Channel index="3" value="255"/>'
+          '<Channel index="4" value="10"/>'
+          '</Fixture>'
+          '<Fixture id="302">'
+          '<Channel index="0" value="99"/>'
+          '<Channel index="1" value="77"/>'
+          '<Channel index="2" value="180"/>'
+          '</Fixture>',
+        ),
+      );
+
+      final (rig, _) = effectsRig(ShowEnv(show.path));
+      expect(rig.heads.length, 2);
+      expect(rig.heads[0].shutter, 4);
+      expect(rig.heads[0].shutterClosed, 16);
+      expect(rig.heads[1].shutter, 12);
+      expect(rig.heads[1].shutterClosed, 0);
+
+      final core = PlayerCore(PlayerFiles({'301': 1, '302': 11}));
+      core.apply(EffectsCommand(const [], rig), 0);
+      core.on('look', p.join(show.path, 'scenes', 'LOOK.scex'), 0);
+
+      final live = core.frame(100);
+      expect(live.sublist(0, 5), [140, 85, 15, 255, 10]);
+      expect(live.sublist(10, 13), [99, 77, 180]);
+
+      core.apply(const BlackoutCommand(true), 100);
+      final dark = core.frame(120);
+      expect(dark.sublist(0, 5), [140, 85, 15, 0, 16], reason: 'offset shutter writes profile closed value 16 while keeping pan/tilt/color and zeroing dim');
+      expect(dark.sublist(10, 13), [99, 77, 0], reason: 'fallback shutter keeps closed value 0');
+
+      core.apply(const BlackoutCommand(false), 120);
+      expect(core.frame(140), live);
+    });
+
     final realShow = Platform.environment['SX_SHOW'];
     test('real Awaaz fixture profiles (140SR + UPLIGHT) in a temp copy keep pan/tilt/wheels/colour and zero dimmer/shutter/strobe', () {
       final src140 = File(p.join(realShow!, 'fixtures', 'Intimidator Hybrid 140SR (19ch).txt'));

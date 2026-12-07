@@ -9,6 +9,7 @@ import '../../dmx/dmx_output.dart';
 import '../../dmx/enttec_pro.dart';
 import '../../dmx/helper_dmx.dart';
 import '../../dmx/nova.dart';
+import '../../player/midi_mac.dart' show macMidiAvailable;
 import '../../player/player_show.dart';
 import '../../show/show_env.dart';
 import '../../sx/desktop_sx_app.dart';
@@ -125,8 +126,8 @@ ComputerFacts _computerFacts(Engine e) {
     dmx: e.dmx.spec,
     audioInputs: ask(audioInputNames),
     serialPorts: ask(serialPortNames),
-    // the controller runner reads MIDI through WinMM only for now
-    controllers: Platform.isWindows,
+    // winmm on Windows, the app's CoreMIDI calls on a Mac
+    controllers: Platform.isWindows || macMidiAvailable,
     chauvetDriver: chauvet(e.dmx.spec),
   );
 }

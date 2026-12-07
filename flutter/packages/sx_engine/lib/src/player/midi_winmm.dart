@@ -1,5 +1,6 @@
 import 'dart:ffi';
 
+import 'player_midi.dart';
 import 'win32.dart';
 
 typedef _MidiProc = Void Function(IntPtr h, Uint32 msg, IntPtr inst, IntPtr p1, IntPtr p2);
@@ -40,7 +41,7 @@ bool midiNameIs(String? have, String want) {
 /// opened it, and pad lights go out through [send].
 ///
 /// Port of `OpenMidi` and `CloseMidi`. Not run on real hardware.
-class WinMidi {
+class WinMidi implements PlayerMidi {
   WinMidi._(this._in, this._out, this._cb, this.name, this.why);
 
   /// Opens the devices whose names match [inName] and [outName] ('' = none).
@@ -94,15 +95,18 @@ class WinMidi {
   int _in, _out;
   NativeCallable<_MidiProc>? _cb;
 
-  /// The input's name, '' when none is open.
+  @override
   final String name;
+
+  @override
   final String why;
 
-  /// A short message (status | d1 << 8 | d2 << 16) to the pads.
+  @override
   void send(int msg) {
     if (_out != 0) _outShort(_out, msg);
   }
 
+  @override
   void close() {
     if (_in != 0) {
       _inStop(_in);

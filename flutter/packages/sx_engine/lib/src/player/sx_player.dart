@@ -11,12 +11,14 @@ import '../dmx/dmx_output.dart';
 import '../dmx/efk_dmx.dart';
 import '../dmx/helper_dmx.dart';
 import '../show/show_env.dart';
+import 'midi_mac.dart';
 import 'midi_winmm.dart';
 import 'mini_effects.dart';
 import 'os2l.dart';
 import 'player_commands.dart';
 import 'player_core.dart';
 import 'player_files.dart';
+import 'player_midi.dart';
 import 'player_show.dart';
 import 'sx_show.dart';
 import 'win32.dart' as win;
@@ -42,8 +44,8 @@ class PlayerConfig {
   /// The visualiser's registry for distinguishing the player's Art-Net output.
   final SendPort? artNetOriginRelay;
 
-  /// Open the APC mini (ShowXpress's MIDI devices). Windows only: on a Mac
-  /// the player is worked from the screen and from phones.
+  /// Open the APC mini (ShowXpress's MIDI devices): winmm on Windows, the
+  /// app's CoreMIDI calls on a Mac.
   final bool midi;
 
   /// Explicit MIDI device names (when non-null, skips reading ShowXpress param.ini).
@@ -307,21 +309,25 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
       // the Mac may sleep: the lights still play
     }
   }
-  WinMidi? midi;
-  if (cfg.midi && isWindows) {
+  PlayerMidi? midi;
+  // a Mac reads it through the app's CoreMIDI calls, there only when the app runs
+  if (cfg.midi && (isWindows || (Platform.isMacOS && isRealDmx(cfg.dmx) && macMidiAvailable))) {
     try {
       final dev = cfg.midiIn != null || cfg.midiOut != null
           ? PlayerDevices(midiIn: cfg.midiIn ?? '', midiOut: cfg.midiOut ?? '')
           : PlayerDevices.read(cfg.show);
-      midi = WinMidi.open(dev.midiIn, dev.midiOut, (m) {
+      void onMessage(int m) {
         try {
           core.midi(m, now());
         } on Exception catch (e) {
           core.lastError = errorText(e);
         }
-      });
-      core.midiName = midi.name;
-      core.miniEffects.hardware = RegExp(r'apc mini.*mk ?2', caseSensitive: false).hasMatch(midi.name);
+      }
+
+      final opened = isWindows ? WinMidi.open(dev.midiIn, dev.midiOut, onMessage) : MacMidi.open(dev.midiIn, dev.midiOut, onMessage);
+      midi = opened;
+      core.midiName = opened.name;
+      core.miniEffects.hardware = RegExp(r'apc mini.*mk ?2', caseSensitive: false).hasMatch(opened.name);
       core.miniEffects.edit = owner.send;
     } on Object {
       // no MIDI: the board still plays

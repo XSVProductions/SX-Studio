@@ -5,10 +5,12 @@ import 'dart:isolate';
 
 import 'package:sx_api/sx_api.dart';
 
+import '../player/midi_mac.dart' show macMidiAvailable;
 import '../show/show_env.dart';
 import '../sx/remote_setup.dart';
 import 'bridge.dart';
 import 'player_link.dart';
+import 'mac_midi.dart';
 import 'win_midi.dart';
 
 // Runs the APC40 bridge for as long as the engine does: on its own isolate,
@@ -238,7 +240,13 @@ Future<void> _main((_Args, SendPort) a) async {
   final commands = ReceivePort();
   final sx = _IsolateSx(args.root)..running = args.sxOpen;
   final bridge = Apc40Bridge(
-    midi: args.noMidi || !Platform.isWindows ? null : WinApc40Midi(),
+    midi: args.noMidi
+        ? null
+        : Platform.isWindows
+        ? WinApc40Midi()
+        : macMidiAvailable
+        ? MacApc40Midi()
+        : null,
     sx: sx,
     layoutFile: File(args.layout),
     pause: sleep,

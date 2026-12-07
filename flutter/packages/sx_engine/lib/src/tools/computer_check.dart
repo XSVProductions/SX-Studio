@@ -108,7 +108,7 @@ List<PreItem> computerCheck(ComputerFacts f) {
   if (f.controllers) {
     add('ok', 'APC mini and APC40 work here');
   } else {
-    add('info', 'APC mini and APC40 need Windows for now', 'SX Studio cannot read MIDI controllers on this computer yet.');
+    add('info', 'APC mini and APC40 do not work here', 'SX Studio reads MIDI controllers on Windows, and on a Mac in the SX Studio app.');
   }
 
   if (!windows) {

@@ -33,7 +33,7 @@ void main() {
       'info Music detection needs Windows',
       'ok BPM input works here',
       'warn The Chauvet interface driver is not on this computer',
-      'info APC mini and APC40 need Windows for now',
+      'info APC mini and APC40 do not work here',
       'info Gear and laptop checks need Windows',
     ]);
   });
@@ -65,7 +65,7 @@ void main() {
       'info Only a BPM you set works here',
       'ok Network DMX works here',
       'info DMX goes to a test file here',
-      'info APC mini and APC40 need Windows for now',
+      'info APC mini and APC40 do not work here',
       'info Gear and laptop checks need Windows',
     ]);
   });

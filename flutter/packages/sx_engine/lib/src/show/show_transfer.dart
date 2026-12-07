@@ -1176,10 +1176,8 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
             usedKeys[sv.toLowerCase()] = (page: destPageName, sec: d.sec);
             mergedIni.setKey(d.sec, k, sv, after: const ['masterspeedfader', 'beats', 'bpm_trigger', 'speed', 'color', 'title', 'name']);
           } else {
-            if (dv.isNotEmpty && usedKeys[dv.toLowerCase()]?.sec.toLowerCase() == d.sec.toLowerCase()) {
-              usedKeys.remove(dv.toLowerCase());
-            }
-            mergedIni.removeKeys(d.sec, '^${RegExp.escape(k)}\$');
+            // The source has no key here: keep the one set up in the destination.
+            continue;
           }
           otherChanged = true;
           continue;

@@ -713,7 +713,8 @@ title = Blue
             '[page1_button5]\r\nname = NOPOS.scex\r\ntitle = No Pos\r\n'
             '[page1_button6]\r\nline = 2\r\ncolumn = 2\r\nname = COLLIDE2.scex\r\ntitle = Collide 2\r\n'
             '[page2]\r\nname = Utility\r\nnb_buttons = 1\r\n'
-            '[page2_button1]\r\nline = 1\r\ncolumn = 1\r\nname = P2.scex\r\ntitle = Util\r\ntrigger_keyboard = F1\r\n',
+            // no keyboard key in the source: the destination's F1 must stay
+            '[page2_button1]\r\nline = 1\r\ncolumn = 1\r\nname = P2.scex\r\ntitle = Util\r\n',
       );
 
       final sxshow = p.join(scratch.path, 'GridKbd.sxshow');
@@ -757,6 +758,8 @@ title = Blue
       }
       // Matched button kept its own keyboard trigger when source clashed.
       expect(after.buttons.singleWhere((b) => b.sec == 'page1_button2').keys['trigger_keyboard'], 'G');
+      // A destination keyboard key stays when the source button has none.
+      expect(after.buttons.singleWhere((b) => b.sec == 'page2_button1').keys['trigger_keyboard'], 'F1');
 
       // Appended buttons: occupied cell moved, free cell kept, missing cell placed, second collision wrapped row.
       final collide1 = after.buttons.singleWhere((b) => b.name == 'COLLIDE1.scex');

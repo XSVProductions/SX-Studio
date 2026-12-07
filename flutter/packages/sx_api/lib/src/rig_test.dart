@@ -1,6 +1,28 @@
 import 'client.dart';
 import 'json.dart';
 
+/// Width and depth of ShowXpress's 2D view page, in its pixels. The top of
+/// the page is the back of the room.
+const rtGridW = 896, rtGridD = 592;
+
+/// Where a head's icon is in the 2D view, in [rtGridW] by [rtGridD] pixels.
+class RtPlace {
+  const RtPlace(this.x, this.y);
+
+  factory RtPlace.fromJson(Json j) => RtPlace(j.integer('x'), j.integer('y'));
+
+  final int x;
+  final int y;
+
+  @override
+  bool operator ==(Object other) => other is RtPlace && other.x == x && other.y == y;
+
+  @override
+  int get hashCode => Object.hash(x, y);
+
+  Json toJson() => {'x': x, 'y': y};
+}
+
 /// Whether the RIG ID scene and button are in the show.
 class RtInstall {
   const RtInstall({required this.scene, required this.old, required this.button, required this.setupPage, required this.where});
@@ -28,10 +50,17 @@ class RtInstall {
 
 /// A 140SR and the look RIG ID gives it.
 class RtHead {
-  const RtHead({required this.id, required this.num, required this.label, required this.look, required this.hex, required this.flash});
+  const RtHead({required this.id, required this.num, required this.label, required this.look, required this.hex, required this.flash, this.prism = false});
 
-  factory RtHead.fromJson(Json j) =>
-      RtHead(id: j.str('id'), num: j.integer('num'), label: j.str('label'), look: j.str('look'), hex: j.str('hex'), flash: j.boolean('flash'));
+  factory RtHead.fromJson(Json j) => RtHead(
+    id: j.str('id'),
+    num: j.integer('num'),
+    label: j.str('label'),
+    look: j.str('look'),
+    hex: j.str('hex'),
+    flash: j.boolean('flash'),
+    prism: j['prism'] == true,
+  );
 
   final String id;
   final int num;
@@ -43,10 +72,16 @@ class RtHead {
   /// The color as RRGGBB, for the swatch.
   final String hex;
 
-  /// True for #9 to #16, which pulse.
+  /// True for #7 to #12, which pulse.
   final bool flash;
 
-  Json toJson() => {'id': id, 'num': num, 'label': label, 'look': look, 'hex': hex, 'flash': flash};
+  /// True for #13 to #18, which shine through the prism.
+  final bool prism;
+
+  /// The look in words, for example "Blue flashing" or "Green prism".
+  String get lookText => flash ? '$look flashing' : (prism ? '$look prism' : look);
+
+  Json toJson() => {'id': id, 'num': num, 'label': label, 'look': look, 'hex': hex, 'flash': flash, 'prism': prism};
 }
 
 /// One mover position on a truss, for example the top left tower's right head.
@@ -93,6 +128,7 @@ class RtPreview {
     required this.heads,
     required this.slots,
     required this.assign,
+    this.free = const {},
   });
 
   factory RtPreview.fromJson(Json j) => RtPreview(
@@ -103,6 +139,10 @@ class RtPreview {
     heads: j.list('heads', RtHead.fromJson),
     slots: j.list('slots', RtSlot.fromJson),
     assign: {for (final e in j.obj('assign').entries) e.key: '${e.value ?? ''}'},
+    free: {
+      for (final e in (j.objOrNull('free') ?? const {}).entries)
+        if (e.value case final Json p) e.key: RtPlace.fromJson(p),
+    },
   );
 
   final String show;
@@ -121,6 +161,9 @@ class RtPreview {
   /// Slot key to head id, read back from the 2D view.
   final Map<String, String> assign;
 
+  /// Heads placed on the grid off the trusses: head id to where they are.
+  final Map<String, RtPlace> free;
+
   Json toJson() => {
     'ok': true,
     'show': show,
@@ -130,16 +173,26 @@ class RtPreview {
     'heads': [for (final h in heads) h.toJson()],
     'slots': [for (final s in slots) s.toJson()],
     'assign': assign,
+    'free': {for (final e in free.entries) e.key: e.value.toJson()},
   };
 }
 
 extension RigTestApi on SxClient {
   Future<RtPreview> rt() => get('/api/rt', RtPreview.fromJson);
 
-  /// Saves the heads' places to the 2D view. With [rig], Tonight's Rig and
-  /// SKIP FLASH follow: heads not on a truss count as not hung.
-  Future<ToolResult> rtApply(Map<String, String> assign, {required bool extra, required bool rig}) =>
-      run('/api/rt/apply', {'assign': assign, 'extra': extra, 'rig': rig});
+  /// Saves the heads' places to the 2D view: [assign] on the trusses, [free]
+  /// anywhere else on the grid. With [rig], Tonight's Rig and SKIP FLASH
+  /// follow: heads in neither count as not hung.
+  Future<ToolResult> rtApply(Map<String, String> assign, {required bool extra, required bool rig, Map<String, RtPlace> free = const {}}) =>
+      run('/api/rt/apply', {
+        'assign': assign,
+        'extra': extra,
+        'rig': rig,
+        if (free.isNotEmpty)
+          'free': [
+            for (final e in free.entries) {'id': e.key, ...e.value.toJson()},
+          ],
+      });
 
   /// Adds the RIG ID scene and its button on the SETUP page.
   Future<ToolResult> rtInstall() => run('/api/rt/install');

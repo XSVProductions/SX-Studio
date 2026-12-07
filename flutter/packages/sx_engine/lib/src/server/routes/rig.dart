@@ -18,7 +18,6 @@ import '../engine.dart';
 import '../ps_body.dart';
 
 final _digits = RegExp(r'^\d+$');
-const vizRigLayoutSyncPath = '/api/rig/layout/sync';
 
 /// Tonight's Rig (with Reverse Heads), Strobe and Rig Test.
 ///
@@ -41,15 +40,6 @@ void registerRigRoutes(Engine e) {
   e.api.get('/api/rig/places', (_) => layoutStore().places(e.show()));
   e.api.get('/api/rig/layout/linked', (_) => layoutStore().linked(e.show()));
   e.api.post('/api/rig/layout/connect', (req) => layoutStore().connect(e.show(), venueId: req.body.strOrNull('venueId'), rigId: req.body.strOrNull('rigId')));
-  e.api.post(vizRigLayoutSyncPath, queue: Queueable('3D venue layout', key: (body) => '3d-layout-${body.str('show')}'), (req) {
-    final env = e.show();
-    final linked = layoutStore().linked(env);
-    if (req.body['show'] != env.root || req.body['venueId'] != linked['venueId'] || req.body['rigId'] != linked['rigId']) {
-      throw ToolError('The show or linked venue changed before the layout could be synced.');
-    }
-    return layoutStore().sync(env)?.out ?? '';
-  });
-
   Object rigPlan(ApiRequest req, {required bool preview}) {
     final env = e.show();
     final reviewed = req.body.strOrNull('review');
@@ -150,9 +140,17 @@ void registerRigRoutes(Engine e) {
         if (slot.hasMatch(key) && _digits.hasMatch(id)) assign[key] = id;
       }
     }
-    if (assign.isEmpty) throw ToolError('Put at least one mover on a truss.');
+    final free = <String, RtPlace>{};
+    if (req.body['free'] case final List list) {
+      for (final p in list) {
+        if (p case {'id': final Object id, 'x': final num x, 'y': final num y} when _digits.hasMatch('$id') && x.isFinite && y.isFinite) {
+          free['$id'] = RtPlace(x.round(), y.round());
+        }
+      }
+    }
+    if (assign.isEmpty && free.isEmpty) throw ToolError('Put at least one mover on a truss.');
     final env = e.show();
-    var out = rtApply(env, assign, extra: psTruthy(req.body['extra']));
+    var out = rtApply(env, assign, extra: psTruthy(req.body['extra']), free: free);
     if (psTruthy(req.body['rig'])) {
       String? last(String prefix) => out.split('\n').where((l) => RegExp('^$prefix: [\\d,]+\$').hasMatch(l)).lastOrNull?.substring(prefix.length + 2);
       final rigHeads = last('RIGHEADS');
@@ -178,9 +176,11 @@ void registerRigRoutes(Engine e) {
   });
 }
 
-/// The beat scenes, the 2D view and the 3D view follow the hung heads
-/// ([rigLayoutApply]). The report starts with a blank line. A failure is
-/// reported, not thrown, so the rest of the save still goes ahead.
+/// The beat scenes, the 2D view and the 3D view follow the hung heads and
+/// where they are in the 2D view ([rigLayoutApply]). [places] from the Room
+/// layout grid only move the heads in SX Studio's 3D venue. The report starts
+/// with a blank line. A failure is reported, not thrown, so the rest of the
+/// save still goes ahead.
 ///
 /// New in the Flutter app.
 ({String out, Set<String> scenes}) _layout(
@@ -192,18 +192,13 @@ void registerRigRoutes(Engine e) {
   RigSceneScope? scope,
 ]) {
   try {
-    final linked = places != null && places.isNotEmpty ? store.move(env, heads, places, scope: scope) : store.sync(env, hung: heads, scope: scope);
-    final r =
-        linked ??
-        rigLayoutApply(
-          env,
-          heads,
-          places: places?.map((p) => (id: p.id, x: p.x!, y: p.y!, h: p.h)).toList(),
-          selected: scope?.selected,
-          allMovers: scope?.allMovers ?? const {},
-        );
-    final origin = linked == null ? 'from where the heads are in the 2D view' : 'from the venue layout';
-    return (out: '\n\n  Beat scenes and views ($origin):\n${r.out}', scenes: r.scenes);
+    var venue = '';
+    if (places != null && places.isNotEmpty) {
+      if (!store.move(env, places)) throw ToolError('Link a 3D venue before moving heads on the Room layout.');
+      venue = '\n\n  Room layout: ${places.length} head(s) moved in the SX Studio 3D venue (ShowXpress is set in Rig Test)';
+    }
+    final r = rigLayoutApply(env, heads, selected: scope?.selected, allMovers: scope?.allMovers ?? const {});
+    return (out: '$venue\n\n  Beat scenes and views (from where the heads are in the 2D view):\n${r.out}', scenes: r.scenes);
   } on ToolError catch (x) {
     if (strict) rethrow;
     return (out: '\n\n  Beat scenes and views NOT updated: ${x.message}', scenes: <String>{});

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -277,7 +276,7 @@ void main() {
     expect(() => rigLayoutApply(env(), _ids, places: [(id: '999', x: 0, y: 0, h: 9)]), throwsA(isA<ToolError>()));
   });
 
-  test('venue and grid share positions, migrate once and queue ShowXpress changes', () async {
+  test("the venue and the Room layout are SX Studio's own: they read the 2D view once and never write ShowXpress", () async {
     final fixtures = [
       for (final (i, id) in _ids.indexed) '[Fixture${i + 1}]\naddress = ${1 + i * 19}\nid = $id\nmodel = $_m\nname = ${_name(i + 1)}\nquantity = 1',
     ].join('\n');
@@ -322,20 +321,28 @@ void main() {
     expect(read('rig_layout.json'), '{"heights":{"12":"12.5"}}');
     expect((await client.connectRigLayout(venueId: venueId)).obj('layout')['revision'], source.revision);
 
+    final twoD = read('Editor/2DView/fixtures.ini');
     final moved = grid.first.copyWith(positionFeet: (x: -12.5, y: 11.25, z: 4), h: 11.25);
     final saved = await client.rigApply(_ids, const {}, places: [moved], layout: source);
     expect(saved.ok, isTrue, reason: saved.error);
-    expect(read('3DView/fixtures.ini'), contains('Position = -12.50,11.25,4.00'));
-    final compatibility = jsonDecode(read('rig_layout.json')) as Json;
-    expect(compatibility.obj('positionsFeet')['11'], ['-12.5', '11.25', '4']);
+    expect(saved.out, contains('moved in the SX Studio 3D venue'));
+    // ShowXpress's 2D view, 3D view and BEAT scenes follow the 2D view (Rig Test), not the venue
+    expect(read('Editor/2DView/fixtures.ini'), twoD);
+    final threeD = read('3DView/fixtures.ini');
+    expect(threeD, contains('[11]\r\nName = ${_name(1)}\r\nPosition = 6.04,9.00,-10.00'));
+    expect(threeD, isNot(contains('-12.50')));
+    expect(read('rig_layout.json'), isNot(contains('positionsFeet')));
     expect(_lit(read('scenes/BEAT LEFT RIGHT.scex')), [
-      {1, 3, 4},
-      {2},
+      {3, 4},
+      {1, 2},
     ]);
     expect((await client.rigApply(_ids, const {}, places: [moved], layout: source)).error, contains('venue layout changed'));
     final savedVenue = VizVenue.fromJson((await client.vizVenue(venueId)).obj('venue'));
     final rig = savedVenue.rigs.single;
     expect(rig.placements[first]!.pose.position.x, closeTo(-3.81, 1e-8));
+    expect((await client.rigPlaces()).first.positionFeet, (x: -12.5, y: 11.25, z: 4.0));
+
+    // a 3D venue save, ShowXpress open or not, changes no show file and queues nothing
     final edited = VizVenue(
       venueId,
       savedVenue.name,
@@ -348,36 +355,40 @@ void main() {
       const [],
       const [],
     );
-    final before = read('3DView/fixtures.ini');
     sx.running = true;
     final response = await client.saveVizVenue(edited, savedVenue.revision);
-    expect(response['layoutQueued'], true);
-    expect(read('3DView/fixtures.ini'), before);
+    expect(response['layoutQueued'], isNull);
+    expect(engine.queue.isEmpty, isTrue);
     sx.running = false;
-    await engine.queue.run(reopen: false);
-    expect(read('3DView/fixtures.ini'), contains('Position = 5.00,10.00,0.00'));
-    expect((await client.rigPlaces()).first.positionFeet, (x: 5.0, y: 10.0, z: 0.0));
+    final rough = VizVenue.fromJson((await client.vizVenue(venueId)).obj('venue'));
+    final roughRig = rough.rigs.single;
+    await client.saveVizVenue(
+      VizVenue(
+        venueId,
+        rough.name,
+        rough.revision,
+        rough.room,
+        rough.structures,
+        [
+          VizRig(roughRig.id, roughRig.name, roughRig.patchBinding, {...roughRig.placements}..remove(first)),
+        ],
+        rough.focusPoints,
+        rough.cameras,
+      ),
+      rough.revision,
+    );
+    expect(read('Editor/2DView/fixtures.ini'), twoD);
+    expect(read('3DView/fixtures.ini'), threeD);
     expect(read('fixtures.ini'), fixtures);
 
-    final placed = VizVenue.fromJson((await client.vizVenue(venueId)).obj('venue'));
-    final measuredRig = placed.rigs.single;
-    final rough = VizVenue(
-      venueId,
-      placed.name,
-      placed.revision,
-      placed.room,
-      placed.structures,
-      [
-        VizRig(measuredRig.id, measuredRig.name, measuredRig.patchBinding, {...measuredRig.placements}..remove(first)),
-      ],
-      placed.focusPoints,
-      placed.cameras,
-    );
-    await client.saveVizVenue(rough, placed.revision);
-    final firstPlace = (await client.rigPlaces()).first;
-    expect((firstPlace.x, firstPlace.y, firstPlace.positionFeet), (null, null, null));
-    expect(_lit(read('scenes/BEAT LEFT RIGHT.scex')).expand((step) => step), isNot(contains(1)));
-    expect(read('fixtures.ini'), fixtures);
+    // the weekend bug: a Rig Test save with a venue linked kept its spots
+    // (the venue used to be copied back over the 2D view straight after)
+    final rt = await client.rtApply({'tl-l': _ids[0], 'tl-r': _ids[1], 'br-l': _ids[2]}, extra: false, rig: true, free: {_ids[3]: const RtPlace(448, 296)});
+    expect(rt.ok, isTrue, reason: rt.error);
+    final back = await client.rt();
+    expect(back.assign, {'tl-l': _ids[0], 'tl-r': _ids[1], 'br-l': _ids[2]});
+    expect(back.free, {_ids[3]: const RtPlace(448, 296)});
+    expect(read('3DView/fixtures.ini'), contains('[${_ids[3]}]'));
   });
 }
 

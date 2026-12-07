@@ -19,7 +19,6 @@ import '../../viz/rig_layout.dart';
 import '../../viz/stream.dart';
 import '../../viz/venue_store.dart';
 import '../engine.dart';
-import 'rig.dart';
 import 'viz_aim_points.dart';
 import 'viz_render.dart';
 
@@ -97,20 +96,9 @@ void registerVizRoutes(Engine e) {
   e.api.post(
     '/api/viz/venue/save',
     (req) => _validate(() {
+      // A venue is SX Studio's own: saving one never changes ShowXpress files.
       final venue = VizVenue.fromJson(req.body.obj('venue'));
-      final revision = _revision(req.body);
-      ShowEnv? env;
-      try {
-        env = e.show();
-      } on ToolError {
-        // The venue library is available when no show is loaded.
-      }
-      final rigId = env == null ? null : rigLayout.rigToSync(env, venue);
-      if (env == null || rigId == null) return {'ok': true, 'venue': venues.save(venue, revision).toJson()};
-      if (!e.sx.running) return {'ok': true, 'venue': rigLayout.saveVenue(env, venue, revision, rigId).toJson()};
-      final saved = venues.save(venue, revision);
-      e.queue.add(e.api.find(vizRigLayoutSyncPath)!, {'show': env.root, 'venueId': venue.id, 'rigId': rigId});
-      return {'ok': true, 'venue': saved.toJson(), 'layoutQueued': true};
+      return {'ok': true, 'venue': venues.save(venue, _revision(req.body)).toJson()};
     }),
   );
   e.api.post(

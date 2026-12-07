@@ -168,7 +168,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     if (!dirty) return 'The show already matches these heads.';
     return [
       if (_flipDirty) 'Reversed heads: every scene and movement flips for those heads.',
-      if (_moved.isNotEmpty) 'Moved heads: the 2D and 3D views and the BEAT scenes follow the room layout.',
+      if (_moved.isNotEmpty) "Moved heads: saved to SX Studio's 3D venue only. ShowXpress's views follow Rig Test.",
       if (_hungDirty)
         'Chase scenes change for the hung heads, and the BEAT scenes follow where they hang in the 2D view. The full scenes are kept, so ticking every head puts them back.',
     ].join(' ');
@@ -249,6 +249,8 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
 
   /// The Room layout card: the hung heads on a grid of the room, to drag where
   /// they really hang (towers, the stage, a video wall), each with a height.
+  /// SX Studio's own 3D reference, saved to the linked venue. ShowXpress's 2D
+  /// view is set in Rig Test, never from here.
   Widget _room(RigPreview d) {
     final hung = [
       for (final h in d.heads)
@@ -268,35 +270,38 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     final selNum = sel == null ? 0 : d.heads.firstWhere((h) => h.id == sel.id).num;
     final layout = _layout;
     final room = layout?.room;
-    void move(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) => _edit(() {
-      final was = _places[id];
-      final old = _place(id) ?? RigPlace(id: id, label: id);
-      final oldFeet = old.positionFeet;
-      final feet = room == null
-          ? null
-          : (
-              x: xFt ?? (x == null ? oldFeet?.x ?? 0 : (x / roomW - .5) * room.width / vizFootM),
-              y: h ?? old.h,
-              z: zFt ?? (y == null ? oldFeet?.z ?? 0 : (y / roomD - .5) * room.length / vizFootM),
-            );
-      final px = xFt != null && room != null ? ((xFt * vizFootM / room.width + .5) * roomW).round().clamp(0, roomW) : x;
-      final py = zFt != null && room != null ? ((zFt * vizFootM / room.length + .5) * roomD).round().clamp(0, roomD) : y;
-      final p = old.copyWith(x: px, y: py, h: h, positionFeet: feet);
-      if (was != null && was.x == p.x && was.y == p.y && was.h == p.h && was.positionFeet == p.positionFeet) {
-        _moved.remove(id);
-      } else {
-        _moved[id] = p;
-      }
-    });
+    // without a linked venue the grid only shows where the heads are
+    void move(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) => layout == null
+        ? null
+        : _edit(() {
+            final was = _places[id];
+            final old = _place(id) ?? RigPlace(id: id, label: id);
+            final oldFeet = old.positionFeet;
+            final feet = room == null
+                ? null
+                : (
+                    x: xFt ?? (x == null ? oldFeet?.x ?? 0 : (x / roomW - .5) * room.width / vizFootM),
+                    y: h ?? old.h,
+                    z: zFt ?? (y == null ? oldFeet?.z ?? 0 : (y / roomD - .5) * room.length / vizFootM),
+                  );
+            final px = xFt != null && room != null ? ((xFt * vizFootM / room.width + .5) * roomW).round().clamp(0, roomW) : x;
+            final py = zFt != null && room != null ? ((zFt * vizFootM / room.length + .5) * roomD).round().clamp(0, roomD) : y;
+            final p = old.copyWith(x: px, y: py, h: h, positionFeet: feet);
+            if (was != null && was.x == p.x && was.y == p.y && was.h == p.h && was.positionFeet == p.positionFeet) {
+              _moved.remove(id);
+            } else {
+              _moved[id] = p;
+            }
+          });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Room layout', style: Sx.title),
+        Text('Room layout (SX Studio 3D)', style: Sx.title),
         const SizedBox(height: 4),
         Text(
           layout == null
-              ? 'Drag a head or tap its new spot. Saving updates the ShowXpress views and the BEAT scenes.'
-              : '${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Drag a head or enter its position in feet. The top is the back of the room.',
+              ? "Where the heads are in SX Studio's 3D View. Link a venue in 3D View to place them here. ShowXpress's 2D view is set in Rig Test."
+              : "${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Where the heads are in SX Studio's 3D View: drag a head or enter its position in feet. The top is the back of the room. ShowXpress's 2D view is set in Rig Test, not here.",
           style: Sx.sub,
         ),
         const SizedBox(height: 12),
@@ -309,7 +314,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
             onSelect: (id) => setState(() => _sel = id),
             onMove: (id, x, y) => move(id, x: x, y: y),
           ),
-          if (off.isNotEmpty) ...[
+          if (off.isNotEmpty && layout != null) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 6,

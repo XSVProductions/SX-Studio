@@ -44,7 +44,8 @@ void main() {
     ..writeAsStringSync(text);
 
   setUp(() {
-    scratch = Directory.systemTemp.createTempSync('sx_transfer_test_');
+    // Resolved, because the engine reports canonical paths (Windows 8.3 names, Mac /private/var).
+    scratch = Directory(Directory.systemTemp.createTempSync('sx_transfer_test_').resolveSymbolicLinksSync());
     source = Directory(p.join(scratch.path, 'Legacy copy'));
     put('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\ngroup = A\r\n');
     put('fixtures/PAR.txt', 'Channel = dimmer\r\n\r\nChannel = red\r\n');

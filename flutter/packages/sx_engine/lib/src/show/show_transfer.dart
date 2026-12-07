@@ -1003,7 +1003,30 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
   final buttonItems = <TransferItem>[];
   var added = 0, changed = 0, unchanged = 0, leftAlone = 0;
 
-  List<String> cleanSourceButtonLines(LiveButton s) {
+  String pageLabel(int pageNum, Map<int, String> pages) {
+    final name = (pages[pageNum] ?? '').trim();
+    return name.isNotEmpty ? name : 'Page $pageNum';
+  }
+
+  (int, int)? buttonCell(LiveButton b) {
+    final line = int.tryParse((b.keys['line'] ?? '').trim());
+    final col = int.tryParse((b.keys['column'] ?? '').trim());
+    if (line == null || col == null || line < 1 || col < 1) return null;
+    return (line, col);
+  }
+
+  // Track every keyboard trigger in use across all pages (case-insensitive)
+  // so matched and appended buttons never steal another button's shortcut.
+  final usedKeys = <String, ({String page, String sec})>{};
+  for (final d in dest.buttons) {
+    final key = (d.keys['trigger_keyboard'] ?? '').trim();
+    if (key.isEmpty) continue;
+    usedKeys.putIfAbsent(key.toLowerCase(), () => (page: pageLabel(d.page, dest.pages), sec: d.sec));
+  }
+
+  final keyboardKeyRx = RegExp(r'^\s*trigger_keyboard\s*=', caseSensitive: false);
+
+  List<String> cleanSourceButtonLines(LiveButton s, {bool omitKeyboard = false}) {
     final se = source.ini.findSection(s.sec);
     final out = <String>[];
     var hasName = false;
@@ -1011,6 +1034,7 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
       for (var i = se.$1 + 1; i < se.$2; i++) {
         final line = source.ini.lines[i];
         if (line.trim().isEmpty || _localLineRx.hasMatch(line)) continue;
+        if (omitKeyboard && keyboardKeyRx.hasMatch(line)) continue;
         if (RegExp(r'^name\s*=', caseSensitive: false).hasMatch(line)) {
           out.add('name = ${s.name.trim()}');
           hasName = true;
@@ -1021,6 +1045,12 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
     }
     if (!hasName && s.name.trim().isNotEmpty) out.insert(0, 'name = ${s.name.trim()}');
     return out;
+  }
+
+  String withNote(String detail, String? note) {
+    if (note == null || note.isEmpty) return detail;
+    final stem = detail.endsWith('.') ? detail.substring(0, detail.length - 1) : detail;
+    return '$stem; $note.';
   }
 
   int pageInsertEnd(int dp) {
@@ -1117,6 +1147,7 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
     for (final (s, d) in pairs) {
       var fileChanged = false;
       var otherChanged = false;
+      String? keyNote;
       final sFile = s.name.trim(), dFile = d.name.trim();
       if (sFile.isNotEmpty && sFile.toLowerCase() != dFile.toLowerCase()) {
         mergedIni.setKey(d.sec, 'name', sFile, after: const ['column', 'line']);
@@ -1130,6 +1161,28 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
       for (final k in _portableButtonKeys) {
         final sv = (s.keys[k] ?? '').trim();
         final dv = (d.keys[k] ?? '').trim();
+        if (k == 'trigger_keyboard') {
+          if (sv == dv) continue;
+          if (sv.isNotEmpty) {
+            final owner = usedKeys[sv.toLowerCase()];
+            if (owner != null && owner.sec.toLowerCase() != d.sec.toLowerCase()) {
+              keyNote = 'keyboard key $sv left off, already used by ${owner.page}, ${owner.sec}';
+              continue;
+            }
+            if (dv.isNotEmpty && dv.toLowerCase() != sv.toLowerCase() && usedKeys[dv.toLowerCase()]?.sec.toLowerCase() == d.sec.toLowerCase()) {
+              usedKeys.remove(dv.toLowerCase());
+            }
+            usedKeys[sv.toLowerCase()] = (page: destPageName, sec: d.sec);
+            mergedIni.setKey(d.sec, k, sv, after: const ['masterspeedfader', 'beats', 'bpm_trigger', 'speed', 'color', 'title', 'name']);
+          } else {
+            if (dv.isNotEmpty && usedKeys[dv.toLowerCase()]?.sec.toLowerCase() == d.sec.toLowerCase()) {
+              usedKeys.remove(dv.toLowerCase());
+            }
+            mergedIni.removeKeys(d.sec, '^${RegExp.escape(k)}\$');
+          }
+          otherChanged = true;
+          continue;
+        }
         if (sv == dv) continue;
         if (sv.isNotEmpty) {
           mergedIni.setKey(d.sec, k, sv, after: const ['masterspeedfader', 'beats', 'bpm_trigger', 'speed', 'color', 'title', 'name']);
@@ -1142,17 +1195,41 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
       final label = 'Live: $destPageName, ${d.sec} ($labelTitle)';
       if (fileChanged) {
         changed++;
-        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Changed file: $dFile to $sFile (kept ${d.sec} and device triggers).'));
+        buttonItems.add(
+          TransferItem(label, TransferDisposition.mapped, withNote('Changed file: $dFile to $sFile (kept ${d.sec} and device triggers).', keyNote)),
+        );
       } else if (otherChanged) {
         changed++;
-        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Updated button settings (kept ${d.sec} and device triggers).'));
+        buttonItems.add(TransferItem(label, TransferDisposition.mapped, withNote('Updated button settings (kept ${d.sec} and device triggers).', keyNote)));
       } else {
         unchanged++;
-        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Unchanged button ($dFile).'));
+        buttonItems.add(TransferItem(label, TransferDisposition.mapped, withNote('Unchanged button ($dFile).', keyNote)));
       }
     }
 
-    // Append unmatched new source buttons at the end of destination page dp.
+    // Append unmatched new source buttons at the end of destination page dp,
+    // avoiding grid cell collisions and duplicate keyboard triggers.
+    final occupied = <(int, int)>{};
+    var maxDestLine = 0;
+    var rowWidth = 1;
+    for (final d in destBtns) {
+      final cell = buttonCell(d);
+      if (cell == null) continue;
+      occupied.add(cell);
+      if (cell.$1 > maxDestLine) maxDestLine = cell.$1;
+      if (cell.$2 > rowWidth) rowWidth = cell.$2;
+    }
+
+    (int, int) nextFreeCell() {
+      var row = maxDestLine + 1;
+      while (true) {
+        for (var col = 1; col <= rowWidth; col++) {
+          if (!occupied.contains((row, col))) return (row, col);
+        }
+        row++;
+      }
+    }
+
     var maxBtn = destBtns.fold(0, (m, b) => b.btn > m ? b.btn : m);
     final oldNb = int.tryParse((mergedIni.keys('page$dp')['nb_buttons'] ?? '').trim()) ?? 0;
     if (oldNb > maxBtn) maxBtn = oldNb;
@@ -1162,12 +1239,38 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
       final s = srcBtns[i];
       final nextBtn = ++maxBtn;
       final newSec = 'page${dp}_button$nextBtn';
+      final sk = (s.keys['trigger_keyboard'] ?? '').trim();
+      var omitKeyboard = false;
+      String? keyNote;
+      if (sk.isNotEmpty) {
+        final owner = usedKeys[sk.toLowerCase()];
+        if (owner != null) {
+          omitKeyboard = true;
+          keyNote = 'keyboard key $sk left off, already used by ${owner.page}, ${owner.sec}';
+        } else {
+          usedKeys[sk.toLowerCase()] = (page: destPageName, sec: newSec);
+        }
+      }
       final insertAt = pageInsertEnd(dp);
-      mergedIni.lines.insertAll(insertAt, ['[$newSec]', ...cleanSourceButtonLines(s)]);
+      mergedIni.lines.insertAll(insertAt, ['[$newSec]', ...cleanSourceButtonLines(s, omitKeyboard: omitKeyboard)]);
+      final srcCell = buttonCell(s);
+      String detail;
+      if (srcCell != null && !occupied.contains(srcCell)) {
+        occupied.add(srcCell);
+        detail = 'Added button for ${s.name.trim()}.';
+      } else {
+        final (placedLine, placedCol) = nextFreeCell();
+        occupied.add((placedLine, placedCol));
+        mergedIni.setKey(newSec, 'line', '$placedLine');
+        mergedIni.setKey(newSec, 'column', '$placedCol', after: const ['line']);
+        detail = srcCell != null
+            ? 'Added button for ${s.name.trim()} (moved to line $placedLine, column $placedCol, its spot was taken).'
+            : 'Added button for ${s.name.trim()} (placed at line $placedLine, column $placedCol).';
+      }
       added++;
       addedOnPage++;
       final labelTitle = s.title.trim().isNotEmpty ? s.title.trim() : newSec;
-      buttonItems.add(TransferItem('Live: $destPageName, $newSec ($labelTitle)', TransferDisposition.mapped, 'Added button for ${s.name.trim()}.'));
+      buttonItems.add(TransferItem('Live: $destPageName, $newSec ($labelTitle)', TransferDisposition.mapped, withNote(detail, keyNote)));
     }
     if (addedOnPage > 0) {
       mergedIni.setKey('page$dp', 'nb_buttons', '$maxBtn', after: const ['live_mobile', 'swap', 'name']);
@@ -1220,11 +1323,25 @@ _LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String de
     for (var i = 0; i < srcBtns.length; i++) {
       final s = srcBtns[i];
       final newSec = 'page${newPage}_button${i + 1}';
+      final sk = (s.keys['trigger_keyboard'] ?? '').trim();
+      var omitKeyboard = false;
+      String? keyNote;
+      if (sk.isNotEmpty) {
+        final owner = usedKeys[sk.toLowerCase()];
+        if (owner != null) {
+          omitKeyboard = true;
+          keyNote = 'keyboard key $sk left off, already used by ${owner.page}, ${owner.sec}';
+        } else {
+          usedKeys[sk.toLowerCase()] = (page: pageName, sec: newSec);
+        }
+      }
       newBlock.add('[$newSec]');
-      newBlock.addAll(cleanSourceButtonLines(s));
+      newBlock.addAll(cleanSourceButtonLines(s, omitKeyboard: omitKeyboard));
       added++;
       final labelTitle = s.title.trim().isNotEmpty ? s.title.trim() : newSec;
-      buttonItems.add(TransferItem('Live: $pageName, $newSec ($labelTitle)', TransferDisposition.mapped, 'Added button for ${s.name.trim()}.'));
+      buttonItems.add(
+        TransferItem('Live: $pageName, $newSec ($labelTitle)', TransferDisposition.mapped, withNote('Added button for ${s.name.trim()}.', keyNote)),
+      );
     }
     mergedIni.lines.insertAll(insertAt, newBlock);
   }

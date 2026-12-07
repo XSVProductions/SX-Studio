@@ -269,6 +269,7 @@ title = Blue
         expect(mergedLive, contains('[page1_button2]'));
         expect(mergedLive, contains('trigger_note = 32'));
         expect(mergedLive, contains('[page1_button5]'));
+        assertNoDuplicateCells(LiveInfo.read(ShowEnv(source.path)));
         expect(hashes(source)['param.ini'], before['param.ini']);
         expect(hashes(source)['fixtures.ini'], before['fixtures.ini']);
 
@@ -343,6 +344,7 @@ title = Blue
       expect(engine.queue.done!.list('results', (j) => j).single['ok'], isTrue);
       expect(File(p.join(source.path, 'scenes', 'RED.scex')).readAsStringSync(), contains('value="180"'));
       expect(File(p.join(source.path, 'scenes', 'BLUE.scex')).existsSync(), isTrue);
+      assertNoDuplicateCells(LiveInfo.read(ShowEnv(source.path)));
       expect((await client.transferJournals(destination: source.path)), hasLength(1));
     });
 
@@ -394,6 +396,7 @@ title = Blue
       final applied = await client.applyTransfer(TransferKind.exportShow, fresh);
       expect(applied.ok, isTrue, reason: applied.error);
       expect(File(p.join(source.path, 'fixtures.ini')).readAsStringSync(), contains('address = 17'));
+      assertNoDuplicateCells(LiveInfo.read(ShowEnv(source.path)));
       expect(hashes(source)['param.ini'], beforeParam);
 
       // External edit after export blocks revert so user changes are never clobbered.
@@ -540,6 +543,7 @@ title = Blue
       expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button2').name, 'GREEN_V2.scex');
       expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button3').name, 'EXTRA.scex');
       expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button4').name, 'BLUE.scex');
+      assertNoDuplicateCells(parsedAfter);
       final afterApcPreview = apcPreview(ShowEnv(dest.path));
       final afterApc = afterApcPreview.pads.map((b) => '${b.sec}:${b.note}:${b.outNote}').toList();
       final afterFaders = afterApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
@@ -639,10 +643,147 @@ title = Blue
       final afterFaders = afterApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
       expect(afterApc, containsAll(origApc));
       expect(afterFaders, origFaders);
+      final realMergedInfo = LiveInfo.read(ShowEnv(tempShow.path));
+      assertNoDuplicateCells(realMergedInfo);
+      final appendedReal = realMergedInfo.buttons.singleWhere((b) => b.name == 'E3_MERGE_NEW.scex');
+      expect(int.tryParse((appendedReal.keys['line'] ?? '').trim()), greaterThanOrEqualTo(1));
+      expect(int.tryParse((appendedReal.keys['column'] ?? '').trim()), greaterThanOrEqualTo(1));
 
       // Revert restores live.ini byte-for-byte.
       revertTransferJournal(journalDir, applied.journalId);
       expect(File(p.join(tempShow.path, 'Live', 'live.ini')).readAsBytesSync(), origBytes);
     });
+
+    test('live.ini merge resolves grid cell collisions, places missing positions, and prevents keyboard trigger clashes', () {
+      final dest = Directory(p.join(scratch.path, 'dest_grid_kbd'));
+      void writeDest(String rel, String text) => File(p.join(dest.path, rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(text);
+      writeDest('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\ngroup = A\r\n');
+      writeDest('fixtures/PAR.txt', 'Channel = dimmer\r\n\r\nChannel = red\r\n');
+      writeDest('Editor/groups.ini', '[groups]\r\nA = Washes\r\n');
+      writeDest('scenes/RED.scex', _scene);
+      writeDest('scenes/GREEN.scex', _sceneBlue);
+      writeDest('scenes/OTHER.scex', _scene);
+      writeDest('scenes/P2.scex', _scene);
+      writeDest(
+        'Live/live.ini',
+        '[live]\r\nmaster_faders = 0\r\n'
+            '[page]\r\nnumber = 2\r\n'
+            '[page1]\r\nname = Main\r\nnb_buttons = 3\r\n'
+            '[page1_button1]\r\nline = 1\r\ncolumn = 1\r\nname = RED.scex\r\ntitle = Red\r\ntrigger_keyboard = A\r\n'
+            '[page1_button2]\r\nline = 1\r\ncolumn = 2\r\nname = GREEN.scex\r\ntitle = Green\r\ntrigger_keyboard = G\r\n'
+            '[page1_button3]\r\nline = 2\r\ncolumn = 1\r\nname = OTHER.scex\r\ntitle = Other\r\n'
+            '[page2]\r\nname = Utility\r\nnb_buttons = 1\r\n'
+            '[page2_button1]\r\nline = 1\r\ncolumn = 1\r\nname = P2.scex\r\ntitle = Util\r\ntrigger_keyboard = F1\r\n',
+      );
+      final destBefore = LiveInfo.read(ShowEnv(dest.path));
+      final destBeforePos = {for (final b in destBefore.buttons) b.sec: ('${b.keys['line']}', '${b.keys['column']}')};
+
+      final src = Directory(p.join(scratch.path, 'src_grid_kbd'));
+      void writeSrc(String rel, String text) => File(p.join(src.path, rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(text);
+      writeSrc('fixtures.ini', File(p.join(dest.path, 'fixtures.ini')).readAsStringSync());
+      writeSrc('fixtures/PAR.txt', File(p.join(dest.path, 'fixtures', 'PAR.txt')).readAsStringSync());
+      writeSrc('Editor/groups.ini', '[groups]\r\nA = Washes\r\n');
+      writeSrc('scenes/RED.scex', _scene);
+      writeSrc('scenes/GREEN.scex', _sceneBlue);
+      writeSrc('scenes/P2.scex', _scene);
+      writeSrc('scenes/COLLIDE1.scex', _sceneBlue);
+      writeSrc('scenes/FREECELL.scex', _sceneBlue);
+      writeSrc('scenes/NOPOS.scex', _sceneBlue);
+      writeSrc('scenes/COLLIDE2.scex', _sceneBlue);
+      // On page 1:
+      // - RED matched, unchanged (keeps trigger_keyboard = A)
+      // - GREEN matched, tries to steal 'f1' (case-insensitive clash with page2_button1 'F1') -> must keep 'G'
+      // - COLLIDE1 appended at occupied (1, 1) with clashing key 'a' (clash with page1_button1 'A') -> moved to (3, 1), key omitted
+      // - FREECELL appended at free (2, 2) with unique key 'K' -> keeps (2, 2) and key 'K'
+      // - NOPOS appended with missing line/column -> placed at (3, 2)
+      // - COLLIDE2 appended at occupied (2, 2) (taken by FREECELL in this merge!) -> wraps to (4, 1) since rowWidth = 2
+      writeSrc(
+        'Live/live.ini',
+        '[live]\r\nmaster_faders = 0\r\n'
+            '[page]\r\nnumber = 2\r\n'
+            '[page1]\r\nname = Main\r\nnb_buttons = 6\r\n'
+            '[page1_button1]\r\nline = 1\r\ncolumn = 1\r\nname = RED.scex\r\ntitle = Red\r\ntrigger_keyboard = A\r\n'
+            '[page1_button2]\r\nline = 1\r\ncolumn = 2\r\nname = GREEN.scex\r\ntitle = Green\r\ntrigger_keyboard = f1\r\n'
+            '[page1_button3]\r\nline = 1\r\ncolumn = 1\r\nname = COLLIDE1.scex\r\ntitle = Collide 1\r\ntrigger_keyboard = a\r\n'
+            '[page1_button4]\r\nline = 2\r\ncolumn = 2\r\nname = FREECELL.scex\r\ntitle = Free Cell\r\ntrigger_keyboard = K\r\n'
+            '[page1_button5]\r\nname = NOPOS.scex\r\ntitle = No Pos\r\n'
+            '[page1_button6]\r\nline = 2\r\ncolumn = 2\r\nname = COLLIDE2.scex\r\ntitle = Collide 2\r\n'
+            '[page2]\r\nname = Utility\r\nnb_buttons = 1\r\n'
+            '[page2_button1]\r\nline = 1\r\ncolumn = 1\r\nname = P2.scex\r\ntitle = Util\r\ntrigger_keyboard = F1\r\n',
+      );
+
+      final sxshow = p.join(scratch.path, 'GridKbd.sxshow');
+      final imp = reviewShowTransfer(TransferKind.importShow, src.path, sxshow);
+      imp.apply(imp.report.revision);
+
+      final review = reviewShowTransfer(TransferKind.exportShow, sxshow, dest.path, destinationMode: TransferDestination.existing);
+      expect(
+        review.report.items.any(
+          (i) => i.path.contains('page1_button2') && i.detail.contains('keyboard key f1 left off, already used by Utility, page2_button1'),
+        ),
+        isTrue,
+      );
+      expect(
+        review.report.items.any(
+          (i) =>
+              i.path.contains('page1_button4') &&
+              i.detail.contains('Added button for COLLIDE1.scex (moved to line 3, column 1, its spot was taken)') &&
+              i.detail.contains('keyboard key a left off, already used by Main, page1_button1'),
+        ),
+        isTrue,
+      );
+      expect(review.report.items.any((i) => i.path.contains('page1_button5') && i.detail == 'Added button for FREECELL.scex.'), isTrue);
+      expect(
+        review.report.items.any(
+          (i) => i.path.contains('page1_button7') && i.detail.contains('Added button for COLLIDE2.scex (moved to line 4, column 1, its spot was taken)'),
+        ),
+        isTrue,
+      );
+
+      final journalDir = p.join(scratch.path, 'journals_grid_kbd');
+      review.apply(review.report.revision, settingsFolder: journalDir);
+
+      final after = LiveInfo.read(ShowEnv(dest.path));
+      assertNoDuplicateCells(after);
+
+      // Existing destination buttons kept their exact positions.
+      for (final entry in destBeforePos.entries) {
+        final b = after.buttons.singleWhere((x) => x.sec == entry.key);
+        expect(('${b.keys['line']}', '${b.keys['column']}'), entry.value, reason: '${entry.key} position must stay identical');
+      }
+      // Matched button kept its own keyboard trigger when source clashed.
+      expect(after.buttons.singleWhere((b) => b.sec == 'page1_button2').keys['trigger_keyboard'], 'G');
+
+      // Appended buttons: occupied cell moved, free cell kept, missing cell placed, second collision wrapped row.
+      final collide1 = after.buttons.singleWhere((b) => b.name == 'COLLIDE1.scex');
+      expect((collide1.keys['line'], collide1.keys['column']), ('3', '1'));
+      expect(collide1.keys.containsKey('trigger_keyboard'), isFalse);
+
+      final freeCell = after.buttons.singleWhere((b) => b.name == 'FREECELL.scex');
+      expect((freeCell.keys['line'], freeCell.keys['column']), ('2', '2'));
+      expect(freeCell.keys['trigger_keyboard'], 'K');
+
+      final noPos = after.buttons.singleWhere((b) => b.name == 'NOPOS.scex');
+      expect((noPos.keys['line'], noPos.keys['column']), ('3', '2'));
+
+      final collide2 = after.buttons.singleWhere((b) => b.name == 'COLLIDE2.scex');
+      expect((collide2.keys['line'], collide2.keys['column']), ('4', '1'));
+    });
   });
+}
+
+void assertNoDuplicateCells(LiveInfo info) {
+  final seen = <(int, int, int), String>{};
+  for (final b in info.buttons) {
+    final line = int.tryParse((b.keys['line'] ?? '').trim());
+    final col = int.tryParse((b.keys['column'] ?? '').trim());
+    if (line == null || col == null || line < 1 || col < 1) continue;
+    final key = (b.page, line, col);
+    expect(seen.containsKey(key), isFalse, reason: 'Duplicate cell $key shared by ${seen[key]} and ${b.sec}');
+    seen[key] = b.sec;
+  }
 }

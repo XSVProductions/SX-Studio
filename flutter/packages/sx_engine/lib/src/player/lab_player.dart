@@ -141,6 +141,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// True when the engine runs on fake DMX, which is the old app's test mode.
   bool get test => e.dmx.spec is FakeDmxSpec;
 
+  /// True when ShowXpress is running and conflicts with this player's DMX
+  /// output (always in ShowXpress mode, or in Studio mode when using Chauvet's
+  /// USB interface).
+  bool get _sxConflict => e.sx.running && (!e.workspace.studio || efkPart(e.dmx.spec) != null);
+
   @override
   bool get running => _player?.running ?? false;
 
@@ -332,7 +337,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   Future<void> _watchOnce() async {
     if (running) {
       // ShowXpress opened while the player plays: both would fight over the interface - hand over to it
-      if (e.sx.running) {
+      if (_sxConflict) {
         await handoff(launch: false, why: 'ShowXpress was opened, so the SX Player stopped and handed over to it.');
         return;
       }
@@ -372,10 +377,15 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     final snap = _snap;
     final now = DateTime.now();
     _tries.removeWhere((t) => now.difference(t).inSeconds >= 60);
-    if (e.sx.running || e.dmx.liveOn || _root.isEmpty) {
+    if (_sxConflict || e.dmx.liveOn || _root.isEmpty) {
       _watch?.cancel();
       _watch = null;
-      _setEvent('gone', 'The SX Player stopped and could not be started again. Start it again, or hand over to ShowXpress.');
+      _setEvent(
+        'gone',
+        e.workspace.studio
+            ? 'The SX Player stopped and could not be started again. Start it again.'
+            : 'The SX Player stopped and could not be started again. Start it again, or hand over to ShowXpress.',
+      );
       return;
     }
     if (_tries.length >= 3) {
@@ -506,7 +516,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     _carry = null;
     final auto = e.find<PlayerAutoShowLink>();
     final remote = e.find<PlayerShowXpressLink>();
-    if (e.sx.running && !(auto?.running ?? false) && remote != null) {
+    if (!e.workspace.studio && e.sx.running && !(auto?.running ?? false) && remote != null) {
       final pressed = await remote.pressed();
       if (pressed != null) {
         final titles = <String>[];
@@ -523,7 +533,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// Port of `/api/lab/start`.
   Future<Json> startFromScreen({required bool stopNova}) async {
     handOverAt(null);
-    if (e.sx.running) {
+    if (_sxConflict) {
       return {
         'ok': false,
         'sxopen': true,

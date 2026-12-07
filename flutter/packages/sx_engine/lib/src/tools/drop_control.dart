@@ -60,7 +60,7 @@ class DropControl {
   }
 
   Set<String> _musicTitles() {
-    final music = readMusicSettings(musicSettingsFile(engine.settingsFolder));
+    final music = readMusicSettings(musicSettingsFile(engine.workspace.preferences));
     return music.titles.map((t) => t.toLowerCase()).toSet();
   }
 

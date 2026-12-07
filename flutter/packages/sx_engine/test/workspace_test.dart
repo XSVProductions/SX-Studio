@@ -2,8 +2,10 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/src/audio/music_runner.dart';
 import 'package:sx_engine/src/player/player_show.dart';
 import 'package:sx_engine/src/show/show_transfer.dart';
+import 'package:sx_engine/src/tools/drop_control.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
@@ -193,5 +195,78 @@ void main() {
     expect(saved.presets.any((p) => p.id == pId && p.name == 'Studio Warm 2'), isTrue);
     final deleted = await client.presetDelete(saved.rev, pId);
     expect(deleted.presets.any((p) => p.id == pId), isFalse);
+  });
+
+  test('Studio mode isolates player watchdog, scene impact/revert, Auto Show errors, and Drop music prefs', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_isolation_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n[page1_button1]\ntitle = RED\nname = RED.scex\n');
+    write('scenes/RED.scex', '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>');
+    final project = p.join(tmp.path, 'Project.sxshow');
+    final transfer = reviewShowTransfer(TransferKind.importShow, show.root, project);
+    transfer.apply(transfer.report.revision);
+
+    final sx = _Output()..running = false;
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', settingsDir: p.join(tmp.path, 'cfg'), showPath: show.root, dmx: const FakeDmxSpec()),
+      sx: sx,
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    final studio = await client.switchWorkspace(WorkspaceMode.studio, path: project);
+    client.workspaceRevision = studio.revision;
+
+    // 1. Opening ShowXpress while SX Player runs on non-Chauvet DMX in Studio mode does NOT stop the player.
+    expect((await client.run('/api/lab/start')).ok, isTrue);
+    final lab = engine.find<LabPlayer>()!;
+    expect(lab.running, isTrue);
+    sx.running = true;
+    await lab.watch();
+    expect(lab.running, isTrue);
+    await client.run('/api/lab/stop');
+
+    // 2. AutoShow direct start in Studio mode without SX Player gives a Studio message (never ShowXpress remote).
+    final autoAnswer = await engine.find<AutoShow>()!.start();
+    expect(autoAnswer.ok, isFalse);
+    expect(autoAnswer.error, 'Start the SX Player first to run Auto Show.');
+
+    // 3. Scene impact reads Studio workspace's APC40 layout, and Scene Revert works in Studio even when ShowXpress is open.
+    saveApc40Layout(apc40LayoutFile(engine.workspace.preferences), {
+      'pages': [
+        {
+          'name': 'Studio Pads',
+          'pads': {'0': 'RED'},
+        },
+      ],
+    });
+    final impact = await client.get('/api/scene/impact', (j) => j, query: {'f': 'RED.scex'});
+    final items = impact.list('items', (j) => j);
+    expect(items.any((it) => it.str('area') == 'APC40' && it.str('detail').contains('Studio Pads')), isTrue);
+
+    final opened = await client.get('/api/scene', SceneOpen.fromJson, query: {'f': 'RED.scex'});
+    final savedScene = await client.run(
+      '/api/scene/save',
+      SceneChanges(scene: 'RED.scex', sha: opened.sha, steps: [const SceneStepChange(src: 0, len: 200)]).toJson(),
+    );
+    expect(savedScene.ok, isTrue);
+    final backups = await client.get('/api/scene/backups', (j) => j, query: {'f': 'RED.scex'});
+    final backupId = backups.list('backups', (j) => j).first.str('id');
+    final reverted = await client.run('/api/scene/revert', {'f': 'RED.scex', 'id': backupId});
+    expect(reverted.ok, isTrue);
+
+    // 4. DropControl reads reserved music titles from engine.workspace.preferences (not root settingsFolder).
+    writeMusicSettings(musicSettingsFile(engine.workspace.preferences), MusicSettings.fromJson({...const MusicSettings().toJson(), 'drop': 'RED'}));
+    final dropInfo = engine.find<DropControl>()!.info(includePresets: true);
+    final sxButtons = dropInfo.list('sxButtons', (j) => j);
+    expect(sxButtons.any((b) => b.str('title') == 'RED'), isFalse);
   });
 }

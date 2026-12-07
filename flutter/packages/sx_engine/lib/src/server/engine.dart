@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_static/shelf_static.dart';
@@ -97,10 +98,18 @@ class Engine {
       runSave: runSave,
       capture: (route) {
         if (route.path.startsWith('/api/gdrive/')) {
-          return captureQueuedShow(() => driveSetup(this).env, route, drive: () => driveSetup(this).at.dest);
+          return queuedShowState(() => driveSetup(this).env, route, drive: () => driveSetup(this).at.dest);
         }
-        return captureQueuedShow(show, route);
+        return queuedShowState(show, route);
       },
+      recheck: (route, state) {
+        if (route.path.startsWith('/api/gdrive/')) {
+          return checkQueuedShow(() => driveSetup(this).env, route, state, drive: () => driveSetup(this).at.dest);
+        }
+        return checkQueuedShow(show, route, state);
+      },
+      // in the settings folder, never the show folder
+      file: () => p.join(settingsFolder, 'queued_saves.json'),
     );
     registerRoutes(this);
   }
@@ -212,6 +221,8 @@ class Engine {
 
   Future<void> start() async {
     workspace.restore();
+    // saves still waiting when the app last quit; each checks the show again
+    queue.restore(api.find);
     _server = await shelf_io.serve(_withWeb((req) => _handle(req, fromPhone: false), fromPhone: false), InternetAddress.loopbackIPv4, config.port);
     if (phones.on) await setPhoneListener(true);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {

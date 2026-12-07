@@ -54,27 +54,9 @@ void registerShowTransferRoutes(Engine engine) {
     }
     if (transfer.isExisting && engine.sx.running && psTruthy(req.body['queue'])) {
       if (!transfer.hasChanges) throw ToolError('Every supported file already matches the show folder.');
-      final queuedBody = {...req.body, 'queue': false};
-      final expectedDest = transfer.report.destination;
-      return engine.queue.add(
-        applyRoute,
-        queuedBody,
-        query: req.query,
-        fromPhone: req.fromPhone,
-        check: () {
-          try {
-            final fresh = plan(queuedBody);
-            if (!p.equals(fresh.report.destination, expectedDest) || fresh.report.revision != review) {
-              return 'The source or destination show files changed while this export was waiting. Review the export again.';
-            }
-            return null;
-          } on ToolError catch (error) {
-            return error.message;
-          } on FileSystemException {
-            return 'The queued export destination could not be checked. Review the export again.';
-          }
-        },
-      );
+      // the guard below checks the same review and destination before it runs
+      final queuedBody = {...req.body, 'queue': false, 'queuedDestination': transfer.report.destination};
+      return engine.queue.add(applyRoute, queuedBody, query: req.query, fromPhone: req.fromPhone);
     }
     final history = engine.find<ShowChangeHistory>();
     final result = transfer.apply(review, settingsFolder: engine.settingsFolder, sxOpen: engine.sx.running, recordHistory: history?.recordExternal);
@@ -94,6 +76,20 @@ void registerShowTransferRoutes(Engine engine) {
       'ShowXpress export',
       key: (body) => 'transfer:${p.normalize(body.str('destination')).toLowerCase()}',
       detail: (body) => p.basename(body.str('destination')),
+      guard: (body) {
+        try {
+          final fresh = plan(body);
+          final expected = body.str('queuedDestination');
+          if (expected.isEmpty || !p.equals(fresh.report.destination, expected) || fresh.report.revision != body.str('review')) {
+            return 'The source or destination show files changed while this export was waiting. Review the export again.';
+          }
+          return null;
+        } on ToolError catch (error) {
+          return error.message;
+        } on FileSystemException {
+          return 'The queued export destination could not be checked. Review the export again.';
+        }
+      },
     ),
   );
   applyRoute = engine.api.find('/api/workspace/transfer/apply')!;
@@ -112,7 +108,7 @@ void registerShowTransferRoutes(Engine engine) {
     if (issue != null) throw ToolError(issue);
     if (engine.sx.running && psTruthy(req.body['queue'])) {
       final queuedBody = {...req.body, 'queue': false};
-      return engine.queue.add(revertRoute, queuedBody, query: req.query, fromPhone: req.fromPhone, check: () => checkTransferRevert(engine.settingsFolder, id));
+      return engine.queue.add(revertRoute, queuedBody, query: req.query, fromPhone: req.fromPhone);
     }
     final history = engine.find<ShowChangeHistory>();
     final result = revertTransferJournal(engine.settingsFolder, id, sxOpen: engine.sx.running, recordHistory: history?.recordExternal);
@@ -123,7 +119,11 @@ void registerShowTransferRoutes(Engine engine) {
     '/api/workspace/transfer/revert',
     runRevert,
     phone: false,
-    queue: Queueable('Revert ShowXpress export', key: (body) => 'transfer-revert:${body.str('id')}'),
+    queue: Queueable(
+      'Revert ShowXpress export',
+      key: (body) => 'transfer-revert:${body.str('id')}',
+      guard: (body) => checkTransferRevert(engine.settingsFolder, body.str('id')),
+    ),
   );
   revertRoute = engine.api.find('/api/workspace/transfer/revert')!;
 }

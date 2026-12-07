@@ -15,9 +15,12 @@ typedef GridHead = ({String id, String label, int x, int y, double h});
 /// where a drag would scroll the page). Painted in one go, so a big rig costs
 /// one widget.
 class RoomGrid extends StatefulWidget {
-  const RoomGrid({super.key, required this.heads, required this.selected, required this.onSelect, required this.onMove});
+  const RoomGrid({super.key, required this.heads, required this.selected, required this.onSelect, required this.onMove, this.marks = const []});
 
   final List<GridHead> heads;
+
+  /// Fixed spots drawn under the heads (Rig Test's truss spots), in grid pixels.
+  final List<({int x, int y})> marks;
   final String? selected;
   final ValueChanged<String?> onSelect;
 
@@ -67,17 +70,18 @@ class _RoomGridState extends State<RoomGrid> {
           if (_drag case final id?) _moveTo(id, e.localPosition, k);
         },
         onPanEnd: (_) => _drag = null,
-        child: CustomPaint(size: Size(c.maxWidth, roomD * k), painter: _GridPainter(widget.heads, widget.selected)),
+        child: CustomPaint(size: Size(c.maxWidth, roomD * k), painter: _GridPainter(widget.heads, widget.selected, widget.marks)),
       );
     },
   );
 }
 
 class _GridPainter extends CustomPainter {
-  _GridPainter(this.heads, this.selected);
+  _GridPainter(this.heads, this.selected, this.marks);
 
   final List<GridHead> heads;
   final String? selected;
+  final List<({int x, int y})> marks;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -100,6 +104,13 @@ class _GridPainter extends CustomPainter {
         ..style = PaintingStyle.stroke,
     );
     final rad = math.max(11.0, 15 * math.min(1.0, k * 1.6)).toDouble();
+    final mark = Paint()
+      ..color = Sx.line2
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    for (final m in marks) {
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCircle(center: Offset(m.x * k, m.y * k), radius: rad + 3), const Radius.circular(4)), mark);
+    }
     for (final h in heads) {
       final c = Offset(h.x * k, h.y * k);
       final on = h.id == selected;

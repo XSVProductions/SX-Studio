@@ -11,7 +11,6 @@ import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../tools/rig.dart';
 import '../tools/rig_layout.dart';
-import '../tools/rig_scope.dart';
 import 'exchange_archive.dart';
 import 'scene.dart';
 import 'venue_store.dart';
@@ -19,8 +18,10 @@ import 'venue_store.dart';
 typedef _Layout = ({VizVenue venue, VizRig rig});
 const _foot = .3048;
 
-/// One venue rig per show supplies the room grid and the legacy ShowXpress
-/// layout. The link is stored in SX Studio settings.
+/// One venue rig per show supplies Tonight's Rig's Room layout grid, which is
+/// SX Studio's own 3D reference. ShowXpress's 2D view is set in Rig Test and is
+/// only read here, to place heads the first time a venue is linked. The link
+/// is stored in SX Studio settings.
 class VizRigLayout {
   VizRigLayout(this.venues, this.settings, this.patch, {this.documentIdentity});
 
@@ -199,47 +200,6 @@ class VizRigLayout {
     return _grid(layout, legacy);
   }
 
-  /// The connected rig to sync after a 3D venue edit, if it is still bound.
-  String? rigToSync(ShowEnv env, VizVenue draft) {
-    final layout = _connected(env);
-    if (layout?.venue.id != draft.id) return null;
-    final binding = patch().binding;
-    final rig = draft.rigs.where((r) => r.id == layout!.rig.id && r.patchBinding == binding).firstOrNull;
-    if (rig == null) return null;
-    final heads = rigPlaces(env);
-    final was = _positions(layout!, heads);
-    final now = _positions((venue: draft, rig: rig), heads);
-    for (var i = 0; i < now.length; i++) {
-      if (now[i].positionFeet != was[i].positionFeet || now[i].x != was[i].x || now[i].y != was[i].y) return rig.id;
-    }
-    return null;
-  }
-
-  /// Save on the 3D side with the ShowXpress files in the same journal.
-  VizVenue saveVenue(ShowEnv env, VizVenue venue, int revision, String rigId) {
-    final rig = venue.rigs.firstWhere((r) => r.id == rigId);
-    final moves = _positions((venue: venue, rig: rig), rigPlaces(env));
-    return venues.save(
-      venue,
-      revision,
-      write: (path, text) {
-        final writer = RigWrites();
-        _compat(env, _hung(env), moves, journal: writer, scope: RigSceneChoices(env, settings).scope);
-        writer
-          ..add(path, text, bom: false)
-          ..commit();
-      },
-    );
-  }
-
-  /// Reapplies the latest venue after a queued 3D layout edit.
-  ({String out, Set<String> scenes})? sync(ShowEnv env, {List<String>? hung, RigSceneScope? scope}) {
-    final layout = _connected(env);
-    if (layout == null) return null;
-    if (layout.rig.patchBinding != patch().binding) throw ToolError('Confirm the rig in 3D View after this patch change.');
-    return _compat(env, hung ?? _hung(env), _positions(layout, rigPlaces(env)), scope: scope ?? RigSceneChoices(env, settings).scope);
-  }
-
   /// Stale grid edits are refused before Tonight's Rig writes other changes.
   void checkRevision(ShowEnv env, Json source) {
     final layout = _connected(env);
@@ -248,10 +208,12 @@ class VizRigLayout {
     }
   }
 
-  /// Moves heads against the saved venue rig, retaining legacy pixel requests.
-  ({String out, Set<String> scenes})? move(ShowEnv env, List<String> hung, List<RigPlace> places, {RigSceneScope? scope}) {
+  /// Moves heads in the saved venue rig. SX Studio's 3D venue only: the
+  /// ShowXpress 2D view, 3D view and BEAT scenes follow Rig Test, not this.
+  /// Returns false when no venue is linked.
+  bool move(ShowEnv env, List<RigPlace> places) {
     final layout = _connected(env);
-    if (layout == null) return null;
+    if (layout == null) return false;
     final currentPatch = patch();
     if (layout.rig.patchBinding != currentPatch.binding) throw ToolError('Confirm the rig in 3D View after this patch change.');
     final legacy = rigPlaces(env);
@@ -297,20 +259,8 @@ class VizRigLayout {
       }
     }
     final draft = _replaced(layout, placements);
-    final moves = _positions(draft, legacy);
-    late ({String out, Set<String> scenes}) result;
-    venues.save(
-      draft.venue,
-      draft.venue.revision,
-      write: (path, text) {
-        final writer = RigWrites();
-        result = _compat(env, hung, moves, journal: writer, scope: scope);
-        writer
-          ..add(path, text, bom: false)
-          ..commit();
-      },
-    );
-    return result;
+    venues.save(draft.venue, draft.venue.revision);
+    return true;
   }
 }
 
@@ -353,7 +303,6 @@ _Layout _replaced(_Layout layout, Map<VizMemberId, VizPlacement> places) {
   );
 }
 
-List<String> _hung(ShowEnv env) => RigState.read(env).hung ?? rigPlaces(env).map((head) => head.id).toList();
 VizVec _metres(VizVec feet) => (x: feet.x * _foot, y: feet.y * _foot, z: feet.z * _foot);
 
 List<RigPlace> _positions(_Layout layout, List<RigPlace> legacy) {
@@ -390,22 +339,3 @@ Json _grid(_Layout layout, List<RigPlace> legacy) => {
   },
   'heads': _positions(layout, legacy).map((p) => p.toJson()).toList(),
 };
-
-({String out, Set<String> scenes}) _compat(ShowEnv env, List<String> hung, List<RigPlace> moves, {RigWrites? journal, RigSceneScope? scope}) => rigLayoutApply(
-  env,
-  hung,
-  places: env.file('Editor/2DView/fixtures.ini').existsSync()
-      ? [
-          for (final m in moves)
-            if (m.x != null && m.y != null) (id: m.id, x: m.x!, y: m.y!, h: m.h),
-        ]
-      : null,
-  positionsFeet: {for (final m in moves) m.id: ?m.positionFeet},
-  roughHeads: {
-    for (final m in moves)
-      if (m.positionFeet == null) m.id,
-  },
-  selected: scope?.selected,
-  allMovers: scope?.allMovers ?? const {},
-  journal: journal,
-);

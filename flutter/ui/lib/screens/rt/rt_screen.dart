@@ -6,10 +6,12 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
 import '../rig/rig_widgets.dart';
+import '../rig/room_grid.dart';
 
 /// Rig Test: which 140 hangs where tonight. RIG ID lights every 140 in its
-/// own look, the user taps each truss spot and picks the look seen there, and
-/// Save writes the spots to ShowXpress's 2D view.
+/// own look, the user taps each truss spot and picks the look seen there, or
+/// drags a head anywhere on the 2D view grid, and Save writes the spots to
+/// ShowXpress's 2D view.
 class RtScreen extends StatefulWidget {
   const RtScreen(BuildContext _, {super.key});
 
@@ -23,6 +25,12 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
 
   /// Slot key to head id, saved or not.
   final _assign = <String, String>{};
+
+  /// Heads on the grid off the trusses: head id to place, saved or not.
+  final _free = <String, RtPlace>{};
+
+  /// The head picked on the grid (or in the not hung list), to place with a tap.
+  String? _sel;
   var _extra = false;
 
   /// Also update Tonight's Rig and SKIP FLASH when saving.
@@ -62,6 +70,10 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     _assign
       ..clear()
       ..addAll(d.assign);
+    _free
+      ..clear()
+      ..addAll(d.free);
+    _sel = null;
     _extra = d.extra;
   }
 
@@ -70,7 +82,8 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     final d = _data;
     if (d == null) return false;
     final keys = {...d.assign.keys, ..._assign.keys};
-    return _extra != d.extra || keys.any((k) => (d.assign[k] ?? '') != (_assign[k] ?? ''));
+    final ids = {...d.free.keys, ..._free.keys};
+    return _extra != d.extra || keys.any((k) => (d.assign[k] ?? '') != (_assign[k] ?? '')) || ids.any((i) => d.free[i] != _free[i]);
   }
 
   void _edit(VoidCallback f) {
@@ -91,16 +104,17 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   String _hint(AppState app, RtPreview? d) {
     if (d == null) return '';
     if (app.sxOpen) return 'ShowXpress is open. A save waits until it closes (it rewrites the 2D view when it closes).';
-    final n = _placed(d).length;
-    if (n == 0) return 'Put at least one mover on a truss.';
-    return '$n mover(s) on trusses. The 140 positions in the 2D view change${_rig ? ", plus Tonight's Rig and SKIP FLASH" : ''}. The BEAT scenes and the 3D view follow where the heads are.';
+    final n = _placed(d).length, f = _free.length;
+    if (n == 0 && f == 0) return 'Put at least one mover on a truss or the grid.';
+    final where = [if (n > 0) '$n on trusses', if (f > 0) '$f elsewhere on the grid'].join(', ');
+    return '$where. The 140 positions in the 2D view change${_rig ? ", plus Tonight's Rig and SKIP FLASH" : ''}. The BEAT scenes and the ShowXpress 3D view follow where the heads are.';
   }
 
   Future<void> _pick(RtPreview d, RtSlot slot) async {
     final cur = _assign[slot.key];
     final picked = await showDialog<String>(
       context: context,
-      builder: (context) => _PickDialog(d: d, slot: slot, current: cur, assign: _assign, used: (k) => _used(d, k)),
+      builder: (context) => _PickDialog(d: d, slot: slot, current: cur, assign: _assign, free: _free, used: (k) => _used(d, k)),
     );
     if (picked == null) return;
     _edit(() {
@@ -108,28 +122,62 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
         _assign.remove(slot.key);
       } else {
         _assign.removeWhere((_, v) => v == picked);
+        _free.remove(picked);
         _assign[slot.key] = picked;
       }
     });
   }
+
+  /// A head dragged or tapped to [x], [y] on the grid. Close to an empty truss
+  /// spot it goes on that truss, anywhere else it is a free spot.
+  void _gridMove(RtPreview d, String id, int x, int y) {
+    _edit(() {
+      _assign.removeWhere((_, v) => v == id);
+      _free.remove(id);
+      final spot = d.slots.where((s) => _used(d, s.key) && (_assign[s.key] ?? '').isEmpty && (s.x - x).abs() <= 24 && (s.y - y).abs() <= 24).firstOrNull;
+      if (spot != null) {
+        _assign[spot.key] = id;
+      } else {
+        _free[id] = RtPlace(x, y);
+      }
+      _sel = id;
+    });
+  }
+
+  /// Takes the picked head off the grid and its truss: not hung tonight.
+  void _unhang(String id) => _edit(() {
+    _assign.removeWhere((_, v) => v == id);
+    _free.remove(id);
+    _sel = null;
+  });
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final d = _data;
     final placed = d == null ? const <String, String>{} : _placed(d);
+    final free = Map<String, RtPlace>.of(_free);
     final b = TextStyle(color: Sx.text, fontWeight: FontWeight.w700);
     return ScreenBody(
       bar: SaveBar(
         hint: _hint(app, d),
         actions: [
-          TextButton(onPressed: d != null && _assign.isNotEmpty ? () => _edit(_assign.clear) : null, child: const Text('New event')),
+          TextButton(
+            onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
+                ? () => _edit(() {
+                    _assign.clear();
+                    _free.clear();
+                    _sel = null;
+                  })
+                : null,
+            child: const Text('New event'),
+          ),
           TextButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
           FilledButton(
-            onPressed: d != null && placed.isNotEmpty
+            onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
                 ? () => runSave(
                     context,
-                    () => app.client.rtApply(placed, extra: _extra, rig: _rig),
+                    () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
                     what: 'rt',
                     busy: 'Saving the 2D view.',
                     after: () async {
@@ -162,7 +210,10 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                             ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
                       ),
                       TextSpan(text: '2. ', style: b),
-                      const TextSpan(text: 'Tap each truss spot and pick the look you see on that head. '),
+                      const TextSpan(
+                        text:
+                            'Tap each truss spot and pick the look you see on that head. A head somewhere else (a third on a tower, the stage, a video wall): drag it on the 2D view grid. ',
+                      ),
                       TextSpan(text: '3. ', style: b),
                       const TextSpan(text: 'Close ShowXpress (save first) and press '),
                       TextSpan(text: 'Save to 2D view', style: b),
@@ -191,6 +242,8 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 HeadGrid(gap: 6, children: [for (final h in d.heads) _LegendTile(h)]),
                 const SizedBox(height: 14),
                 _map(d, placed),
+                const SizedBox(height: 14),
+                _grid(d),
                 const SizedBox(height: 12),
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,
@@ -198,7 +251,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                   spacing: 12,
                   children: [
                     _Check('Bigger event: 2 extra towers (top middle and bottom middle)', _extra, (v) => _edit(() => _extra = v)),
-                    _Check("Also update Tonight's Rig and Strobe (heads not on a truss = not hung)", _rig, (v) => setState(() => _rig = v)),
+                    _Check("Also update Tonight's Rig and Strobe (heads not on a truss or the grid = not hung)", _rig, (v) => setState(() => _rig = v)),
                   ],
                 ),
                 if (d.saved case final s? when s.isNotEmpty)
@@ -221,7 +274,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     if (!i.scene || !i.button) {
       (before, after, button) = ('The ', " button isn't in the show yet.", 'Add RIG ID to the SETUP page');
     } else if (i.old) {
-      (before, after, button) = ('The ', ' scene in the show is the old one (amber instead of light green, no visible flash).', 'Update RIG ID');
+      (before, after, button) = ('The ', ' scene in the show is an old one (colors too close to tell apart, or no visible flash).', 'Update RIG ID');
     } else {
       return const SizedBox.shrink();
     }
@@ -259,6 +312,101 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
               after: load,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// The 2D view grid: every hung head where it goes in ShowXpress's 2D view,
+  /// the truss spots marked. Drag a head anywhere, or tap it and tap where it
+  /// goes. A head not hung yet is picked from the list under the grid.
+  Widget _grid(RtPreview d) {
+    final heads = <GridHead>[
+      for (final s in d.slots)
+        if (_used(d, s.key))
+          if (_head(d, _assign[s.key]) case final h?) (id: h.id, label: '#${h.num}', x: s.x, y: s.y, h: 9),
+      for (final e in _free.entries)
+        if (_head(d, e.key) case final h?) (id: h.id, label: '#${h.num}', x: e.value.x, y: e.value.y, h: 9),
+    ];
+    final hung = {for (final g in heads) g.id};
+    final spare = d.heads.where((h) => !hung.contains(h.id)).toList();
+    final sel = _head(d, _sel);
+    return Container(
+      padding: EdgeInsets.all(sxPhone(context) ? 8 : 14),
+      decoration: BoxDecoration(
+        color: Sx.well,
+        border: Border.all(color: Sx.line),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('2D VIEW GRID', style: Sx.label),
+          const SizedBox(height: 4),
+          Text(
+            'Where each head sits in ShowXpress\'s 2D view. The top is the back of the room, the DJ booth is at the bottom, the squares are the truss spots. '
+            'Drag a head, or tap it and then tap where it hangs. Close to an empty truss spot it goes on that truss.',
+            style: Sx.sub,
+          ),
+          const SizedBox(height: 10),
+          RoomGrid(
+            heads: heads,
+            selected: _sel,
+            marks: [
+              for (final s in d.slots)
+                if (_used(d, s.key)) (x: s.x, y: s.y),
+            ],
+            onSelect: (id) => setState(() => _sel = id),
+            onMove: (id, x, y) => _gridMove(d, id, x, y),
+          ),
+          const SizedBox(height: 10),
+          if (sel != null)
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  hung.contains(sel.id)
+                      ? '#${sel.num} (${sel.lookText}) picked. Tap where it hangs.'
+                      : '#${sel.num} (${sel.lookText}) picked. Tap the grid where it hangs.',
+                  style: TextStyle(color: Sx.text, fontSize: 13),
+                ),
+                if (hung.contains(sel.id)) MiniButton('Not hung', onPressed: () => _unhang(sel.id)),
+                MiniButton('Done', onPressed: () => setState(() => _sel = null)),
+              ],
+            )
+          else if (spare.isNotEmpty)
+            Text('Not hung yet: tap one, then tap the grid where it hangs.', style: TextStyle(color: Sx.dim, fontSize: 12)),
+          if (spare.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final h in spare)
+                  InkWell(
+                    onTap: () => setState(() => _sel = _sel == h.id ? null : h.id),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: h.id == _sel ? Sx.accent.withValues(alpha: .08) : Sx.panel,
+                        border: Border.all(color: h.id == _sel ? Sx.accent : Sx.line),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _Dot(h, size: 12),
+                          Text('#${h.num}', style: TextStyle(color: Sx.text, fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -316,7 +464,8 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
       ],
     );
 
-    final spare = d.heads.where((h) => !placed.containsValue(h.id)).toList();
+    final spare = d.heads.where((h) => !placed.containsValue(h.id) && !_free.containsKey(h.id)).toList();
+    final elsewhere = d.heads.where((h) => _free.containsKey(h.id)).toList();
     return Container(
       padding: EdgeInsets.all(phone ? 8 : 14),
       decoration: BoxDecoration(
@@ -337,10 +486,19 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
               child: Column(
                 children: [
                   Text(
-                    spare.isEmpty ? 'Every 140 is on a truss' : 'Not on a truss, grouped in the middle of the 2D page',
+                    spare.isEmpty ? 'Every 140 is hung' : 'Not hung, grouped in the middle of the 2D page',
                     style: TextStyle(color: Sx.dim, fontSize: 12),
                     textAlign: TextAlign.center,
                   ),
+                  if (elsewhere.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Elsewhere on the grid: ${elsewhere.map((h) => '#${h.num}').join(', ')}',
+                        style: TextStyle(color: Sx.dim, fontSize: 12),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   if (spare.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Wrap(
@@ -396,14 +554,15 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
 /// The old page blinked it for a flashing look. This app never animates, so
 /// the word "flashing" next to it carries that.
 class _Dot extends StatelessWidget {
-  const _Dot(this.h);
+  const _Dot(this.h, {this.size = 18});
 
   final RtHead h;
+  final double size;
 
   @override
   Widget build(BuildContext context) => Container(
-    width: 18,
-    height: 18,
+    width: size,
+    height: size,
     margin: const EdgeInsets.only(right: 5),
     decoration: BoxDecoration(
       // The head's real color from the scene, not a theme color.
@@ -436,7 +595,7 @@ class _LegendTile extends StatelessWidget {
           style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Sx.text),
         ),
         Text(
-          h.flash ? '${h.look} flashing' : h.look,
+          h.lookText,
           style: TextStyle(fontSize: 11.5, color: Sx.text),
           textAlign: TextAlign.center,
           maxLines: 2,
@@ -496,7 +655,7 @@ class _SlotTile extends StatelessWidget {
               ],
             ),
             Text(
-              h.flash ? '${h.look} flashing' : h.look,
+              h.lookText,
               style: TextStyle(color: Sx.dim, fontSize: 11),
               textAlign: TextAlign.center,
             ),
@@ -528,16 +687,18 @@ class _SlotTile extends StatelessWidget {
 /// "Pick the look you see on this head." Pops the head's id, '' for
 /// nothing hung here, or null for cancel.
 class _PickDialog extends StatelessWidget {
-  const _PickDialog({required this.d, required this.slot, required this.current, required this.assign, required this.used});
+  const _PickDialog({required this.d, required this.slot, required this.current, required this.assign, required this.free, required this.used});
 
   final RtPreview d;
   final RtSlot slot;
   final String? current;
   final Map<String, String> assign;
+  final Map<String, RtPlace> free;
   final bool Function(String key) used;
 
   /// Where a head sits now, if somewhere else ("now top right left").
   String _where(String id) {
+    if (free.containsKey(id)) return 'now on the grid';
     final e = assign.entries.where((e) => e.value == id && e.key != slot.key && used(e.key)).firstOrNull;
     if (e == null) return '';
     final o = d.slots.firstWhere((s) => s.key == e.key);
@@ -547,14 +708,14 @@ class _PickDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final phone = sxPhone(context);
-    Widget grid(bool flash) => Padding(
+    Widget grid(bool Function(RtHead h) which) => Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: HeadGrid(
         wideCols: phone ? 2 : 4,
         narrowCols: phone ? 2 : 4,
         gap: 6,
         children: [
-          for (final h in d.heads.where((h) => h.flash == flash))
+          for (final h in d.heads.where(which))
             InkWell(
               onTap: () => Navigator.pop(context, h.id),
               borderRadius: BorderRadius.circular(9),
@@ -605,9 +766,10 @@ class _PickDialog extends StatelessWidget {
             children: [
               Text('Pick the look you see on this head.', style: Sx.sub),
               const GroupLabel('Solid'),
-              grid(false),
+              grid((h) => !h.flash && !h.prism),
               const GroupLabel('Flashing'),
-              grid(true),
+              grid((h) => h.flash),
+              if (d.heads.any((h) => h.prism)) ...[const GroupLabel('Prism (the beam split in 8)'), grid((h) => h.prism)],
             ],
           ),
         ),

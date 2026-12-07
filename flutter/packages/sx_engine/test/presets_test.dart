@@ -362,6 +362,119 @@ void main() {
     expect(book.byId('p3'), isNotNull, reason: 'ids are never reused while a higher one exists');
   });
 
+  test('drop lights dim-0 heads in its group during hit and hold, keeps builds scaled, returns dark after hold, and yields to Blackout and All off', () {
+    final env = _show();
+    final rig = presetRig(env);
+    final core = PlayerCore(PlayerFiles({'11': 1, '12': 11, '13': 21, '14': 31}));
+    // Scene lights Mover A (11) at dim 200 and leaves Mover B (12) at dim 0.
+    File(env.path('scenes/PARTIAL.scex')).writeAsStringSync(
+      '<?xml version="1.0" encoding="UTF-8"?>\n<Scene>\n  <Fixtures>\n'
+      '    <Fixture id="11" name="Mover A" model="MOVER"/>\n'
+      '    <Fixture id="12" name="Mover B" model="MOVER"/>\n'
+      '  </Fixtures>\n  <Steps>\n    <Step length="100">\n'
+      '      <Fixture id="11">\n        <Channel index="5" name="dimmer" value="200"/>\n        <Channel index="6" name="zoom" value="0"/>\n      </Fixture>\n'
+      '      <Fixture id="12">\n        <Channel index="5" name="dimmer" value="0"/>\n        <Channel index="6" name="zoom" value="0"/>\n      </Fixture>\n'
+      '    </Step>\n  </Steps>\n</Scene>\n',
+    );
+    core.on('partial', env.path('scenes/PARTIAL.scex'), 0);
+    const red = Preset(id: 'red', name: 'Red', kind: 'color', group: '', hex: 'ff0000');
+    const fan = Preset(id: 'fan', name: 'FAN', kind: 'position', group: 'movers', heads: {'11': PresetPos(40000, 0), '12': PresetPos(20000, 0)});
+    const beam = Preset(
+      id: 'prism',
+      name: 'Prism wall',
+      kind: 'beam',
+      group: 'movers',
+      beam: {
+        'MOVER': {'zoom': 243, 'prism': 10},
+      },
+    );
+    core.apply(PresetCatalogCommand(PresetPlayback(rig, {...presetsById(env), red.id: red, fan.id: fan, beam.id: beam})), 0);
+    core.setBpm(120, 0, 'manual');
+    core.apply(
+      const DropSettingsCommand(DropSettings(on: true, hold: true, palette: 'accent', colour1: 'red', position: 'fan', beam: 'prism', depth: 100, holdBars: 1)),
+      0,
+    );
+
+    // Idle colour hold: Mover A stays 200, Mover B and Par stay 0.
+    final idle = core.frame(0);
+    expect([idle[5], idle[15], idle[20]], [200, 0, 0]);
+
+    // Build stage 1: scales Mover A down, keeps Mover B at dim 0.
+    core.apply(const DropMusicCommand(MusicEvent(0.0, MusicEventKind.beat, value: 120, bar: 1)), 0);
+    core.apply(const DropMusicCommand(MusicEvent(0.0, MusicEventKind.section, section: MusicSection.build)), 0);
+    core.apply(const DropMusicCommand(MusicEvent(0.0, MusicEventKind.build, value: 0.45)), 0);
+    core.apply(const DropMusicCommand(MusicEvent(1.1, MusicEventKind.build, value: 0.45)), 1100);
+    final build1 = core.frame(1700);
+    expect(build1[5], lessThan(200), reason: 'build stage 1 scales lit mover down');
+    expect(build1[15], 0, reason: 'build keeps dim-0 mover dark');
+
+    // Drop fire -> 1-beat white hit: Mover B lights to 255 in White, Par outside movers stays dark.
+    core.apply(const DropFireCommand(), 2000);
+    final hit = core.frame(2100);
+    expect([hit[4], hit[5], hit[14], hit[15], hit[20]], [5, 255, 5, 255, 0], reason: 'white hit lights dim-0 head in drop group');
+
+    // Held drop look (after 1-beat white flash at 120 BPM = 500 ms): Mover B stays lit in Red.
+    final hold = core.frame(2600);
+    expect([hold[4], hold[5], hold[14], hold[15], hold[20]], [15, 255, 15, 255, 0], reason: 'drop hold keeps dim-0 head lit in palette colour');
+
+    // Blackout wins over the active drop and keeps every channel at 0.
+    core.apply(const BlackoutCommand(true), 2700);
+    expect(core.frame(2750).every((v) => v == 0), isTrue);
+    core.apply(const BlackoutCommand(false), 2800);
+    expect(core.frame(2850)[15], 0, reason: 'blackout released the drop so dim-0 head stays dark');
+
+    // Re-fire and verify All off wins over the drop (dimmers and positions release to 0).
+    core.apply(const DropFireCommand(), 3000);
+    expect(core.frame(3050)[15], 255);
+    core.apply(const AllOffCommand(), 3100);
+    final afterAllOff = core.frame(3150);
+    expect([afterAllOff[0], afterAllOff[5], afterAllOff[10], afterAllOff[15], afterAllOff[20]], [0, 0, 0, 0, 0]);
+
+    // Re-fire with partial scene active again and let the 1-bar hold end + 2s release fade finish.
+    core.on('partial', env.path('scenes/PARTIAL.scex'), 4000);
+    core.apply(const DropFireCommand(), 4000);
+    expect(core.frame(4100)[15], 255);
+    for (var b = 1; b <= 4; b++) {
+      core.apply(DropMusicCommand(MusicEvent(4.0 + b * 0.5, MusicEventKind.beat, value: 120, bar: (b % 4) + 1)), 4000 + b * 500);
+    }
+    // Hold ended at 6000 ms; release fade takes 2000 ms (done by 8100 ms).
+    final afterHold = core.frame(8100);
+    expect([afterHold[5], afterHold[15]], [200, 0], reason: 'dim-0 head is dark again after the drop hold ends');
+  });
+
+  test('starter Prism wall covers every mover model with zoom and prism using each model\'s own channels', () {
+    final env = _show();
+    File(env.path('fixtures/MOVER251.txt')).writeAsStringSync(
+      'ViewType = VIEW_TYPE_HEAD\r\n\r\nChannel = pan\r\n\r\nChannel = tilt\r\n\r\n'
+      'Channel = gobo\r\n open,0,5 gobo1,6,20 \r\n\r\n'
+      'Channel = prism\r\n no_function,0,7 prism_5,40,50 right_rotate,51,130 \r\n\r\n'
+      'Channel = prism2\r\n no_function,0,7 prism_8,8,12 \r\n\r\n'
+      'Channel = zoom\r\n zoom,0,255 \r\n\r\n'
+      'Channel = frost\r\n no_function,0,7 frost,8,255 \r\n\r\n'
+      'Channel = shutter\r\n closed,0,7 open,16,32 strobe,33,200 \r\n\r\n',
+    );
+    File(
+      env.path('fixtures/WASHMOVER.txt'),
+    ).writeAsStringSync('ViewType = VIEW_TYPE_HEAD\r\n\r\nChannel = pan\r\n\r\nChannel = tilt\r\n\r\nChannel = zoom\r\n zoom,0,255 \r\n\r\n');
+    final ini = env.file('fixtures.ini');
+    ini.writeAsStringSync(
+      '${ini.readAsStringSync()}'
+      '[Fixture5]\r\naddress = 41\r\nname = Mover 251\r\nmodel = MOVER251\r\nquantity = 1\r\nid = 15\r\n'
+      '[Fixture6]\r\naddress = 55\r\nname = Wash Mover\r\nmodel = WASHMOVER\r\nquantity = 1\r\nid = 16\r\n',
+    );
+
+    final book = presetStartersAdd(env, 0, const []);
+    final prismWall = book.presets.firstWhere((p) => p.kind == 'beam' && p.name == 'Prism wall');
+    expect(prismWall.beam['MOVER'], {'zoom': 243, 'prism': 10});
+    expect(prismWall.beam['MOVER251'], {'zoom': 243, 'prism': 46, 'prism2': 0, 'gobo': 0, 'frost': 0, 'shutter': 32});
+    expect(prismWall.beam.containsKey('WASHMOVER'), isFalse, reason: 'zoom-only mover without prism is not added');
+    expect(prismWall.beam.containsKey('PAR'), isFalse);
+
+    final out = presetOutput(presetRig(env), prismWall);
+    // MOVER251 at address 41: gobo=43, prism=44, prism2=45, zoom=46, frost=47, shutter=48
+    expect([out.channels[43], out.channels[44], out.channels[45], out.channels[46], out.channels[47], out.channels[48]], [0, 46, 0, 243, 0, 32]);
+  });
+
   test('adds the starter presets from the BEAM scenes once', () {
     final env = _show();
     var book = presetStartersAdd(env, 0, const []);

@@ -117,6 +117,7 @@ class ShowChangeHistory implements SaveWatcher {
 
   @override
   Object? before(ApiRoute route) {
+    if (route.path.startsWith('/api/workspace/transfer/')) return null;
     if (route.queue == null && !_immediate.containsKey(route.path)) return null;
     final ShowEnv show;
     try {
@@ -164,6 +165,14 @@ class ShowChangeHistory implements SaveWatcher {
     token.files
       ..clear()
       ..addAll(after);
+  }
+
+  /// Records an already-applied batch of relative [edits] against an explicit
+  /// [target] show folder (for example an E3 transfer into a ShowXpress folder).
+  void recordExternal(ShowEnv target, String action, List<FileEdit> edits) {
+    final written = edits.where((edit) => edit.changed).toList();
+    if (written.isEmpty) return;
+    _record(_canonical(target), action, written);
   }
 
   void _record(ShowEnv show, String action, List<FileEdit> edits, {bool hasVenue = false}) {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -20,7 +21,12 @@ import 'workspace_files.dart';
 
 const _manifest = 'sx_transfer.json';
 const _patch = 'fixtures.ini';
+const _param = 'param.ini';
 const _limit = 128 * 1024 * 1024;
+const _journalDirName = 'transfer-journals';
+const _maxJournals = 50;
+final _journalIdPattern = RegExp(r'^\d{20}-[a-f0-9]{16}$');
+final _journalRandom = Random.secure();
 
 class _TransferEnv extends ShowEnv {
   _TransferEnv(super.root);
@@ -29,18 +35,49 @@ class _TransferEnv extends ShowEnv {
   String path(String relative) => super.path(relative == _patch ? 'fixture-patch.input' : relative);
 }
 
-/// Exact planned files and the report the operator approves before creating them.
+/// Result of applying a reviewed transfer or reverting a journal.
+class TransferApplyResult {
+  const TransferApplyResult({required this.message, this.journalId = '', this.journalPath = '', this.created = 0, this.replaced = 0, this.unchanged = 0});
+
+  final String message, journalId, journalPath;
+  final int created, replaced, unchanged;
+}
+
+/// Exact planned files and the report the operator approves before writing them.
 class ShowTransfer {
-  ShowTransfer._(this.kind, this.report, this._files, this._protected);
+  ShowTransfer._(this.kind, this.report, this._files, this._protected, {List<FileEdit> edits = const [], List<FileEdit> relativeEdits = const []})
+    : _edits = edits,
+      _relativeEdits = relativeEdits;
 
   final TransferKind kind;
   final TransferReview report;
   final Map<String, List<int>> _files;
   final List<String> _protected;
+  final List<FileEdit> _edits;
+  final List<FileEdit> _relativeEdits;
 
-  /// Creates a new destination. A previous transfer is read for comparison only.
-  String apply(String revision) {
-    if (report.revision != revision) throw ToolError('The transfer changed. Review it again before creating a copy.');
+  bool get isExisting => kind == TransferKind.exportShow && report.destinationMode == TransferDestination.existing;
+  bool get hasChanges => !isExisting || _edits.any((edit) => edit.changed);
+
+  /// Applies the reviewed transfer. Copy transfers create a new destination;
+  /// existing-folder exports verify hashes, write an external recovery journal
+  /// before touching the show folder, and update each changed file atomically.
+  TransferApplyResult apply(
+    String revision, {
+    String? settingsFolder,
+    bool sxOpen = false,
+    void Function(ShowEnv target, String action, List<FileEdit> edits)? recordHistory,
+  }) {
+    if (report.revision != revision) {
+      throw ToolError(
+        isExisting
+            ? 'The source or destination show files changed since review. Review the export again before writing.'
+            : 'The transfer changed. Review it again before creating a copy.',
+      );
+    }
+    if (isExisting) {
+      return _applyExisting(settingsFolder: settingsFolder, sxOpen: sxOpen, recordHistory: recordHistory);
+    }
     final path = _newDestination(kind, report.destination, _protected);
     if (kind == TransferKind.importShow) {
       final file = File(path);
@@ -60,12 +97,84 @@ class ShowTransfer {
         rethrow;
       }
     }
-    return 'Created $path';
+    return TransferApplyResult(message: 'Created $path');
+  }
+
+  TransferApplyResult _applyExisting({
+    required String? settingsFolder,
+    required bool sxOpen,
+    required void Function(ShowEnv target, String action, List<FileEdit> edits)? recordHistory,
+  }) {
+    if (sxOpen) throw ToolError('ShowXpress is open. Close ShowXpress or queue the export to run after it closes.');
+    if (settingsFolder == null || settingsFolder.trim().isEmpty) {
+      throw ToolError('Exporting into an existing show folder requires an external settings folder for recovery backups.');
+    }
+    final dest = _existingShowDestination(report.destination, _protected);
+    final changed = <FileEdit>[];
+    final changedRel = <FileEdit>[];
+    for (var i = 0; i < _edits.length; i++) {
+      if (_edits[i].changed) {
+        changed.add(_edits[i]);
+        changedRel.add(_relativeEdits[i]);
+      }
+    }
+    if (changed.isEmpty) throw ToolError('Every supported file already matches the show folder.');
+    for (final rel in changedRel) {
+      if (p.basename(rel.path).toLowerCase() == _param) throw ToolError('param.ini is never written by export.');
+      if (p.basename(rel.path).toLowerCase() == _patch && !report.includeFixtures) {
+        throw ToolError('fixtures.ini requires explicit opt-in before writing.');
+      }
+    }
+    final journalDir = _journalFolder(settingsFolder, ensureOutside: dest);
+    _assertNoInterruptedJournal(journalDir, dest);
+    final now = DateTime.now().toUtc();
+    final id = _newJournalId(now);
+    final journalFile = File(p.join(journalDir.path, '$id.gz'));
+    final journalChanges = [
+      for (final relEdit in changedRel)
+        {
+          ...relEdit.toJson(),
+          'action': relEdit.before == null ? TransferFileAction.create.name : TransferFileAction.replace.name,
+          'beforeSha': fileDigest(relEdit.before),
+          'afterSha': fileDigest(relEdit.after),
+        },
+    ];
+    void writeJournal({required bool finished}) {
+      journalDir.createSync(recursive: true);
+      final payload = {
+        'id': id,
+        'at': now.toIso8601String(),
+        'source': report.source,
+        'destination': dest,
+        'includeFixtures': report.includeFixtures,
+        'finished': finished,
+        'reverted': false,
+        'changes': journalChanges,
+      };
+      writeBytesSafely(journalFile.path, gzip.encode(utf8.encode(jsonEncode(payload))));
+    }
+
+    applyFileEdits(changed, record: () => writeJournal(finished: false));
+    writeJournal(finished: true);
+    _pruneJournals(journalDir, keep: journalFile.path);
+    recordHistory?.call(ShowEnv(dest), 'ShowXpress export', changedRel);
+    final created = changedRel.where((e) => e.before == null).length;
+    final replaced = changedRel.length - created;
+    final unchanged = _relativeEdits.length - changedRel.length;
+    return TransferApplyResult(
+      message: 'Exported to $dest ($created created, $replaced replaced, $unchanged left alone). Recovery journal saved outside the show folder.',
+      journalId: id,
+      journalPath: journalFile.path,
+      created: created,
+      replaced: replaced,
+      unchanged: unchanged,
+    );
   }
 }
 
-/// Stages an import or copy export entirely off the source and destination.
-/// Re-running this plan at apply detects intervening changes and destinations.
+/// Stages an import, copy export, or existing-folder ShowXpress export entirely
+/// off the source and destination. Re-running this plan at apply detects any
+/// intervening source or destination hash changes.
 ShowTransfer reviewShowTransfer(
   TransferKind kind,
   String pickedSource,
@@ -73,18 +182,28 @@ ShowTransfer reviewShowTransfer(
   String previous = '',
   List<String> protected = const [],
   bool bakeMovements = false,
+  TransferDestination destinationMode = TransferDestination.copy,
+  bool includeFixtures = false,
+  bool sxOpen = false,
 }) {
   final incoming = kind == TransferKind.importShow;
+  final existing = !incoming && destinationMode == TransferDestination.existing;
+  if (incoming && destinationMode == TransferDestination.existing) {
+    throw ToolError('Import always creates a new standalone .sxshow file.');
+  }
+  if (!existing && includeFixtures) {
+    throw ToolError('Include fixtures.ini is only available when exporting into an existing show folder.');
+  }
   final source = _existing(pickedSource, folder: incoming);
-  final compare = previous.isEmpty ? '' : _existing(previous, folder: !incoming);
+  final compare = existing || previous.isEmpty ? '' : _existing(previous, folder: !incoming);
   final showHome = Directory(p.join(homeDir, 'TheLightingController'));
   final blocked = [
     ...protected,
-    if (showHome.existsSync()) showHome.resolveSymbolicLinksSync(),
+    if (!existing && showHome.existsSync()) showHome.resolveSymbolicLinksSync(),
     if (incoming) source,
     if (!incoming && compare.isNotEmpty) compare,
   ];
-  final destination = _newDestination(kind, pickedDestination, blocked);
+  final destination = existing ? _existingShowDestination(pickedDestination, blocked) : _newDestination(kind, pickedDestination, blocked);
   final items = <TransferItem>[];
   final temp = Directory.systemTemp.resolveSymbolicLinksSync();
   final staged = Directory(temp).createTempSync('sx_transfer_');
@@ -100,7 +219,12 @@ ShowTransfer reviewShowTransfer(
         copy[rel] = payload;
       } else {
         items.add(
-          TransferItem(rel, !incoming && !_protectedFile(rel) && _native(rel) ? TransferDisposition.native : TransferDisposition.skipped, _skipReason(rel)),
+          TransferItem(
+            rel,
+            !incoming && !_protectedFile(rel) && _native(rel) ? TransferDisposition.native : TransferDisposition.skipped,
+            _skipReason(rel),
+            action: existing ? TransferFileAction.skipped : TransferFileAction.none,
+          ),
         );
       }
     }
@@ -170,7 +294,7 @@ ShowTransfer reviewShowTransfer(
       if (rel != null) {
         copy.remove(rel);
         env.file(rel).deleteSync();
-        items.add(TransferItem(rel, TransferDisposition.skipped, f.value));
+        items.add(TransferItem(rel, TransferDisposition.skipped, f.value, action: existing ? TransferFileAction.skipped : TransferFileAction.none));
       }
     }
     final reflected = <String, String>{};
@@ -188,6 +312,21 @@ ShowTransfer reviewShowTransfer(
     }
     _rewriteBoard(board, unsupported, reflected, copy);
     final patchNotes = _checkPatch(checked);
+
+    if (existing) {
+      return _finishExistingExport(
+        source: source,
+        destination: destination,
+        copy: copy,
+        items: items,
+        sourceHashes: sourceHashes,
+        patchNotes: patchNotes,
+        includeFixtures: includeFixtures,
+        sxOpen: sxOpen,
+        blocked: blocked,
+      );
+    }
+
     if (!incoming) {
       copy.remove(_patch);
       items.add(
@@ -280,10 +419,322 @@ ShowTransfer reviewShowTransfer(
   } on FormatException {
     throw ToolError('The source show contains unreadable data.');
   } on FileSystemException {
-    throw ToolError('The source or the previous transfer could not be read.');
+    throw ToolError('The source or destination show could not be read.');
   } finally {
     _deleteCreated(staged, temp);
   }
+}
+
+ShowTransfer _finishExistingExport({
+  required String source,
+  required String destination,
+  required Map<String, List<int>> copy,
+  required List<TransferItem> items,
+  required Map<String, String> sourceHashes,
+  required List<String> patchNotes,
+  required bool includeFixtures,
+  required bool sxOpen,
+  required List<String> blocked,
+}) {
+  // param.ini is never written under any circumstances.
+  copy.removeWhere((key, _) => p.basename(key).toLowerCase() == _param);
+  final paramPath = p.join(destination, _param);
+  final paramSha = fileDigest(fileBytes(paramPath));
+  items.removeWhere((item) => item.path.toLowerCase() == _param);
+  items.add(
+    TransferItem(
+      _param,
+      TransferDisposition.skipped,
+      'Protected application preferences file. Never written by export.',
+      action: TransferFileAction.skipped,
+      beforeSha: paramSha,
+      afterSha: paramSha,
+    ),
+  );
+
+  // fixtures.ini is excluded unless explicitly opted in.
+  final patchTarget = _safeTargetPath(destination, _patch);
+  final existingPatchSha = fileDigest(fileBytes(patchTarget));
+  if (!includeFixtures) {
+    copy.remove(_patch);
+    items.add(
+      TransferItem(
+        _patch,
+        TransferDisposition.skipped,
+        'Excluded by default to protect the ShowXpress patch. Tick Include fixtures.ini to replace it. ${patchNotes.join(' ')}'.trim(),
+        action: TransferFileAction.skipped,
+        beforeSha: existingPatchSha,
+        afterSha: existingPatchSha,
+      ),
+    );
+  }
+
+  final edits = <FileEdit>[];
+  final relativeEdits = <FileEdit>[];
+  final baseTargetHashes = <String, String>{_param: paramSha, _patch: existingPatchSha};
+  for (final key in copy.keys.toList()..sort()) {
+    final targetPath = _safeTargetPath(destination, key);
+    final beforeBytes = fileBytes(targetPath);
+    final afterBytes = copy[key]!;
+    final beforeSha = fileDigest(beforeBytes);
+    final afterSha = fileDigest(afterBytes);
+    baseTargetHashes[key] = beforeSha;
+    final action = beforeBytes == null
+        ? TransferFileAction.create
+        : beforeSha == afterSha
+        ? TransferFileAction.unchanged
+        : TransferFileAction.replace;
+    edits.add(FileEdit(targetPath, beforeBytes, afterBytes));
+    relativeEdits.add(FileEdit(key, beforeBytes, afterBytes));
+    final baseDetail = switch (key) {
+      _patch => 'Included by explicit opt-in. Replaces fixtures.ini in the show folder. ${patchNotes.join(' ')}'.trim(),
+      'Live/live.ini' => 'Supported Live buttons and page settings. Device triggers and remote access settings are omitted.',
+      _ when key.toLowerCase().endsWith('.gpj') => 'Supported movement, with its editable parameters.',
+      _ => 'Static scene, group or fixture profile file.',
+    };
+    final detail = switch (action) {
+      TransferFileAction.create => 'New file to create. $baseDetail',
+      TransferFileAction.replace => 'Existing file to replace. $baseDetail',
+      TransferFileAction.unchanged => 'Already identical on disk; left alone.',
+      _ => baseDetail,
+    };
+    items.add(TransferItem(key, TransferDisposition.mapped, detail, action: action, beforeSha: beforeSha, afterSha: afterSha));
+  }
+  for (final title in ['Effects, cues and hotkeys', 'Player grid and APC banks', '3D models, venue and calibration', 'DMX output and device settings']) {
+    items.add(TransferItem(title, TransferDisposition.native, 'Kept with the SX Studio workspace.'));
+  }
+  int rank(TransferItem item) => switch (item.action) {
+    TransferFileAction.replace => 0,
+    TransferFileAction.create => 1,
+    TransferFileAction.skipped => 2,
+    TransferFileAction.unchanged => 3,
+    TransferFileAction.none => 4,
+  };
+  items.sort((a, b) {
+    final byAction = rank(a).compareTo(rank(b));
+    return byAction != 0 ? byAction : a.path.toLowerCase().compareTo(b.path.toLowerCase());
+  });
+  final rev = fileEditRevision(
+    jsonEncode([TransferKind.exportShow.name, TransferDestination.existing.name, source, destination, includeFixtures, sourceHashes, baseTargetHashes]),
+    edits,
+  );
+  return ShowTransfer._(
+    TransferKind.exportShow,
+    TransferReview(
+      revision: rev,
+      source: source,
+      destination: destination,
+      items: items,
+      destinationMode: TransferDestination.existing,
+      includeFixtures: includeFixtures,
+      sxOpen: sxOpen,
+    ),
+    copy,
+    blocked,
+    edits: edits,
+    relativeEdits: relativeEdits,
+  );
+}
+
+/// Lists recovery journals stored outside the ShowXpress show folder, newest first.
+List<TransferJournalInfo> listTransferJournals(String settingsFolder, {String destination = ''}) {
+  final dir = _journalFolder(settingsFolder);
+  if (!dir.existsSync()) return const [];
+  final filterDest = destination.trim().isEmpty
+      ? ''
+      : (Directory(destination.trim()).existsSync() ? Directory(destination.trim()).resolveSymbolicLinksSync() : p.normalize(p.absolute(destination.trim())));
+  final files = _journalFiles(dir).toList()..sort((a, b) => b.path.compareTo(a.path));
+  final out = <TransferJournalInfo>[];
+  for (final file in files) {
+    final Json raw;
+    try {
+      raw = _readJournal(file);
+    } on Object {
+      continue;
+    }
+    final dest = raw.str('destination');
+    if (filterDest.isNotEmpty && !p.equals(dest, filterDest)) continue;
+    out.add(
+      TransferJournalInfo(
+        id: raw.str('id'),
+        at: raw.str('at'),
+        source: raw.str('source'),
+        destination: dest,
+        finished: raw.boolean('finished'),
+        reverted: raw.boolean('reverted'),
+        includeFixtures: raw.boolean('includeFixtures'),
+        files: [
+          for (final c in raw.list('changes', (j) => j))
+            TransferJournalFile(
+              path: c.str('path'),
+              action: TransferFileAction.values.asNameMap()[c.str('action')] ?? TransferFileAction.replace,
+              beforeSha: c.str('beforeSha'),
+              afterSha: c.str('afterSha'),
+            ),
+        ],
+        journalPath: file.path,
+      ),
+    );
+  }
+  return out;
+}
+
+/// Validates and builds the reverse file plan for a saved recovery journal.
+({File journalFile, Json raw, String destination, List<FileEdit> edits, List<FileEdit> relativeEdits}) _prepareRevert(String settingsFolder, String id) {
+  if (!_journalIdPattern.hasMatch(id)) throw ToolError('Unknown transfer recovery journal.');
+  final dir = _journalFolder(settingsFolder);
+  final journalFile = File(p.join(dir.path, '$id.gz'));
+  if (FileSystemEntity.typeSync(journalFile.path, followLinks: false) != FileSystemEntityType.file) {
+    throw ToolError('Unknown transfer recovery journal.');
+  }
+  final raw = _readJournal(journalFile);
+  if (raw.boolean('reverted')) throw ToolError('This export was already reverted.');
+  final dest = raw.str('destination');
+  if (dest.isEmpty || FileSystemEntity.typeSync(dest, followLinks: false) != FileSystemEntityType.directory) {
+    throw ToolError('The exported show folder could not be found.');
+  }
+  final canonicalDest = Directory(dest).resolveSymbolicLinksSync();
+  if (p.equals(canonicalDest, dir.path) || p.isWithin(canonicalDest, dir.path)) {
+    throw ToolError('Recovery journal must stay outside the show folder.');
+  }
+  final edits = <FileEdit>[];
+  final relativeEdits = <FileEdit>[];
+  for (final change in raw.list('changes', FileEdit.fromJson)) {
+    final targetPath = _safeTargetPath(canonicalDest, change.path);
+    final forward = FileEdit(targetPath, change.before, change.after);
+    if (forward.current) continue; // Already at pre-export bytes (e.g. partial write).
+    final reverse = forward.reverse();
+    if (!reverse.current) {
+      throw ToolError('${p.basename(change.path)} changed after this export. Review the show folder before reverting.');
+    }
+    edits.add(reverse);
+    relativeEdits.add(change.reverse());
+  }
+  return (journalFile: journalFile, raw: raw, destination: canonicalDest, edits: edits, relativeEdits: relativeEdits);
+}
+
+/// Checks whether a queued revert still matches disk before draining.
+String? checkTransferRevert(String settingsFolder, String id) {
+  try {
+    _prepareRevert(settingsFolder, id);
+    return null;
+  } on ToolError catch (error) {
+    return error.message;
+  } on FileSystemException {
+    return 'The exported show folder could not be checked. Review the recovery journal again.';
+  }
+}
+
+/// Reverts an existing-folder export from its external recovery journal.
+TransferApplyResult revertTransferJournal(
+  String settingsFolder,
+  String id, {
+  bool sxOpen = false,
+  void Function(ShowEnv target, String action, List<FileEdit> edits)? recordHistory,
+}) {
+  if (sxOpen) throw ToolError('ShowXpress is open. Close ShowXpress or queue the revert to run after it closes.');
+  final plan = _prepareRevert(settingsFolder, id);
+  applyFileEdits(plan.edits);
+  final updated = {...plan.raw, 'reverted': true, 'revertedAt': DateTime.now().toUtc().toIso8601String()};
+  writeBytesSafely(plan.journalFile.path, gzip.encode(utf8.encode(jsonEncode(updated))));
+  if (plan.relativeEdits.isNotEmpty) {
+    recordHistory?.call(ShowEnv(plan.destination), 'Revert ShowXpress export', plan.relativeEdits);
+  }
+  return TransferApplyResult(message: 'Reverted ${plan.edits.length} file(s) in ${plan.destination}.', journalId: id, journalPath: plan.journalFile.path);
+}
+
+String _resolvedDir(String path) {
+  final dir = Directory(path);
+  if (dir.existsSync()) return dir.resolveSymbolicLinksSync();
+  final parent = p.dirname(path);
+  if (p.equals(parent, path)) return path;
+  return p.join(_resolvedDir(parent), p.basename(path));
+}
+
+Directory _journalFolder(String settingsFolder, {String? ensureOutside}) {
+  final base = _resolvedDir(p.normalize(p.absolute(settingsFolder)));
+  final folder = _resolvedDir(p.join(base, _journalDirName));
+  if (!p.isWithin(base, folder)) throw ToolError('The recovery journal folder points outside SX Studio settings.');
+  if (ensureOutside != null && (p.equals(ensureOutside, folder) || p.isWithin(ensureOutside, folder))) {
+    throw ToolError('Recovery backups must be stored outside the show folder.');
+  }
+  return Directory(folder);
+}
+
+Iterable<File> _journalFiles(Directory folder) => folder
+    .listSync(followLinks: false)
+    .whereType<File>()
+    .where((file) => p.extension(file.path) == '.gz' && _journalIdPattern.hasMatch(p.basenameWithoutExtension(file.path)));
+
+Json _readJournal(File file) => jsonDecode(utf8.decode(gzip.decode(file.readAsBytesSync()))) as Json;
+
+String _newJournalId(DateTime at) {
+  final micros = at.microsecondsSinceEpoch.toString().padLeft(20, '0');
+  final salt = [for (var i = 0; i < 8; i++) _journalRandom.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+  return '$micros-$salt';
+}
+
+void _assertNoInterruptedJournal(Directory journalDir, String dest) {
+  if (!journalDir.existsSync()) return;
+  for (final file in _journalFiles(journalDir)) {
+    final Json raw;
+    try {
+      raw = _readJournal(file);
+    } on Object {
+      continue;
+    }
+    if (raw.boolean('finished') || raw.boolean('reverted') || !p.equals(raw.str('destination'), dest)) continue;
+    final changes = raw.list('changes', FileEdit.fromJson).map((c) => FileEdit(_safeTargetPath(dest, c.path), c.before, c.after)).toList();
+    if (changes.any((e) => !e.current) && changes.any((e) => !e.reverse().current)) {
+      throw ToolError('An earlier export to this show folder did not finish. Inspect or revert recovery journal ${raw.str('id')} before exporting again.');
+    }
+  }
+}
+
+void _pruneJournals(Directory folder, {required String keep}) {
+  final files = _journalFiles(folder).toList()..sort((a, b) => a.path.compareTo(b.path));
+  var count = files.length;
+  for (final file in files) {
+    if (count <= _maxJournals) break;
+    if (file.path == keep) continue;
+    try {
+      file.deleteSync();
+      count--;
+    } on FileSystemException {
+      // Leave pruning retry for the next transfer.
+    }
+  }
+}
+
+String _safeTargetPath(String destination, String relative) {
+  if (p.isAbsolute(relative) || relative.split('/').any((part) => part.isEmpty || part == '.' || part == '..')) {
+    throw ToolError('Export contains an invalid target path: $relative');
+  }
+  if (p.basename(relative).toLowerCase() == _param) throw ToolError('param.ini is never written by export.');
+  final target = p.normalize(p.join(destination, relative));
+  if (!p.isWithin(destination, target)) throw ToolError('Export path escapes the destination show folder.');
+  for (var current = target; !p.equals(current, destination); current = p.dirname(current)) {
+    if (FileSystemEntity.typeSync(current, followLinks: false) == FileSystemEntityType.link) {
+      throw ToolError('Export will not write through a symbolic link: $relative');
+    }
+  }
+  return target;
+}
+
+String _existingShowDestination(String path, List<String> protected) {
+  if (!p.isAbsolute(path.trim())) throw ToolError('Enter a full destination show folder path on the laptop.');
+  final selected = p.normalize(path.trim());
+  if (FileSystemEntity.typeSync(selected, followLinks: false) != FileSystemEntityType.directory) {
+    throw ToolError('Choose an existing ShowXpress show folder.');
+  }
+  final dest = Directory(selected).resolveSymbolicLinksSync();
+  if (!File(p.join(dest, 'Live', 'live.ini')).existsSync()) {
+    throw ToolError('Choose an existing ShowXpress show folder (Live/live.ini not found).');
+  }
+  if (protected.any((root) => p.equals(root, dest) || p.isWithin(root, dest) || p.isWithin(dest, root))) {
+    throw ToolError('Choose a ShowXpress show folder outside SX Studio settings and internal workspace files.');
+  }
+  return dest;
 }
 
 PreparedLook? _bakeMovement(ShowEnv env, String path, Move move, Map<String, int> patch) {
@@ -350,10 +801,10 @@ bool _maps(String key) =>
 
 bool _native(String key) => workspaceFile(key) || key.startsWith('@settings/') || key.toLowerCase().contains('gdtf') || key.toLowerCase().endsWith('.mvr');
 
-bool _protectedFile(String rel) => const {'param.ini', _patch}.contains(p.basename(rel).toLowerCase());
+bool _protectedFile(String rel) => const {_param, _patch}.contains(p.basename(rel).toLowerCase());
 
 String _skipReason(String path) => switch (p.basename(path).toLowerCase()) {
-  'param.ini' => 'Application preferences and remote settings are outside the transfer.',
+  _param => 'Application preferences and remote settings are outside the transfer.',
   _patch => 'ShowXpress patch or placement settings stay with the source.',
   _ when _native(path) => 'Project-specific metadata stays in the source.',
   _ => 'Timeline, media, device mapping or another format outside the supported show files.',

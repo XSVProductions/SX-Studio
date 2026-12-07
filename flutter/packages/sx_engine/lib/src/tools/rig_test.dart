@@ -13,34 +13,42 @@ import '../show/text_files.dart';
 import 'rig.dart';
 
 // RIG TEST: which 140 hangs where tonight. The RIG ID button lights every
-// 140SR in its own look (#1-#8 solid colors, #9-#16 the same colors
-// pulsing). The user taps each truss spot and picks the look seen there.
-// Saving moves every head to its spot in ShowXpress's 2D view
+// 140SR in its own look (#1-#6 solid colors, #7-#12 the same colors
+// pulsing, #13-#18 the same colors through the prism). The user taps each
+// truss spot and picks the look seen there, or drags a head anywhere on the
+// 2D view grid. Saving moves every head to its spot in ShowXpress's 2D view
 // (Editor/2DView/fixtures.ini). Heads that aren't hung go in a block in the
 // middle of the page.
 //
-// Port of `rig_test.ps1`.
+// Port of `rig_test.ps1`. The old one had 8 colors, two of them (light green,
+// sky blue) too close to green and blue to tell apart, and truss spots only.
 
 const _sceneName = 'RIG ID.scex';
 
 /// Tilt 242/48: beams angled down, a bit past the dance floor center.
 const _idTilt = (242, 48);
 
-/// The look each 140 gets, by (number - 1) % 8. Names and swatches are how
-/// each wheel filter really looks on the 140SR.
+/// The color each 140 gets, by (number - 1) % 6. One of each color, none a
+/// shade of another. Names and swatches are how each wheel filter really
+/// looks on the 140SR.
 const _looks = [
   (n: 'White', v: 1, hex: 'ffffff'),
   (n: 'Deep red', v: 5, hex: 'c80000'),
-  (n: 'Light green', v: 41, hex: 'b4ff8c'),
   (n: 'Yellow', v: 9, hex: 'ffee00'),
   (n: 'Green', v: 13, hex: '00c83c'),
-  (n: 'Sky blue', v: 17, hex: '8fdcff'),
   (n: 'Blue', v: 31, hex: '1e3cff'),
   (n: 'Purple', v: 36, hex: 'b030ff'),
 ];
 
+/// Wheel values of the looks before 2.0.28 that only that scene used (light
+/// green, sky blue). A RIG ID scene with one of them is out of date.
+const _oldColors = [41, 17];
+
 /// Shutter value for the pulsing looks (what SLOW STROBE uses on this rig).
 const _flashShutter = 195;
+
+/// 8 facet prism value for the prism looks (the static prism, no rotation).
+const _prismOn = 8;
 
 /// Blinder at the top center of the 2D page, uplight at the bottom center.
 const _centerX = 439;
@@ -61,7 +69,10 @@ final List<RtSlot> rtSlots = [
       ),
 ];
 
-({String n, int v, String hex}) _look(Mover h) => _looks[(h.num - 1) % 8];
+({String n, int v, String hex}) _look(Mover h) => _looks[(h.num - 1) % _looks.length];
+
+/// 0 solid, 1 pulsing, 2 through the prism: the next six heads after each six.
+int _style(Mover h) => ((h.num - 1) ~/ _looks.length) % 3;
 
 /// `Editor/2DView/fixtures.ini`, kept as lines so everything else is written
 /// back as found (byte order mark and line ending too).
@@ -128,12 +139,17 @@ class _TwoD {
   }
 }
 
-/// `rig_test.json`: when Rig Test last saved and whether the middle towers are used.
-({String? saved, bool extra}) _state(ShowEnv env) {
+/// `rig_test.json`: when Rig Test last saved, whether the middle towers are
+/// used, and the heads placed on the grid off the trusses (new in 2.0.28).
+({String? saved, bool extra, List<String> free}) _state(ShowEnv env) {
   final j = readRigStateFile(env.file('rig_test.json'));
-  if (!env.file('rig_test.json').existsSync()) return (saved: null, extra: false);
-  final saved = j?['saved'], extra = j?['extra'];
-  return (saved: saved == null ? '' : '$saved', extra: extra == true || (extra is num && extra != 0) || (extra is String && extra.isNotEmpty));
+  if (!env.file('rig_test.json').existsSync()) return (saved: null, extra: false, free: const []);
+  final saved = j?['saved'], extra = j?['extra'], free = j?['free'];
+  return (
+    saved: saved == null ? '' : '$saved',
+    extra: extra == true || (extra is num && extra != 0) || (extra is String && extra.isNotEmpty),
+    free: free is List ? [for (final f in free) '$f'] : const [],
+  );
 }
 
 List<Mover> _heads(ShowEnv env) {
@@ -151,13 +167,14 @@ int? _setupPage(LiveInfo info) {
   return null;
 }
 
-/// True for a RIG ID scene from before v1.4.10 (amber, a flash that didn't show).
+/// True for an out of date RIG ID scene: from before v1.4.10 (amber, a flash
+/// that didn't show) or before 2.0.28 (light green and sky blue).
 bool _oldScene(ShowEnv env) {
   final f = env.file('scenes/$_sceneName');
   if (!f.existsSync()) return false;
   final t = readText(f.path);
-  final c = RegExp('name="color" value="41"', caseSensitive: false), s = RegExp('name="shutter" value="$_flashShutter"', caseSensitive: false);
-  return !(c.hasMatch(t) && s.hasMatch(t));
+  final s = RegExp('name="shutter" value="$_flashShutter"', caseSensitive: false);
+  return !s.hasMatch(t) || _oldColors.any((v) => RegExp('name="color" value="$v"', caseSensitive: false).hasMatch(t));
 }
 
 RtInstall _installState(ShowEnv env) {
@@ -183,7 +200,7 @@ String _idSceneText(ShowEnv env, List<Mover> heads) {
   b.write('  </Fixtures>\n  <Steps>\n    <Step length="300">\n');
   for (final h in heads) {
     final (pan, tilt) = flip.sentPos(h.id, (22600, _idTilt.$1 * 256 + _idTilt.$2));
-    final flash = h.num > 8;
+    final flash = _style(h) == 1, prism = _style(h) == 2;
     final ch = [
       (0, 'pan', pan ~/ 256, true),
       (1, 'upan', pan % 256, true),
@@ -194,7 +211,7 @@ String _idSceneText(ShowEnv env, List<Mover> heads) {
       (6, 'gobo', 0, false),
       (7, 'gobo#2', 0, false),
       (8, 'gobo_rotate', 0, false),
-      (9, '8 facet prism', 0, false),
+      (9, '8 facet prism', prism ? _prismOn : 0, false),
       (10, 'linear prism', 0, false),
       (13, 'zoom', 243, false),
       (14, 'frost', 0, false),
@@ -231,16 +248,26 @@ Map<String, String> _assigned(_TwoD ini, List<Mover> heads) {
 RtPreview rtPreview(ShowEnv env) {
   final heads = _heads(env);
   final st = _state(env);
-  final assign = _assigned(_TwoD.read(env), heads);
+  final ini = _TwoD.read(env);
+  final assign = _assigned(ini, heads);
   final extraUsed = rtSlots.any((s) => s.extra && assign.containsKey(s.key));
+  final onTruss = assign.values.toSet();
+  final free = <String, RtPlace>{};
+  for (final h in heads) {
+    if (onTruss.contains(h.id) || !st.free.any((f) => psEq(f, h.id))) continue;
+    if (ini.pos(h.name) case (final x, final y)) free[h.id] = RtPlace(x, y);
+  }
   return RtPreview(
     show: env.root,
     saved: st.saved,
     extra: st.extra || extraUsed,
     install: _installState(env),
-    heads: [for (final h in heads) RtHead(id: h.id, num: h.num, label: h.label, look: _look(h).n, hex: _look(h).hex, flash: h.num > 8)],
+    heads: [
+      for (final h in heads) RtHead(id: h.id, num: h.num, label: h.label, look: _look(h).n, hex: _look(h).hex, flash: _style(h) == 1, prism: _style(h) == 2),
+    ],
     slots: rtSlots,
     assign: assign,
+    free: free,
   );
 }
 
@@ -276,10 +303,11 @@ String rtInstall(ShowEnv env) {
 }
 
 /// Saves where each head hangs to the 2D view. [assign] maps slot key
-/// (`tl-l`...) to head id. Returns the report text, which ends with the
-/// `RIGHEADS:` and `SKIPHEADS:` lines the server uses to update Tonight's
-/// Rig and SKIP FLASH.
-String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra}) {
+/// (`tl-l`...) to head id. [free] puts heads anywhere on the 2D view grid
+/// (a third mover on a tower, the stage, a video wall), head id to place.
+/// Returns the report text, which ends with the `RIGHEADS:` and `SKIPHEADS:`
+/// lines the server uses to update Tonight's Rig and SKIP FLASH.
+String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra, Map<String, RtPlace> free = const {}}) {
   final heads = _heads(env);
   final ini = _TwoD.read(env);
   if (env.sxRunning()) {
@@ -299,10 +327,18 @@ String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra}) {
     slotOf[id] = s;
     want[id] = (s.x, s.y);
   }
-  if (slotOf.isEmpty) throw ToolError('Put at least one mover on a truss. NOTHING was changed.');
+  final freeIds = <String>[];
+  for (final MapEntry(key: id, value: at) in free.entries) {
+    final h = byId[id];
+    if (h == null) throw ToolError("Unknown head '$id'. NOTHING was changed.");
+    if (slotOf.containsKey(id)) throw ToolError('${h.label} is in two spots. NOTHING was changed.');
+    freeIds.add(id);
+    want[id] = (at.x.clamp(0, rtGridW), at.y.clamp(0, rtGridD));
+  }
+  if (slotOf.isEmpty && freeIds.isEmpty) throw ToolError('Put at least one mover on a truss. NOTHING was changed.');
 
   // heads not hung: a block in the middle of the page, 4 across, in number order
-  final spare = heads.where((h) => !slotOf.containsKey(h.id)).toList();
+  final spare = heads.where((h) => !want.containsKey(h.id)).toList();
   final cols = spare.isEmpty ? 1 : (spare.length < 4 ? spare.length : 4), rows = (spare.length / 4).ceil();
   final x0 = psRound(503 - cols * 110 / 2), y0 = psRound(346 - rows * 105 / 2);
   for (final (i, h) in spare.indexed) {
@@ -323,6 +359,7 @@ String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra}) {
     }
     final s = slotOf[h.id];
     if (s != null) lines.add('  ${h.label}: ${s.towerName} tower, ${s.side} mover');
+    if (freeIds.contains(h.id)) lines.add('  ${h.label}: on the grid at $xy');
   }
   // blinder and uplight: top and bottom center of the page (their own sections, found by name)
   final header = RegExp(r'^\[(.+)\]\s*$');
@@ -350,7 +387,16 @@ String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra}) {
   } else {
     out.add('  nothing to change in the 2D view');
   }
-  writes.add(env.path('rig_test.json'), psJson({'saved': sortableTime(env.now()), 'extra': extra, 'hung': slotOf.keys.toList()}), bom: false);
+  writes.add(
+    env.path('rig_test.json'),
+    psJson({
+      'saved': sortableTime(env.now()),
+      'extra': extra,
+      'hung': [...slotOf.keys, ...freeIds],
+      if (freeIds.isNotEmpty) 'free': freeIds,
+    }),
+    bom: false,
+  );
   writes.commit();
   out.addAll(lines);
 
@@ -362,8 +408,8 @@ String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra}) {
   ];
   final rigHung = RigState.read(env).hung;
   final h251 = rigHung == null ? all251 : all251.where((id) => rigHung.any((x) => psEq(x, id))).toList();
-  out.add('RIGHEADS: ${[...slotOf.keys, ...h251].join(',')}');
+  out.add('RIGHEADS: ${[...slotOf.keys, ...freeIds, ...h251].join(',')}');
   // SKIP FLASH: these 140s + only the 251s ticked as hung in Tonight's Rig (none if nothing saved there)
-  out.add('SKIPHEADS: ${[...slotOf.keys, if (rigHung != null) ...h251].join(',')}');
+  out.add('SKIPHEADS: ${[...slotOf.keys, ...freeIds, if (rigHung != null) ...h251].join(',')}');
   return out.join('\n');
 }

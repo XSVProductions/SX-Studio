@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_studio/screens/rig/room_grid.dart';
 import 'package:sx_studio/screens/rt/rt_screen.dart';
+import 'package:sx_studio/widgets/sx_widgets.dart';
 
 import 'harness.dart';
 
@@ -79,7 +81,7 @@ void main() {
     await tap(tester, find.textContaining('Bigger event'));
     await _place(tester, 2, 2);
     await tap(tester, find.textContaining('Bigger event'));
-    expect(find.text('Put at least one mover on a truss.'), findsOneWidget);
+    expect(find.text('Put at least one mover on a truss or the grid.'), findsOneWidget);
     expect(barButton<FilledButton>(tester, 'Save to 2D view').onPressed, isNull);
     await finish(tester, app);
   });
@@ -89,6 +91,37 @@ void main() {
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
     await checkReloads(tester, e, app, 'rt', '/api/rt', () => _place(tester, 0, 1));
     expect(find.text('tap to set'), findsNWidgets(12));
+    await finish(tester, app);
+  });
+
+  testWidgets('a head placed anywhere on the 2D view grid saves as a free spot', (tester) async {
+    final e = _engine();
+    final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
+
+    // pick #2 from the not hung list under the grid, then tap the middle of the room
+    await tester.ensureVisible(find.byType(RoomGrid));
+    await tap(tester, find.text('#2').last);
+    expect(find.textContaining('#2 (Blue) picked'), findsOneWidget);
+    await tester.tapAt(tester.getCenter(find.byType(RoomGrid)));
+    await tester.pump();
+    expect(app.dirtyTabs, {'rt'});
+    expect(find.text('Elsewhere on the grid: #2'), findsOneWidget);
+
+    // Not hung takes it off again; placing it once more and saving sends the place
+    await tap(tester, find.widgetWithText(MiniButton, 'Not hung'));
+    expect(find.text('Elsewhere on the grid: #2'), findsNothing);
+    await tap(tester, find.text('#2').last);
+    await tester.tapAt(tester.getCenter(find.byType(RoomGrid)));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(FilledButton, 'Save to 2D view'));
+    expect(e.posts.single.body, {
+      'assign': <String, String>{},
+      'extra': false,
+      'rig': true,
+      'free': [
+        {'id': '2', 'x': 448, 'y': 296},
+      ],
+    });
     await finish(tester, app);
   });
 }

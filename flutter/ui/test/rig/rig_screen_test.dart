@@ -68,39 +68,24 @@ Future<void> _reviewAndSave(WidgetTester tester) async {
 Map<String, Object?> _place(String id, int? x, int? y, {bool hung = true}) => {'id': id, 'label': id, 'x': x, 'y': y, 'h': 9, 'hung': hung};
 
 void main() {
-  testWidgets('room layout: a head placed, raised and moved on the grid saves with the rig', (tester) async {
+  testWidgets('room layout without a linked venue only shows the heads; nothing to save', (tester) async {
     final e = _engine();
     e.gets['/api/rig/places'] = {
       'ok': true,
+      'unlinked': true,
       'heads': [_place('1', 786, 0), _place('2', 896, 0), _place('3', null, null, hung: false), _place('9', 0, 0)],
     };
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
-    expect(find.text('Room layout'), findsOneWidget);
-    expect(find.text('Not on the grid yet:'), findsNothing);
+    expect(find.text('Room layout (SX Studio 3D)'), findsOneWidget);
+    expect(find.textContaining('Link a venue in 3D View'), findsOneWidget);
 
-    // #3 hung tonight but never placed: it waits under the grid until tapped
-    await tap(tester, find.text('#3').first);
-    expect(find.text('Not on the grid yet:'), findsOneWidget);
-    await tap(tester, find.widgetWithText(MiniButton, '#3'));
-    expect(find.text('Not on the grid yet:'), findsNothing);
-    expect(find.text('#3 height'), findsOneWidget);
-    await tap(tester, find.text('9 ft, truss'));
-    await tap(tester, find.text('12 ft, video wall').last);
-
-    // tap #1 on the grid, then tap its new spot a quarter of the way across
+    // tapping a head and a new spot moves nothing: ShowXpress's 2D view is set in Rig Test
     final g = tester.getRect(find.byType(RoomGrid));
     await tester.tapAt(g.topLeft + Offset(g.width * 786 / roomW, 1));
     await tester.pumpAndSettle();
-    expect(find.text('#1 height'), findsOneWidget);
     await tester.tapAt(g.topLeft + Offset(g.width / 4, g.height / 2));
     await tester.pumpAndSettle();
-    expect(app.dirtyTabs, {'rig'});
-
-    await _reviewAndSave(tester);
-    expect(e.posts.single.body['places'], [
-      {'id': '3', 'x': 448, 'y': 296, 'h': 12.0},
-      {'id': '1', 'x': 224, 'y': 296, 'h': 9.0},
-    ]);
+    expect(app.dirtyTabs, isEmpty);
     await finish(tester, app);
   });
 

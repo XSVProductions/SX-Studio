@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
@@ -8,6 +10,40 @@ import 'rig_helpers.dart';
 /// 7's ConvertFrom-Json, which turns it into a date and prints it in the US
 /// format ("11/23/2026 12:17:44"); the port returns it as stored.
 Object? _maskSavedJson(Object? j) => j is Map ? {...j, 'saved': '<masked>'} : j;
+
+/// The RIG ID looks changed in 2.0.28 on purpose (one color of each, then
+/// pulsing, then prism; the old light green and sky blue were too close to
+/// green and blue). So each head's look, which scene counts as out of date,
+/// and the grid places (new) are left out here and tested in
+/// `rig_test_looks_test.dart`. Everything else is still old versus new.
+Object? _maskLooks(Object? j) {
+  if (j is! Map) return j;
+  return {
+    for (final e in j.entries)
+      if (e.key != 'free')
+        e.key: switch (e.key) {
+          'heads' when e.value is List => [
+            for (final h in e.value as List)
+              h is Map
+                  ? {
+                      for (final f in h.entries)
+                        if (!const {'look', 'hex', 'flash', 'prism'}.contains(f.key)) f.key: f.value,
+                    }
+                  : h,
+          ],
+          'install' when e.value is Map => {...e.value as Map, 'old': '<masked>'},
+          _ => e.value,
+        },
+  };
+}
+
+/// The RIG ID scene with each head's color, prism and shutter left out (the
+/// looks, see [_maskLooks]). Its heads, aim and every other channel are compared.
+List<int> _maskSceneLooks(String path, List<int> b) {
+  if (path != 'scenes/RIG ID.scex') return b;
+  final t = utf8.decode(b).replaceAll(RegExp(r'<Channel index="(5|9|16)" [^>]*/>'), '<Channel look/>');
+  return utf8.encode(t);
+}
 
 /// rig_test.json carries the save time, and its `hung` list comes from a
 /// hashtable's keys, so its order changes from run to run. So do the id lists
@@ -20,13 +56,15 @@ final _applyOptions = ParityOptions(
 Map<String, Object> _changes(Map<String, String> assign, {bool extra = false}) => {'assign': assign, 'extra': extra};
 
 void main() {
-  final previewOptions = ParityOptions(rewriteJson: _maskSavedJson);
+  final previewOptions = ParityOptions(rewriteJson: (j) => _maskLooks(_maskSavedJson(j)));
+  final installOptions = ParityOptions(rewriteFile: _maskSceneLooks);
   parityTest('preview', script: 'rig_test.ps1', args: {'Action': 'Preview'}, options: previewOptions, dart: rtPreview);
   parityTest(
     'preview with nothing saved',
     script: 'rig_test.ps1',
     args: {'Action': 'Preview'},
     setup: (env) => deleteFile(env, 'rig_test.json'),
+    options: ParityOptions(rewriteJson: _maskLooks),
     dart: rtPreview,
   );
   parityTest(
@@ -148,8 +186,16 @@ void main() {
     void dropButton(ShowEnv env) =>
         editFile(env, 'Live/live.ini', (t) => t.replaceFirst(RegExp(r'\[page\d+_button\d+\]\r?\n(?:(?!\[)[^\n]*\n)*?name = RIG ID\.scex'), '[x]\nname = gone'));
 
-    parityTest('nothing to change', script: 'rig_test.ps1', args: {'Action': 'Install'}, dart: rtInstall);
-    parityTest('makes the scene', script: 'rig_test.ps1', args: {'Action': 'Install'}, setup: (env) => deleteFile(env, 'scenes/RIG ID.scex'), dart: rtInstall);
+    // "nothing to change" is in rig_test_looks_test.dart: the old tool counts
+    // the 2.0.28 looks as out of date, and the new one the old looks.
+    parityTest(
+      'makes the scene',
+      script: 'rig_test.ps1',
+      args: {'Action': 'Install'},
+      setup: (env) => deleteFile(env, 'scenes/RIG ID.scex'),
+      options: installOptions,
+      dart: rtInstall,
+    );
     parityTest(
       'makes the scene with reversed heads',
       script: 'rig_test.ps1',
@@ -158,6 +204,7 @@ void main() {
         deleteFile(env, 'scenes/RIG ID.scex');
         flipApply(fixedClock(env), {realMovers.first.id: (pan: true, tilt: false), realMovers[1].id: (pan: true, tilt: true)});
       },
+      options: installOptions,
       dart: rtInstall,
     );
     parityTest(
@@ -165,13 +212,19 @@ void main() {
       script: 'rig_test.ps1',
       args: {'Action': 'Install'},
       setup: (env) => editFile(env, 'scenes/RIG ID.scex', (t) => t.replaceAll('value="41"', 'value="26"')),
+      options: installOptions,
       dart: rtInstall,
     );
     parityTest(
       'adds the button',
       script: 'rig_test.ps1',
       args: {'Action': 'Install'},
-      setup: dropButton,
+      setup: (env) {
+        // without the scene too: the two tools disagree on which looks are out of date
+        dropButton(env);
+        deleteFile(env, 'scenes/RIG ID.scex');
+      },
+      options: installOptions,
       dart: (env) {
         final r = rtInstall(env);
         expect(r, contains('added the RIG ID button to the SETUP page'));

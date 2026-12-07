@@ -154,6 +154,9 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// The OS2L port the running player is listening on, or 0 when stopped/off.
   int get os2lPort => running ? _os2lPort : 0;
 
+  /// Non-empty when the running player fell back from a missing network adapter.
+  String get dmxWarning => running ? (_player?.dmxWarning ?? '') : '';
+
   @override
   PlayerStatus? get status {
     final s = _player?.status;
@@ -262,7 +265,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         e.find<PresetPlayer>()?.playerStarted();
         e.find<DropControl>()?.playerStarted(root);
         e.find<PlayerCuesLink>()?.playerStarted();
-        return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
+        if (pl.dmxWarning.isNotEmpty) _setEvent('warn', pl.dmxWarning);
+        return {'ok': true, 'iface': pl.iface, if (pl.dmxWarning.isNotEmpty) 'warning': pl.dmxWarning, 'out': '', 'error': ''};
       } on DmxError catch (err) {
         why = err.message;
         if (why != dmxNotFound && !isRetryableDmxOpenError(err)) break;

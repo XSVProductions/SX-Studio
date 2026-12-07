@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:sx_api/sx_api.dart';
+
 import 'dmx_output.dart';
+import 'net_adapters.dart';
 
 // sACN (ANSI E1.31, "Streaming ACN"): DMX in UDP packets on the network, like
 // Art-Net, and what most newer nodes and network lights take. One data packet
@@ -106,27 +109,54 @@ List<int> sacnCid([String? host]) {
 /// [first] to [first] + [count] - 1, sent to [host] ('' = each universe's
 /// multicast address).
 class SacnDmx implements DmxOutput {
-  SacnDmx._(this.name, this._sock, this._to, this._port, this.first, this.count, this._cid);
+  SacnDmx._(this.name, this._sock, this._to, this._port, this.first, this.count, this._cid, this.boundAddress, this.warning);
 
   /// Opens a UDP socket. Throws [DmxError] when [host] isn't an address or
-  /// the network can't be used.
-  static Future<SacnDmx> open({required String host, required int first, required int count, int port = sacnPort, List<int>? cid}) async {
+  /// the network can't be used. Optional [localAddress] binds to a specific
+  /// IPv4 adapter and selects it for multicast (falling back to Automatic with
+  /// [warning] if missing).
+  static Future<SacnDmx> open({
+    required String host,
+    required int first,
+    required int count,
+    int port = sacnPort,
+    String localAddress = '',
+    List<int>? cid,
+    Future<List<NetworkAdapter>> Function()? listAdapters,
+  }) async {
     final h = host.trim();
     InternetAddress? to;
     if (h.isNotEmpty) {
       to = InternetAddress.tryParse(h);
       if (to == null || to.type != InternetAddressType.IPv4) throw DmxError('$h is not an IP address like 10.0.0.20. Fix it in Settings > DMX output.');
     }
-    final RawDatagramSocket s;
+    final resolved = await resolveLocalAdapter(localAddress, listAdapters: listAdapters);
+    var bound = resolved.bind;
+    var warning = resolved.warning;
+    RawDatagramSocket s;
     try {
-      s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      s = await RawDatagramSocket.bind(bound, 0);
     } on SocketException catch (e) {
-      throw DmxError('sACN could not use the network: ${e.message}');
+      if (bound != InternetAddress.anyIPv4) {
+        try {
+          s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+          bound = InternetAddress.anyIPv4;
+          warning = 'Saved network adapter ${localAddress.trim()} could not be bound; using Automatic.';
+        } on SocketException catch (e2) {
+          throw DmxError('sACN could not use the network: ${e2.message}');
+        }
+      } else {
+        throw DmxError('sACN could not use the network: ${e.message}');
+      }
+    }
+    if (bound != InternetAddress.anyIPv4 && to == null) {
+      setMulticastInterface(s, bound);
     }
     final c = count.clamp(1, 16).toInt();
     final f = first.clamp(1, sacnMaxUniverse - c + 1).toInt();
     final where = h.isEmpty ? 'the network (multicast)' : h;
-    return SacnDmx._('sACN to $where, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c, cid ?? sacnCid());
+    final via = bound == InternetAddress.anyIPv4 ? '' : ' via ${bound.address}';
+    return SacnDmx._('sACN to $where$via, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c, cid ?? sacnCid(), bound, warning);
   }
 
   @override
@@ -137,6 +167,12 @@ class SacnDmx implements DmxOutput {
   final InternetAddress? _to;
   final int _port;
   final List<int> _cid;
+
+  /// The local IPv4 address this socket is bound to (`0.0.0.0` for Automatic).
+  final InternetAddress boundAddress;
+
+  /// Non-empty when a saved local adapter was missing and fell back to Automatic.
+  final String warning;
 
   /// The sACN universe SX Studio's universe 1 goes to, and how many universes are sent.
   final int first, count;

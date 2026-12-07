@@ -1,10 +1,13 @@
-import 'dart:math' as math;
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'package:sx_api/sx_api.dart';
 
 import 'artnet_origins.dart';
 import 'dmx_output.dart';
+import 'net_adapters.dart';
 
 // Art-Net: DMX in UDP packets on the network, to an Art-Net node (a box that
 // turns it into DMX, like a DMXking eDMX) or to lights that take Art-Net
@@ -61,25 +64,45 @@ Uint8List artDmxPacket(Uint8List data, {required int universe, int sequence = 0}
 /// [first] to [first] + [count] - 1, sent to [host] ('' = everyone on the
 /// network, by broadcast).
 class ArtNetDmx implements DmxOutput {
-  ArtNetDmx._(this.name, this._sock, this._to, this._port, this.first, this.count, this._originRelay);
+  ArtNetDmx._(this.name, this._sock, this._to, this._port, this.first, this.count, this._originRelay, this.boundAddress, this.warning);
 
   /// Opens a UDP socket. Throws [DmxError] when [host] isn't an address or
-  /// the network can't be used.
-  static Future<ArtNetDmx> open({required String host, required int first, required int count, int port = artNetPort, SendPort? originRelay}) async {
+  /// the network can't be used. Optional [localAddress] binds to a specific
+  /// IPv4 adapter (falling back to Automatic with [warning] if missing).
+  static Future<ArtNetDmx> open({
+    required String host,
+    required int first,
+    required int count,
+    int port = artNetPort,
+    String localAddress = '',
+    SendPort? originRelay,
+    Future<List<NetworkAdapter>> Function()? listAdapters,
+  }) async {
     final h = host.trim();
-    final InternetAddress to;
-    if (h.isEmpty) {
-      to = InternetAddress('255.255.255.255');
-    } else {
+    InternetAddress? explicitHost;
+    if (h.isNotEmpty) {
       final a = InternetAddress.tryParse(h);
       if (a == null || a.type != InternetAddressType.IPv4) throw DmxError('$h is not an IP address like 2.0.0.10. Fix it in Settings > DMX output.');
-      to = a;
+      explicitHost = a;
     }
-    final RawDatagramSocket s;
+    final resolved = await resolveLocalAdapter(localAddress, listAdapters: listAdapters);
+    var bound = resolved.bind;
+    var warning = resolved.warning;
+    RawDatagramSocket s;
     try {
-      s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: false);
+      s = await RawDatagramSocket.bind(bound, 0, reuseAddress: false);
     } on SocketException catch (e) {
-      throw DmxError('Art-Net could not use the network: ${e.message}');
+      if (bound != InternetAddress.anyIPv4) {
+        try {
+          s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: false);
+          bound = InternetAddress.anyIPv4;
+          warning = 'Saved network adapter ${localAddress.trim()} could not be bound; using Automatic.';
+        } on SocketException catch (e2) {
+          throw DmxError('Art-Net could not use the network: ${e2.message}');
+        }
+      } else {
+        throw DmxError('Art-Net could not use the network: ${e.message}');
+      }
     }
     try {
       await registerArtNetOrigin(originRelay, s.port);
@@ -88,10 +111,12 @@ class ArtNetDmx implements DmxOutput {
       throw DmxError('Art-Net could not register its local source port.');
     }
     s.broadcastEnabled = true;
+    final to = explicitHost ?? (bound == InternetAddress.anyIPv4 ? InternetAddress('255.255.255.255') : subnetBroadcast(bound, resolved.netmask));
     final c = count.clamp(1, 16).toInt();
     final f = first.clamp(0, 0x7FFF - c + 1).toInt();
-    final where = h.isEmpty ? 'the whole network' : h;
-    return ArtNetDmx._('Art-Net to $where, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c, originRelay);
+    final where = h.isEmpty ? (bound == InternetAddress.anyIPv4 ? 'the whole network' : to.address) : h;
+    final via = bound == InternetAddress.anyIPv4 ? '' : ' via ${bound.address}';
+    return ArtNetDmx._('Art-Net to $where$via, universe $f${c > 1 ? ' to ${f + c - 1}' : ''}', s, to, port, f, c, originRelay, bound, warning);
   }
 
   @override
@@ -100,6 +125,15 @@ class ArtNetDmx implements DmxOutput {
   final InternetAddress _to;
   final int _port;
   final SendPort? _originRelay;
+
+  /// The local IPv4 address this socket is bound to (`0.0.0.0` for Automatic).
+  final InternetAddress boundAddress;
+
+  /// The destination IPv4 address packets are sent to.
+  InternetAddress get targetAddress => _to;
+
+  /// Non-empty when a saved local adapter was missing and fell back to Automatic.
+  final String warning;
 
   /// The port-address SX Studio's universe 1 goes to, and how many universes are sent.
   final int first, count;

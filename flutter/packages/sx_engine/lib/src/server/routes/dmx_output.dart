@@ -5,7 +5,9 @@ import 'package:sx_api/sx_api.dart';
 import '../../dmx/default_dmx.dart';
 import '../../dmx/dmx_output.dart';
 import '../../dmx/enttec_pro.dart';
+import '../../dmx/net_adapters.dart';
 import '../../dmx/output_settings.dart';
+import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
 import '../engine.dart';
 
@@ -26,19 +28,31 @@ void registerDmxOutputRoutes(Engine e) {
 
   apply(readDmxOutput(file()));
 
-  DmxOutputInfo info({String message = '', DmxOutputSettings? s, String found = ''}) {
+  Future<DmxOutputInfo> info({String message = '', String warning = '', DmxOutputSettings? s, String found = ''}) async {
+    final current = s ?? readDmxOutput(file());
     List<String> ports;
     try {
       ports = serialPortNames();
     } on Object {
       ports = const [];
     }
-    return DmxOutputInfo(settings: s ?? readDmxOutput(file()), ports: ports, busy: e.dmx.busy, test: test, message: message, found: found);
+    final adapters = await listIpv4Adapters();
+    var warn = warning;
+    if (warn.isEmpty) {
+      warn = e.dmx.live?.warning ?? '';
+      if (warn.isEmpty) warn = e.find<LabPlayer>()?.dmxWarning ?? '';
+      if (warn.isEmpty && (current.kind.usesArtnet || current.kind.usesSacn) && current.netInterface.isNotEmpty) {
+        final addr = InternetAddress.tryParse(current.netInterface);
+        final present = (addr != null && addr.isLoopback) || adapters.any((a) => a.address == current.netInterface);
+        if (!present) warn = 'Saved network adapter ${current.netInterface} was not found; using Automatic.';
+      }
+    }
+    return DmxOutputInfo(settings: current, ports: ports, adapters: adapters, busy: e.dmx.busy, test: test, warning: warn, message: message, found: found);
   }
 
   e.api.get('/api/dmx-output', (req) => info(), phone: false);
 
-  e.api.post('/api/dmx-output/save', (req) {
+  e.api.post('/api/dmx-output/save', (req) async {
     final raw = req.body['settings'];
     if (raw is! Map) throw ToolError('Nothing to save.');
     final s = DmxOutputSettings.fromJson(raw.cast<String, Object?>());
@@ -54,7 +68,7 @@ void registerDmxOutputRoutes(Engine e) {
     );
   }, phone: false);
 
-  e.api.post('/api/dmx-output/find', (req) {
+  e.api.post('/api/dmx-output/find', (req) async {
     if (e.dmx.busy) throw ToolError('SX Studio is sending DMX right now. Stop the SX Player or Live Aim first.');
     final port = findEnttecPort();
     return info(
@@ -70,8 +84,10 @@ void registerDmxOutputRoutes(Engine e) {
     try {
       final out = await openDmx(e.dmx.spec);
       final name = out.name;
+      final warn = dmxWarning(out);
       await out.close();
-      return info(
+      return await info(
+        warning: warn,
         message:
             'Opened $name and closed it again.${s.kind.usesArtnet || s.kind.usesSacn ? ' ${s.kind.usesSacn ? 'sACN' : 'Art-Net'} sends without an answer, so check a light to be sure.' : ''}',
       );

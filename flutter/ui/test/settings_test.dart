@@ -17,6 +17,8 @@ class _Engine {
   _Engine({
     this.phone = false,
     this.dmx = const DmxOutputSettings(),
+    this.adapters = const [],
+    this.dmxWarning = '',
     this.workspace,
     this.studioDevices = const StudioDevices(),
     this.midiInputs = const ['APC mini mk2'],
@@ -26,7 +28,9 @@ class _Engine {
   });
 
   final bool phone;
-  final DmxOutputSettings dmx;
+  DmxOutputSettings dmx;
+  final List<NetworkAdapter> adapters;
+  final String dmxWarning;
   final WorkspaceInfo? workspace;
   StudioDevices studioDevices;
   final List<String> midiInputs;
@@ -70,7 +74,19 @@ class _Engine {
       '/api/gdrive' => const DriveInfo(show: '/shows/Awaaz Lightshow', here: true, found: false, target: '').toJson(),
       '/api/compare' => {'ok': true, 'buttons': <Object>[], 'results': <Object>[]},
       '/api/phone' => phoneInfo(),
-      '/api/dmx-output' => DmxOutputInfo(settings: dmx, ports: const ['COM3'], busy: false, test: false).toJson(),
+      '/api/dmx-output' => DmxOutputInfo(settings: dmx, ports: const ['COM3'], adapters: adapters, warning: dmxWarning, busy: false, test: false).toJson(),
+      '/api/dmx-output/save' => () {
+        dmx = DmxOutputSettings.fromJson((body['settings'] as Map).cast<String, Object?>());
+        return DmxOutputInfo(
+          settings: dmx,
+          ports: const ['COM3'],
+          adapters: adapters,
+          warning: dmxWarning,
+          busy: false,
+          test: false,
+          message: 'Saved.',
+        ).toJson();
+      }(),
       '/api/studio/devices' => StudioDevicesInfo(
         settings: studioDevices,
         midiInputs: midiInputs,
@@ -342,6 +358,32 @@ void main() {
     expect(find.text('MIDI controllers are Windows only for now. OS2L works on Mac and Windows.'), findsOneWidget);
     expect(find.text('MIDI in'), findsNothing);
     expect(find.text('OS2L port'), findsOneWidget);
+  });
+
+  _test('DMX output card lists network adapters for Art-Net/sACN, saves choice, and shows missing-adapter warning', (tester) async {
+    final engine = _Engine(
+      dmx: const DmxOutputSettings(kind: DmxOutputKind.artnet, netInterface: '198.51.100.42'),
+      adapters: const [
+        NetworkAdapter(name: 'Ethernet', address: '192.168.50.10', netmask: '255.255.255.0'),
+        NetworkAdapter(name: 'Wi-Fi', address: '10.0.0.42', netmask: '255.255.0.0'),
+      ],
+      dmxWarning: 'Saved network adapter 198.51.100.42 was not found; using Automatic.',
+    );
+    await _pump(tester, engine);
+    await tester.scrollUntilVisible(find.text('198.51.100.42 (not found)'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('NETWORK ADAPTER'), findsOneWidget);
+    expect(find.text('Saved network adapter 198.51.100.42 was not found; using Automatic.'), findsOneWidget);
+    expect(find.text('198.51.100.42 (not found)'), findsOneWidget);
+
+    await tester.tap(find.text('198.51.100.42 (not found)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ethernet (192.168.50.10)').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Save'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect((engine.posts['/api/dmx-output/save']!.last['settings'] as Map)['netInterface'], '192.168.50.10');
   });
 
   group('pairing screen', () {

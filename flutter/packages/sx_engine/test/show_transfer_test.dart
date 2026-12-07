@@ -263,6 +263,12 @@ title = Blue
         expect(File(p.join(source.path, 'sx_transfer.json')).existsSync(), isFalse);
         expect(File(p.join(source.path, 'scenes', 'RED.scex')).readAsStringSync(), contains('value="180"'));
         expect(File(p.join(source.path, 'scenes', 'BLUE.scex')).existsSync(), isTrue);
+        final mergedLive = File(p.join(source.path, 'Live', 'live.ini')).readAsStringSync();
+        expect(mergedLive, contains('allow_live_mobile = yes'));
+        expect(mergedLive, contains('live_mobile_password = do-not-copy'));
+        expect(mergedLive, contains('[page1_button2]'));
+        expect(mergedLive, contains('trigger_note = 32'));
+        expect(mergedLive, contains('[page1_button5]'));
         expect(hashes(source)['param.ini'], before['param.ini']);
         expect(hashes(source)['fixtures.ini'], before['fixtures.ini']);
 
@@ -404,6 +410,239 @@ title = Blue
       expect(okRevert.ok, isTrue, reason: okRevert.error);
       expect(File(p.join(source.path, 'fixtures.ini')).readAsStringSync(), beforePatch);
       expect(hashes(source)['param.ini'], beforeParam);
+    });
+
+    test('merges Live/live.ini in place keeping triggers, MIDI, OS2L, mobile, section names, and skipping unmergeable pages', () {
+      final dest = Directory(p.join(scratch.path, 'dest_live_merge'));
+      void writeDest(String rel, String text) => File(p.join(dest.path, rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(text);
+      writeDest('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\ngroup = A\r\n');
+      writeDest('fixtures/PAR.txt', 'Channel = dimmer\r\n\r\nChannel = red\r\n');
+      writeDest('Editor/groups.ini', '[groups]\r\nA = Washes\r\n');
+      writeDest('scenes/RED.scex', _scene);
+      writeDest('scenes/GREEN.scex', _sceneBlue);
+      writeDest('scenes/EXTRA.scex', _scene);
+      writeDest('param.ini', 'keep-param-intact');
+      const richLive =
+          '[live]\r\n'
+          'master_faders = 1\r\n'
+          'fader1_midi_device = 0\r\n'
+          'fader1_midi_channel = 1\r\n'
+          'fader1_midi_type = 1\r\n'
+          'fader1_midi_note = 48\r\n'
+          'allow_live_mobile = yes\r\n'
+          'live_mobile_password = keep-secret\r\n'
+          'os2l_enabled = yes\r\n'
+          '[page]\r\n'
+          'number = 1\r\n'
+          '[page1]\r\n'
+          'name = Main\r\n'
+          'swap = yes\r\n'
+          'live_mobile = yes\r\n'
+          'nb_buttons = 3\r\n'
+          '[page1_button1]\r\n'
+          'line = 1\r\n'
+          'column = 1\r\n'
+          'name = RED.scex\r\n'
+          'title = Red\r\n'
+          'trigger_midi_device = 0\r\n'
+          'trigger_midi_channel = 1\r\n'
+          'trigger_midi_type = 0\r\n'
+          'trigger_midi_note = 11\r\n'
+          'trigger_midiout_device = 0\r\n'
+          'trigger_midiout_channel = 7\r\n'
+          'trigger_midiout_type = 0\r\n'
+          'trigger_midiout_note = 11\r\n'
+          'trigger_midiout_data = 3\r\n'
+          'trigger_midiout_data_off = 1\r\n'
+          '[page1_button2]\r\n'
+          'line = 1\r\n'
+          'column = 2\r\n'
+          'name = GREEN.scex\r\n'
+          'title = Green\r\n'
+          'trigger_midi_device = 0\r\n'
+          'trigger_midi_channel = 1\r\n'
+          'trigger_midi_type = 0\r\n'
+          'trigger_midi_note = 12\r\n'
+          'trigger_midiout_note = 12\r\n'
+          'trigger_os2l = green_cue\r\n'
+          '[page1_button3]\r\n'
+          'line = 1\r\n'
+          'column = 3\r\n'
+          'name = EXTRA.scex\r\n'
+          'title = Extra\r\n'
+          'trigger_midi_device = 0\r\n'
+          'trigger_midi_channel = 1\r\n'
+          'trigger_midi_type = 0\r\n'
+          'trigger_midi_note = 13\r\n'
+          'trigger_midiout_note = 13\r\n';
+      writeDest('Live/live.ini', richLive);
+
+      final beforeApcPreview = apcPreview(ShowEnv(dest.path));
+      final beforeApc = beforeApcPreview.pads.map((b) => '${b.sec}:${b.note}:${b.outNote}').toList();
+      final beforeFaders = beforeApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
+
+      // 1. Exact round trip (import -> .sxshow -> export back) keeps live.ini 100% byte-identical.
+      final roundTripShow = p.join(scratch.path, 'RoundTrip.sxshow');
+      final imported = reviewShowTransfer(TransferKind.importShow, dest.path, roundTripShow);
+      imported.apply(imported.report.revision);
+      final roundTripExport = reviewShowTransfer(TransferKind.exportShow, roundTripShow, dest.path, destinationMode: TransferDestination.existing);
+      final rtLive = roundTripExport.report.items.singleWhere((i) => i.path == 'Live/live.ini');
+      expect(rtLive.action, TransferFileAction.unchanged);
+      expect(rtLive.beforeSha, rtLive.afterSha);
+
+      // 2. Modified .sxshow: Red unchanged, Green file changed to GREEN_V2.scex (matched by title),
+      // Extra omitted from source (must NOT be deleted), Blue added as new button.
+      final editedSrc = Directory(p.join(scratch.path, 'edited_live_src'));
+      void writeEdited(String rel, String text) => File(p.join(editedSrc.path, rel))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(text);
+      writeEdited('fixtures.ini', File(p.join(dest.path, 'fixtures.ini')).readAsStringSync());
+      writeEdited('fixtures/PAR.txt', File(p.join(dest.path, 'fixtures', 'PAR.txt')).readAsStringSync());
+      writeEdited('Editor/groups.ini', '[groups]\r\nA = Washes\r\n');
+      writeEdited('scenes/RED.scex', _scene);
+      writeEdited('scenes/GREEN_V2.scex', _sceneBlue);
+      writeEdited('scenes/BLUE.scex', _sceneBlue);
+      writeEdited(
+        'Live/live.ini',
+        '[live]\r\nmaster_faders = 1\r\n[page1]\r\nname = Main\r\nswap = yes\r\nnb_buttons = 3\r\n'
+            '[page1_button1]\r\nname = RED.scex\r\ntitle = Red\r\n'
+            '[page1_button2]\r\nname = GREEN_V2.scex\r\ntitle = Green\r\n'
+            '[page1_button3]\r\nname = BLUE.scex\r\ntitle = Blue\r\n',
+      );
+      final editedShow = p.join(scratch.path, 'EditedMerge.sxshow');
+      final impEdited = reviewShowTransfer(TransferKind.importShow, editedSrc.path, editedShow);
+      impEdited.apply(impEdited.report.revision);
+
+      final mergeReview = reviewShowTransfer(TransferKind.exportShow, editedShow, dest.path, destinationMode: TransferDestination.existing);
+      final mergeLive = mergeReview.report.items.singleWhere((i) => i.path == 'Live/live.ini');
+      expect(mergeLive.action, TransferFileAction.replace);
+      expect(mergeReview.report.items.any((i) => i.path.contains('page1_button1') && i.detail.contains('Unchanged button')), isTrue);
+      expect(mergeReview.report.items.any((i) => i.path.contains('page1_button2') && i.detail.contains('Changed file: GREEN.scex to GREEN_V2.scex')), isTrue);
+      expect(mergeReview.report.items.any((i) => i.path.contains('page1_button3') && i.detail.contains('Left alone, not in the source')), isTrue);
+      expect(mergeReview.report.items.any((i) => i.path.contains('page1_button4') && i.detail.contains('Added button for BLUE.scex')), isTrue);
+
+      final journalDir = p.join(scratch.path, 'journals_merge');
+      mergeReview.apply(mergeReview.report.revision, settingsFolder: journalDir);
+      final afterText = File(p.join(dest.path, 'Live', 'live.ini')).readAsStringSync();
+      expect(afterText, contains('fader1_midi_note = 48'));
+      expect(afterText, contains('allow_live_mobile = yes'));
+      expect(afterText, contains('live_mobile_password = keep-secret'));
+      expect(afterText, contains('os2l_enabled = yes'));
+      expect(afterText, contains('live_mobile = yes'));
+      expect(afterText, contains('swap = yes'));
+      expect(afterText, contains('nb_buttons = 4'));
+      expect(afterText, contains('trigger_os2l = green_cue'));
+      expect(afterText, contains('trigger_midiout_data = 3'));
+      final parsedAfter = LiveInfo.read(ShowEnv(dest.path));
+      expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button1').name, 'RED.scex');
+      expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button2').name, 'GREEN_V2.scex');
+      expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button3').name, 'EXTRA.scex');
+      expect(parsedAfter.buttons.singleWhere((b) => b.sec == 'page1_button4').name, 'BLUE.scex');
+      final afterApcPreview = apcPreview(ShowEnv(dest.path));
+      final afterApc = afterApcPreview.pads.map((b) => '${b.sec}:${b.note}:${b.outNote}').toList();
+      final afterFaders = afterApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
+      expect(afterApc, containsAll(beforeApc));
+      expect(afterFaders, beforeFaders);
+
+      // 3. Unmergeable destination page (ambiguous duplicate buttons on same page) skips Live/live.ini cleanly
+      // while other valid scene updates still apply.
+      writeDest('Live/live.ini', '$richLive[page1_button4]\r\nname = RED.scex\r\ntitle = Red\r\n');
+      File(p.join(dest.path, 'scenes', 'BLUE.scex')).deleteSync();
+      final beforeSkipBytes = File(p.join(dest.path, 'Live', 'live.ini')).readAsBytesSync();
+      final skippedReview = reviewShowTransfer(TransferKind.exportShow, editedShow, dest.path, destinationMode: TransferDestination.existing);
+      final skippedLive = skippedReview.report.items.singleWhere((i) => i.path == 'Live/live.ini');
+      expect(skippedLive.action, TransferFileAction.skipped);
+      expect(skippedLive.detail, contains('could not be merged cleanly'));
+      skippedReview.apply(skippedReview.report.revision, settingsFolder: journalDir);
+      expect(File(p.join(dest.path, 'Live', 'live.ini')).readAsBytesSync(), beforeSkipBytes);
+      expect(File(p.join(dest.path, 'scenes', 'BLUE.scex')).existsSync(), isTrue);
+    });
+
+    test('round trip on a temp copy of the real show preserves live.ini and all trigger/midi/os2l/mobile lines and APC mappings', () {
+      String realPath;
+      try {
+        realPath = findShow();
+      } on ToolError {
+        return; // Real show not installed on this machine (e.g. CI).
+      }
+      final realLive = File(p.join(realPath, 'Live', 'live.ini'));
+      if (!realLive.existsSync()) return;
+
+      // Copy ONLY the real show into a temp folder; never write to realPath.
+      final tempShow = Directory(p.join(scratch.path, 'real_show_copy'));
+      for (final entity in Directory(realPath).listSync(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final rel = p.relative(entity.path, from: realPath);
+        final out = File(p.join(tempShow.path, rel));
+        out.parent.createSync(recursive: true);
+        out.writeAsBytesSync(entity.readAsBytesSync());
+      }
+
+      final origBytes = File(p.join(tempShow.path, 'Live', 'live.ini')).readAsBytesSync();
+      final origLines = const LineSplitter().convert(utf8.decode(origBytes, allowMalformed: true));
+      final localRx = RegExp(r'^\s*(?:trigger_(?!keyboard\s*=)[^=]+|[^=]*(?:midi|os2l)[^=]*|live_mobile[^=]*|allow_live_mobile)\s*=', caseSensitive: false);
+      final origLocalLines = origLines.where(localRx.hasMatch).toList();
+      final origApcPreview = apcPreview(ShowEnv(tempShow.path));
+      final origApc = origApcPreview.pads.map((b) => '${b.sec}:${b.title}:${b.note}:${b.outNote}').toList();
+      final origFaders = origApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
+
+      // 1. Exact round trip: import temp copy to .sxshow, export back into temp copy -> byte-identical live.ini.
+      final sxshowPath = p.join(scratch.path, 'RealRoundTrip.sxshow');
+      final imp = reviewShowTransfer(TransferKind.importShow, tempShow.path, sxshowPath);
+      imp.apply(imp.report.revision);
+      final rtReview = reviewShowTransfer(TransferKind.exportShow, sxshowPath, tempShow.path, destinationMode: TransferDestination.existing);
+      final rtLive = rtReview.report.items.singleWhere((i) => i.path == 'Live/live.ini');
+      expect(rtLive.action, TransferFileAction.unchanged);
+      expect(rtLive.beforeSha, rtLive.afterSha);
+
+      // 2. Add one new scene and one new button on page 1 in the .sxshow, export into temp copy:
+      // zero trigger/midi/os2l/mobile line losses, existing sections kept, new button appended, APC mappings intact, revert restores byte-for-byte.
+      final archive = SxShow.read(sxshowPath).toJson();
+      final raw = Map<String, Object?>.from(archive.obj('raw'));
+      final archiveHashes = Map<String, Object?>.from(archive.obj('hashes'));
+      final newSceneBytes = utf8.encode(_sceneBlue);
+      raw['scenes/E3_MERGE_NEW.scex'] = base64Encode(gzip.encode(newSceneBytes));
+      archiveHashes['scenes/E3_MERGE_NEW.scex'] = fileDigest(newSceneBytes);
+      final stagedLiveIni = utf8.decode(gzip.decode(base64Decode(raw['Live/live.ini']! as String)), allowMalformed: true);
+      final srcEnv = Directory(p.join(scratch.path, 'real_src_edit'))..createSync(recursive: true);
+      File(p.join(srcEnv.path, 'Live', 'live.ini'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(stagedLiveIni);
+      final editIni = LiveIni.read(ShowEnv(srcEnv.path));
+      final p1Btns = LiveInfo.read(ShowEnv(srcEnv.path), editIni).buttons.where((b) => b.page == 1).toList();
+      final nextBtn = p1Btns.fold(0, (m, b) => b.btn > m ? b.btn : m) + 1;
+      final lastSec = p1Btns.isEmpty ? 'page1' : p1Btns.last.sec;
+      final endIdx = editIni.findSection(lastSec)!.$2;
+      editIni.lines.insertAll(endIdx, ['[page1_button$nextBtn]', 'name = E3_MERGE_NEW.scex', 'title = E3 MERGE NEW']);
+      editIni.setKey('page1', 'nb_buttons', '$nextBtn');
+      final editedLiveBytes = utf8.encode(editIni.lines.join(editIni.nl));
+      raw['Live/live.ini'] = base64Encode(gzip.encode(editedLiveBytes));
+      archiveHashes['Live/live.ini'] = fileDigest(editedLiveBytes);
+      archive['raw'] = raw;
+      archive['hashes'] = archiveHashes;
+      File(sxshowPath).writeAsStringSync(jsonEncode(archive));
+
+      final mergeReview = reviewShowTransfer(TransferKind.exportShow, sxshowPath, tempShow.path, destinationMode: TransferDestination.existing);
+      expect(mergeReview.report.items.singleWhere((i) => i.path == 'Live/live.ini').action, TransferFileAction.replace);
+      expect(mergeReview.report.items.any((i) => i.detail.contains('Added button for E3_MERGE_NEW.scex')), isTrue);
+      final journalDir = p.join(scratch.path, 'journals_real_merge');
+      final applied = mergeReview.apply(mergeReview.report.revision, settingsFolder: journalDir);
+
+      final afterBytes = File(p.join(tempShow.path, 'Live', 'live.ini')).readAsBytesSync();
+      final afterLines = const LineSplitter().convert(utf8.decode(afterBytes, allowMalformed: true));
+      final afterLocalLines = afterLines.where(localRx.hasMatch).toList();
+      expect(afterLocalLines, origLocalLines, reason: 'every trigger, midi, os2l and live_mobile line must survive export');
+      final afterApcPreview = apcPreview(ShowEnv(tempShow.path));
+      final afterApc = afterApcPreview.pads.map((b) => '${b.sec}:${b.title}:${b.note}:${b.outNote}').toList();
+      final afterFaders = afterApcPreview.faders.map((f) => '${f.n}:${f.cc}').toList();
+      expect(afterApc, containsAll(origApc));
+      expect(afterFaders, origFaders);
+
+      // Revert restores live.ini byte-for-byte.
+      revertTransferJournal(journalDir, applied.journalId);
+      expect(File(p.join(tempShow.path, 'Live', 'live.ini')).readAsBytesSync(), origBytes);
     });
   });
 }

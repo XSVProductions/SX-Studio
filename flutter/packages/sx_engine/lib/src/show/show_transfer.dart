@@ -307,7 +307,7 @@ ShowTransfer reviewShowTransfer(
       } else {
         final target = baked[found] ?? found;
         reflected[b.sec.toLowerCase()] = p.basename(target);
-        items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.mapped, target));
+        if (!existing) items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.mapped, target));
       }
     }
     _rewriteBoard(board, unsupported, reflected, copy);
@@ -317,6 +317,7 @@ ShowTransfer reviewShowTransfer(
       return _finishExistingExport(
         source: source,
         destination: destination,
+        sourceBoard: LiveInfo.read(env),
         copy: copy,
         items: items,
         sourceHashes: sourceHashes,
@@ -428,6 +429,7 @@ ShowTransfer reviewShowTransfer(
 ShowTransfer _finishExistingExport({
   required String source,
   required String destination,
+  required LiveInfo sourceBoard,
   required Map<String, List<int>> copy,
   required List<TransferItem> items,
   required Map<String, String> sourceHashes,
@@ -469,9 +471,37 @@ ShowTransfer _finishExistingExport({
     );
   }
 
+  // Merge Live/live.ini in place instead of replacing it with _rewriteBoard output,
+  // preserving destination MIDI/OS2L/mobile triggers, page settings, section names,
+  // and any destination buttons not present in the source.
+  final liveTarget = _safeTargetPath(destination, 'Live/live.ini');
+  final liveBeforeBytes = fileBytes(liveTarget);
+  final liveBeforeSha = fileDigest(liveBeforeBytes);
+  _LiveMergeResult? liveMerge;
+  if (copy.containsKey('Live/live.ini') && liveBeforeBytes != null) {
+    final destBoard = LiveInfo.read(ShowEnv(destination));
+    liveMerge = _mergeExistingLiveIni(sourceBoard, destBoard, destination, liveBeforeBytes);
+    items.addAll(liveMerge.buttonItems);
+    if (liveMerge.skippedReason != null) {
+      copy.remove('Live/live.ini');
+      items.add(
+        TransferItem(
+          'Live/live.ini',
+          TransferDisposition.skipped,
+          liveMerge.skippedReason!,
+          action: TransferFileAction.skipped,
+          beforeSha: liveBeforeSha,
+          afterSha: liveBeforeSha,
+        ),
+      );
+    } else {
+      copy['Live/live.ini'] = liveMerge.mergedBytes!;
+    }
+  }
+
   final edits = <FileEdit>[];
   final relativeEdits = <FileEdit>[];
-  final baseTargetHashes = <String, String>{_param: paramSha, _patch: existingPatchSha};
+  final baseTargetHashes = <String, String>{_param: paramSha, _patch: existingPatchSha, 'Live/live.ini': liveBeforeSha};
   for (final key in copy.keys.toList()..sort()) {
     final targetPath = _safeTargetPath(destination, key);
     final beforeBytes = fileBytes(targetPath);
@@ -486,30 +516,44 @@ ShowTransfer _finishExistingExport({
         : TransferFileAction.replace;
     edits.add(FileEdit(targetPath, beforeBytes, afterBytes));
     relativeEdits.add(FileEdit(key, beforeBytes, afterBytes));
-    final baseDetail = switch (key) {
-      _patch => 'Included by explicit opt-in. Replaces fixtures.ini in the show folder. ${patchNotes.join(' ')}'.trim(),
-      'Live/live.ini' => 'Supported Live buttons and page settings. Device triggers and remote access settings are omitted.',
-      _ when key.toLowerCase().endsWith('.gpj') => 'Supported movement, with its editable parameters.',
-      _ => 'Static scene, group or fixture profile file.',
-    };
-    final detail = switch (action) {
-      TransferFileAction.create => 'New file to create. $baseDetail',
-      TransferFileAction.replace => 'Existing file to replace. $baseDetail',
-      TransferFileAction.unchanged => 'Already identical on disk; left alone.',
-      _ => baseDetail,
-    };
+    final String detail;
+    if (key == 'Live/live.ini' && liveMerge != null) {
+      final summary = '${liveMerge.added} added, ${liveMerge.changed} changed, ${liveMerge.unchanged} unchanged, ${liveMerge.leftAlone} left alone';
+      detail = action == TransferFileAction.unchanged
+          ? 'Already identical on disk after merge ($summary); left alone. Destination device triggers, MIDI, OS2L, mobile settings and section names kept.'
+          : 'Merged Live/live.ini ($summary). Destination device triggers, MIDI, OS2L, mobile settings and section names kept.';
+    } else {
+      final baseDetail = switch (key) {
+        _patch => 'Included by explicit opt-in. Replaces fixtures.ini in the show folder. ${patchNotes.join(' ')}'.trim(),
+        'Live/live.ini' => 'Supported Live buttons and page settings.',
+        _ when key.toLowerCase().endsWith('.gpj') => 'Supported movement, with its editable parameters.',
+        _ => 'Static scene, group or fixture profile file.',
+      };
+      detail = switch (action) {
+        TransferFileAction.create => 'New file to create. $baseDetail',
+        TransferFileAction.replace => 'Existing file to replace. $baseDetail',
+        TransferFileAction.unchanged => 'Already identical on disk; left alone.',
+        _ => baseDetail,
+      };
+    }
     items.add(TransferItem(key, TransferDisposition.mapped, detail, action: action, beforeSha: beforeSha, afterSha: afterSha));
   }
   for (final title in ['Effects, cues and hotkeys', 'Player grid and APC banks', '3D models, venue and calibration', 'DMX output and device settings']) {
     items.add(TransferItem(title, TransferDisposition.native, 'Kept with the SX Studio workspace.'));
   }
-  int rank(TransferItem item) => switch (item.action) {
-    TransferFileAction.replace => 0,
-    TransferFileAction.create => 1,
-    TransferFileAction.skipped => 2,
-    TransferFileAction.unchanged => 3,
-    TransferFileAction.none => 4,
-  };
+  int rank(TransferItem item) {
+    if (item.action == TransferFileAction.replace) return 0;
+    if (item.action == TransferFileAction.create) return 1;
+    if (item.action == TransferFileAction.none &&
+        (item.detail.startsWith('Changed file:') || item.detail.startsWith('Updated button') || item.detail.startsWith('Added button'))) {
+      return 2;
+    }
+    if (item.action == TransferFileAction.skipped) return 3;
+    if (item.action == TransferFileAction.none && item.detail.startsWith('Left alone, not in the source')) return 4;
+    if (item.action == TransferFileAction.unchanged) return 5;
+    return 6;
+  }
+
   items.sort((a, b) {
     final byAction = rank(a).compareTo(rank(b));
     return byAction != 0 ? byAction : a.path.toLowerCase().compareTo(b.path.toLowerCase());
@@ -883,6 +927,328 @@ List<String> _checkPatch(SxShow show) {
   return notes.toSet().toList();
 }
 
+/// Exact set of ShowXpress device, MIDI, OS2L, and remote-access lines stripped
+/// by [_rewriteBoard] and preserved in place during existing-folder merges.
+final _localLineRx = RegExp(r'^\s*(?:trigger_(?!keyboard\s*=)[^=]+|[^=]*(?:midi|os2l)[^=]*|live_mobile[^=]*|allow_live_mobile)\s*=', caseSensitive: false);
+
+const _portableButtonKeys = ['masterspeedfader', 'speed', 'bpm_trigger', 'beats', 'trigger_keyboard'];
+
+typedef _LiveMergeResult = ({
+  List<int>? mergedBytes,
+  String? skippedReason,
+  List<TransferItem> buttonItems,
+  int added,
+  int changed,
+  int unchanged,
+  int leftAlone,
+});
+
+_LiveMergeResult _mergeExistingLiveIni(LiveInfo source, LiveInfo dest, String destination, List<int> destBeforeBytes) {
+  _LiveMergeResult skip(String reason) => (mergedBytes: null, skippedReason: reason, buttonItems: const [], added: 0, changed: 0, unchanged: 0, leftAlone: 0);
+
+  // 1. Validate destination live.ini integrity (no duplicate sections, every button has a page header).
+  final seenDestSecs = <String>{};
+  for (final (secName, _) in dest.sections) {
+    final key = secName.trim().toLowerCase();
+    if (!seenDestSecs.add(key)) {
+      return skip('Live/live.ini could not be merged cleanly: duplicate section [$secName] in destination.');
+    }
+  }
+  for (final b in dest.buttons) {
+    if (!dest.pages.containsKey(b.page)) {
+      return skip('Live/live.ini could not be merged cleanly: page ${b.page} header is missing in destination.');
+    }
+  }
+
+  // 2. Map source pages to destination pages (by page number + compatible name, fallback unique name).
+  final sourcePages = <int>{...source.pages.keys, for (final b in source.buttons) b.page}.toList()..sort();
+  final destByName = <String, List<int>>{};
+  for (final entry in dest.pages.entries) {
+    final name = entry.value.trim().toLowerCase();
+    if (name.isNotEmpty) destByName.putIfAbsent(name, () => []).add(entry.key);
+  }
+  final pageMap = <int, int?>{};
+  final usedDestPages = <int>{};
+  for (final sp in sourcePages) {
+    final sName = (source.pages[sp] ?? '').trim();
+    int? target;
+    if (dest.pages.containsKey(sp)) {
+      final dName = (dest.pages[sp] ?? '').trim();
+      if (sName.isEmpty || dName.isEmpty || sName.toLowerCase() == dName.toLowerCase()) {
+        target = sp;
+      } else {
+        final byName = destByName[sName.toLowerCase()] ?? const [];
+        if (byName.length == 1) {
+          target = byName.single;
+        } else {
+          return skip('Live/live.ini could not be merged cleanly: source page $sp ($sName) does not match destination page $sp ($dName).');
+        }
+      }
+    } else if (sName.isNotEmpty) {
+      final byName = destByName[sName.toLowerCase()] ?? const [];
+      if (byName.length == 1) {
+        target = byName.single;
+      } else if (byName.length > 1) {
+        return skip('Live/live.ini could not be merged cleanly: multiple destination pages match $sName.');
+      }
+    }
+    if (target != null && !usedDestPages.add(target)) {
+      return skip('Live/live.ini could not be merged cleanly: multiple source pages map to destination page $target.');
+    }
+    pageMap[sp] = target;
+  }
+
+  // Mutable copy of destination live.ini lines (preserving BOM, line endings, and all non-button sections).
+  final mergedIni = LiveIni.read(ShowEnv(destination));
+  final buttonItems = <TransferItem>[];
+  var added = 0, changed = 0, unchanged = 0, leftAlone = 0;
+
+  List<String> cleanSourceButtonLines(LiveButton s) {
+    final se = source.ini.findSection(s.sec);
+    final out = <String>[];
+    var hasName = false;
+    if (se != null) {
+      for (var i = se.$1 + 1; i < se.$2; i++) {
+        final line = source.ini.lines[i];
+        if (line.trim().isEmpty || _localLineRx.hasMatch(line)) continue;
+        if (RegExp(r'^name\s*=', caseSensitive: false).hasMatch(line)) {
+          out.add('name = ${s.name.trim()}');
+          hasName = true;
+        } else {
+          out.add(line);
+        }
+      }
+    }
+    if (!hasName && s.name.trim().isNotEmpty) out.insert(0, 'name = ${s.name.trim()}');
+    return out;
+  }
+
+  int pageInsertEnd(int dp) {
+    String? lastSec;
+    final btnRx = RegExp('^page${dp}_button(\\d+)\$', caseSensitive: false);
+    final hdrRx = RegExp(r'^\[(.+)\]\s*$');
+    for (final line in mergedIni.lines) {
+      final m = hdrRx.firstMatch(line);
+      if (m == null) continue;
+      final name = m[1]!;
+      if (name.toLowerCase() == 'page$dp' || btnRx.hasMatch(name)) lastSec = name;
+    }
+    if (lastSec != null) {
+      final se = mergedIni.findSection(lastSec);
+      if (se != null) return se.$2;
+    }
+    var end = mergedIni.lines.length;
+    while (end > 0 && mergedIni.lines[end - 1].trim().isEmpty) {
+      end--;
+    }
+    return end;
+  }
+
+  // 3. Merge buttons on each matched page.
+  for (final sp in sourcePages) {
+    final dp = pageMap[sp];
+    if (dp == null) continue;
+    final srcBtns = source.buttons.where((b) => b.page == sp).toList();
+    final destBtns = dest.buttons.where((b) => b.page == dp).toList();
+    final destPageName = (dest.pages[dp] ?? '').trim().isNotEmpty ? dest.pages[dp]!.trim() : 'Page $dp';
+
+    // Reject duplicate source buttons with identical (file, title) on the same page.
+    final seenSrcKeys = <String>{};
+    for (final s in srcBtns) {
+      final sig = '${s.name.trim().toLowerCase()}|${s.title.trim().toLowerCase()}';
+      if (!seenSrcKeys.add(sig)) {
+        return skip('Live/live.ini could not be merged cleanly: source page $sp has duplicate buttons for ${s.name.isNotEmpty ? s.name : s.title}.');
+      }
+    }
+
+    final matchedDest = <String>{};
+    final matchedSrc = <int>{};
+    final pairs = <(LiveButton src, LiveButton dest)>[];
+
+    // Pass 1: Match by scene/movement file name on the page (disambiguate by title if needed).
+    for (var i = 0; i < srcBtns.length; i++) {
+      final s = srcBtns[i];
+      final sFile = s.name.trim().toLowerCase();
+      if (sFile.isEmpty) continue;
+      final cands = [
+        for (final d in destBtns)
+          if (!matchedDest.contains(d.sec.toLowerCase()) && d.name.trim().toLowerCase() == sFile) d,
+      ];
+      if (cands.length == 1) {
+        matchedSrc.add(i);
+        matchedDest.add(cands.single.sec.toLowerCase());
+        pairs.add((s, cands.single));
+      } else if (cands.length > 1) {
+        final sTitle = s.title.trim().toLowerCase();
+        final byTitle = [
+          for (final d in cands)
+            if (d.title.trim().toLowerCase() == sTitle) d,
+        ];
+        if (byTitle.length == 1) {
+          matchedSrc.add(i);
+          matchedDest.add(byTitle.single.sec.toLowerCase());
+          pairs.add((s, byTitle.single));
+        } else {
+          return skip('Live/live.ini could not be merged cleanly: page $dp ($destPageName) has multiple buttons matching ${s.name}.');
+        }
+      }
+    }
+
+    // Pass 2: Fallback match by title for remaining unmatched source buttons (catches changed file).
+    for (var i = 0; i < srcBtns.length; i++) {
+      if (matchedSrc.contains(i)) continue;
+      final s = srcBtns[i];
+      final sTitle = s.title.trim().toLowerCase();
+      if (sTitle.isEmpty) continue;
+      final cands = [
+        for (final d in destBtns)
+          if (!matchedDest.contains(d.sec.toLowerCase()) && d.title.trim().toLowerCase() == sTitle) d,
+      ];
+      if (cands.length == 1) {
+        matchedSrc.add(i);
+        matchedDest.add(cands.single.sec.toLowerCase());
+        pairs.add((s, cands.single));
+      } else if (cands.length > 1) {
+        return skip('Live/live.ini could not be merged cleanly: page $dp ($destPageName) has multiple buttons titled ${s.title}.');
+      }
+    }
+
+    // Update matched buttons in place (keeping destination section name and all device/remote/layout keys).
+    for (final (s, d) in pairs) {
+      var fileChanged = false;
+      var otherChanged = false;
+      final sFile = s.name.trim(), dFile = d.name.trim();
+      if (sFile.isNotEmpty && sFile.toLowerCase() != dFile.toLowerCase()) {
+        mergedIni.setKey(d.sec, 'name', sFile, after: const ['column', 'line']);
+        fileChanged = true;
+      }
+      final sTitle = s.title.trim(), dTitle = d.title.trim();
+      if (sTitle.isNotEmpty && sTitle != dTitle) {
+        mergedIni.setKey(d.sec, 'title', sTitle, after: const ['name']);
+        otherChanged = true;
+      }
+      for (final k in _portableButtonKeys) {
+        final sv = (s.keys[k] ?? '').trim();
+        final dv = (d.keys[k] ?? '').trim();
+        if (sv == dv) continue;
+        if (sv.isNotEmpty) {
+          mergedIni.setKey(d.sec, k, sv, after: const ['masterspeedfader', 'beats', 'bpm_trigger', 'speed', 'color', 'title', 'name']);
+        } else {
+          mergedIni.removeKeys(d.sec, '^${RegExp.escape(k)}\$');
+        }
+        otherChanged = true;
+      }
+      final labelTitle = sTitle.isNotEmpty ? sTitle : (dTitle.isNotEmpty ? dTitle : d.sec);
+      final label = 'Live: $destPageName, ${d.sec} ($labelTitle)';
+      if (fileChanged) {
+        changed++;
+        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Changed file: $dFile to $sFile (kept ${d.sec} and device triggers).'));
+      } else if (otherChanged) {
+        changed++;
+        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Updated button settings (kept ${d.sec} and device triggers).'));
+      } else {
+        unchanged++;
+        buttonItems.add(TransferItem(label, TransferDisposition.mapped, 'Unchanged button ($dFile).'));
+      }
+    }
+
+    // Append unmatched new source buttons at the end of destination page dp.
+    var maxBtn = destBtns.fold(0, (m, b) => b.btn > m ? b.btn : m);
+    final oldNb = int.tryParse((mergedIni.keys('page$dp')['nb_buttons'] ?? '').trim()) ?? 0;
+    if (oldNb > maxBtn) maxBtn = oldNb;
+    var addedOnPage = 0;
+    for (var i = 0; i < srcBtns.length; i++) {
+      if (matchedSrc.contains(i)) continue;
+      final s = srcBtns[i];
+      final nextBtn = ++maxBtn;
+      final newSec = 'page${dp}_button$nextBtn';
+      final insertAt = pageInsertEnd(dp);
+      mergedIni.lines.insertAll(insertAt, ['[$newSec]', ...cleanSourceButtonLines(s)]);
+      added++;
+      addedOnPage++;
+      final labelTitle = s.title.trim().isNotEmpty ? s.title.trim() : newSec;
+      buttonItems.add(TransferItem('Live: $destPageName, $newSec ($labelTitle)', TransferDisposition.mapped, 'Added button for ${s.name.trim()}.'));
+    }
+    if (addedOnPage > 0) {
+      mergedIni.setKey('page$dp', 'nb_buttons', '$maxBtn', after: const ['live_mobile', 'swap', 'name']);
+    }
+
+    // Never delete unmatched destination buttons; report them clearly as left alone.
+    for (final d in destBtns) {
+      if (matchedDest.contains(d.sec.toLowerCase())) continue;
+      leftAlone++;
+      final labelTitle = d.title.trim().isNotEmpty ? d.title.trim() : d.sec;
+      buttonItems.add(TransferItem('Live: $destPageName, ${d.sec} ($labelTitle)', TransferDisposition.mapped, 'Left alone, not in the source.'));
+    }
+  }
+
+  // 4. Destination pages absent from the source stay untouched; list their buttons as left alone.
+  final destPagesSorted = dest.pages.keys.toList()..sort();
+  for (final dp in destPagesSorted) {
+    if (usedDestPages.contains(dp)) continue;
+    final destPageName = (dest.pages[dp] ?? '').trim().isNotEmpty ? dest.pages[dp]!.trim() : 'Page $dp';
+    for (final d in dest.buttons.where((b) => b.page == dp)) {
+      leftAlone++;
+      final labelTitle = d.title.trim().isNotEmpty ? d.title.trim() : d.sec;
+      buttonItems.add(TransferItem('Live: $destPageName, ${d.sec} ($labelTitle)', TransferDisposition.mapped, 'Left alone, not in the source.'));
+    }
+  }
+
+  // 5. Append brand-new source pages at the end of destination live.ini.
+  var maxPage = dest.pages.keys.fold(0, (m, pageNum) => pageNum > m ? pageNum : m);
+  final oldPageCount = int.tryParse((mergedIni.keys('page')['number'] ?? '').trim()) ?? 0;
+  if (oldPageCount > maxPage) maxPage = oldPageCount;
+  var addedPages = 0;
+  for (final sp in sourcePages) {
+    if (pageMap[sp] != null) continue;
+    final srcBtns = source.buttons.where((b) => b.page == sp).toList();
+    if (srcBtns.isEmpty) continue;
+    final newPage = ++maxPage;
+    addedPages++;
+    final pageName = (source.pages[sp] ?? '').trim().isNotEmpty ? source.pages[sp]!.trim() : 'Page $newPage';
+    final srcPageKeys = source.ini.keys('page$sp');
+    var insertAt = mergedIni.lines.length;
+    while (insertAt > 0 && mergedIni.lines[insertAt - 1].trim().isEmpty) {
+      insertAt--;
+    }
+    final newBlock = <String>[
+      '[page$newPage]',
+      'name = $pageName',
+      if ((srcPageKeys['swap'] ?? '').trim().isNotEmpty) 'swap = ${srcPageKeys['swap']!.trim()}',
+      'nb_buttons = ${srcBtns.length}',
+    ];
+    for (var i = 0; i < srcBtns.length; i++) {
+      final s = srcBtns[i];
+      final newSec = 'page${newPage}_button${i + 1}';
+      newBlock.add('[$newSec]');
+      newBlock.addAll(cleanSourceButtonLines(s));
+      added++;
+      final labelTitle = s.title.trim().isNotEmpty ? s.title.trim() : newSec;
+      buttonItems.add(TransferItem('Live: $pageName, $newSec ($labelTitle)', TransferDisposition.mapped, 'Added button for ${s.name.trim()}.'));
+    }
+    mergedIni.lines.insertAll(insertAt, newBlock);
+  }
+  if (addedPages > 0) {
+    if (mergedIni.findSection('page') != null) {
+      mergedIni.setKey('page', 'number', '$maxPage');
+    } else {
+      var insertAt = mergedIni.lines.length;
+      while (insertAt > 0 && mergedIni.lines[insertAt - 1].trim().isEmpty) {
+        insertAt--;
+      }
+      mergedIni.lines.insertAll(insertAt, ['[page]', 'number = $maxPage']);
+    }
+  }
+
+  final mergedBytes = added == 0 && changed == 0
+      ? destBeforeBytes
+      : <int>[
+          if (mergedIni.bom) ...[0xef, 0xbb, 0xbf],
+          ...utf8.encode(mergedIni.lines.join(mergedIni.nl)),
+        ];
+  return (mergedBytes: mergedBytes, skippedReason: null, buttonItems: buttonItems, added: added, changed: changed, unchanged: unchanged, leftAlone: leftAlone);
+}
+
 void _rewriteBoard(LiveInfo source, Set<String> remove, Map<String, String> keep, Map<String, List<int>> copy) {
   final live = source.ini;
   final sections = {for (final s in source.sections) s.$1.toLowerCase(): s.$2};
@@ -898,7 +1264,6 @@ void _rewriteBoard(LiveInfo source, Set<String> remove, Map<String, String> keep
   var current = '';
   final header = RegExp(r'^\[(.+)\]\s*$');
   final page = RegExp(r'^page(\d+)$');
-  final local = RegExp(r'^\s*(?:trigger_(?!keyboard\s*=)[^=]+|[^=]*(?:midi|os2l)[^=]*|live_mobile[^=]*|allow_live_mobile)\s*=', caseSensitive: false);
   for (final line in live.lines) {
     if (header.firstMatch(line) case final m?) {
       current = m[1]!.toLowerCase();
@@ -909,7 +1274,7 @@ void _rewriteBoard(LiveInfo source, Set<String> remove, Map<String, String> keep
       }
       continue;
     }
-    if (remove.contains(current) || local.hasMatch(line)) continue;
+    if (remove.contains(current) || _localLineRx.hasMatch(line)) continue;
     if (page.firstMatch(current) case final pageMatch? when line.startsWith('nb_buttons =')) {
       lines.add('nb_buttons = ${slots[int.parse(pageMatch[1]!)] ?? 0}');
     } else if (keep[current] case final name? when line.startsWith('name =')) {

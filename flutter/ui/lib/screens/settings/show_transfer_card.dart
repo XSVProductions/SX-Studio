@@ -372,7 +372,14 @@ class _TransferDialogState extends State<_TransferDialog> {
           TransferFileAction.replace => Sx.amberText,
           TransferFileAction.unchanged => Sx.dim,
           TransferFileAction.skipped => Sx.dim,
-          TransferFileAction.none => Sx.text2,
+          TransferFileAction.none =>
+            item.detail.startsWith('Added button')
+                ? Sx.green
+                : item.detail.startsWith('Changed file:') || item.detail.startsWith('Updated button')
+                ? Sx.amberText
+                : item.detail.startsWith('Left alone') || item.detail.startsWith('Unchanged button')
+                ? Sx.dim
+                : Sx.text2,
         };
       }
       return item.disposition == TransferDisposition.conflict ? Sx.amberText : Sx.text2;

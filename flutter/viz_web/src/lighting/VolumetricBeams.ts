@@ -458,13 +458,29 @@ void main() {
 // linear prism splits, and shadow atlas occlusion (GLSL3).
 // ---------------------------------------------------------------------------
 const ULTRA_RAYMARCH_VERT = /* glsl */ `
+in vec4 aUltraOriginLen;
+in vec4 aUltraQuat;
+in vec4 aUltraMeta;
+
 out vec3 vWorldPos;
 out vec4 vClipPos;
+flat out int vLightSlot;
+flat out float vLensRadius;
+flat out float vCollimation;
+
+vec3 rotateByQuat( vec3 v, vec4 q ) {
+  vec3 t = 2.0 * cross( q.xyz, v );
+  return v + q.w * t + cross( q.xyz, t );
+}
 
 void main() {
-  vec4 wp = modelMatrix * vec4( position, 1.0 );
-  vWorldPos = wp.xyz;
-  vClipPos = projectionMatrix * viewMatrix * wp;
+  vec3 scaled = vec3( position.xy * aUltraMeta.x, position.z * aUltraOriginLen.w );
+  vec3 worldPos = aUltraOriginLen.xyz + rotateByQuat( scaled, aUltraQuat );
+  vWorldPos = worldPos;
+  vClipPos = projectionMatrix * viewMatrix * vec4( worldPos, 1.0 );
+  vLightSlot = int( floor( aUltraMeta.w + 0.5 ) );
+  vLensRadius = aUltraMeta.y;
+  vCollimation = aUltraMeta.z;
   gl_Position = vClipPos;
 }
 `;
@@ -483,9 +499,6 @@ uniform mat4 uInvProjection;
 uniform mat4 uInvView;
 uniform float uCameraNear;
 uniform float uCameraFar;
-uniform int uLightSlot;
-uniform float uLensRadius;
-uniform float uCollimation;
 uniform float uHaze;
 uniform float uTime;
 uniform vec3 uRoomMin;
@@ -493,6 +506,9 @@ uniform vec3 uRoomMax;
 
 in vec3 vWorldPos;
 in vec4 vClipPos;
+flat in int vLightSlot;
+flat in float vLensRadius;
+flat in float vCollimation;
 out vec4 fragColor;
 
 float hash31( vec3 p ) {
@@ -611,17 +627,17 @@ vec2 intersectConeInterval( vec3 ro, vec3 rd, vec3 apex, vec3 axis, float cosBou
 }
 
 void main() {
-  vec4 t0 = texelFetch( uStageLightState, ivec2( 0, uLightSlot ), 0 );
+  vec4 t0 = texelFetch( uStageLightState, ivec2( 0, vLightSlot ), 0 );
   float intensity = t0.w;
   if ( intensity <= 0.001 || uHaze <= 0.001 ) discard;
 
-  vec4 t1 = texelFetch( uStageLightState, ivec2( 1, uLightSlot ), 0 );
-  vec4 t2 = texelFetch( uStageLightState, ivec2( 2, uLightSlot ), 0 );
-  vec4 t3 = texelFetch( uStageLightState, ivec2( 3, uLightSlot ), 0 );
-  vec4 t4 = texelFetch( uStageLightState, ivec2( 4, uLightSlot ), 0 );
-  vec4 t5 = texelFetch( uStageLightState, ivec2( 5, uLightSlot ), 0 );
-  vec4 t6 = texelFetch( uStageLightState, ivec2( 6, uLightSlot ), 0 );
-  vec4 t7 = texelFetch( uStageLightState, ivec2( 7, uLightSlot ), 0 );
+  vec4 t1 = texelFetch( uStageLightState, ivec2( 1, vLightSlot ), 0 );
+  vec4 t2 = texelFetch( uStageLightState, ivec2( 2, vLightSlot ), 0 );
+  vec4 t3 = texelFetch( uStageLightState, ivec2( 3, vLightSlot ), 0 );
+  vec4 t4 = texelFetch( uStageLightState, ivec2( 4, vLightSlot ), 0 );
+  vec4 t5 = texelFetch( uStageLightState, ivec2( 5, vLightSlot ), 0 );
+  vec4 t6 = texelFetch( uStageLightState, ivec2( 6, vLightSlot ), 0 );
+  vec4 t7 = texelFetch( uStageLightState, ivec2( 7, vLightSlot ), 0 );
 
   vec2 screenUv = ( vClipPos.xy / vClipPos.w ) * 0.5 + 0.5;
   float rawDepth = texture( uSceneDepth, screenUv ).r;
@@ -666,7 +682,7 @@ void main() {
   float boundHalf = min( 1.38, outerHalf + ( prismFacets > 1.5 ? prismSpread : 0.0 ) + 0.015 );
   float cosBound = cos( boundHalf );
   float tanBound = max( tan( boundHalf ), 0.025 );
-  vec3 virtualApex = lPos - beamDir * ( ( uLensRadius + 0.04 ) / tanBound );
+  vec3 virtualApex = lPos - beamDir * ( ( vLensRadius + 0.04 ) / tanBound );
   vec2 coneHit = intersectConeInterval( ro, rd, virtualApex, beamDir, cosBound, tStart, tEnd );
   tStart = max( tStart, coneHit.x );
   tEnd = min( tEnd, coneHit.y );
@@ -684,7 +700,7 @@ void main() {
   phase = mix( 0.26, phase, 0.72 );
 
   float effectiveOuterTan = prismFacets > 1.5 ? tanOuter * 0.80 : tanOuter;
-  float lensR = prismFacets > 1.5 ? uLensRadius * 0.68 : uLensRadius;
+  float lensR = prismFacets > 1.5 ? vLensRadius * 0.68 : vLensRadius;
   float edgeSoftness = clamp( t7.z, 0.0, 1.0 );
   // Velvety optical beam edge: distinct collimated profile (0.76) vs plush wash (0.16), zero plastic rim
   float edgeSharpness = mix( 0.76, 0.16, edgeSoftness );
@@ -790,16 +806,11 @@ void main() {
   }
 
   float hazeCurve = pow( clamp( uHaze, 0.0, 1.0 ), 1.12 );
-  vec3 finalRgb = accum * ( hazeCurve * phase * 0.128 * uCollimation );
+  vec3 finalRgb = accum * ( hazeCurve * phase * 0.128 * vCollimation );
   if ( dot( finalRgb, vec3( 1.0 ) ) <= 0.0002 ) discard;
   fragColor = vec4( finalRgb, 1.0 );
 }
 `;
-
-interface UltraPoolEntry {
-  ultraMesh: THREE.Mesh;
-  ultraMat: THREE.ShaderMaterial;
-}
 
 /**
  * Tiered volumetric beam system:
@@ -809,8 +820,9 @@ interface UltraPoolEntry {
  * - Balanced: 1 instanced draw call for ALL solid haze shafts + true multi-shaft
  *   prism splits + animated 3D volumetric haze noise + gobo streaks + 1 instanced
  *   lens-flare draw call.
- * - Ultra: half-res ray-cone clamped 24-step volumetric raymarcher with physical
- *   lens aperture, mid-air gobos, circular & linear prisms, and depth-occluded shadows.
+ * - Ultra: 1 instanced half-res ray-cone clamped 32-step volumetric raymarcher
+ *   with physical lens aperture, mid-air gobos, circular & linear prisms, and
+ *   shadow atlas occlusion.
  * - Optional lineMode for thin crisp aiming rays.
  */
 export class VolumetricBeams {
@@ -836,7 +848,12 @@ export class VolumetricBeams {
   private readonly attrFlareColorAlpha: THREE.InstancedBufferAttribute;
   private readonly attrFlareDirAngle: THREE.InstancedBufferAttribute;
 
-  private readonly ultraPool: UltraPoolEntry[] = [];
+  private readonly ultraGeo: THREE.InstancedBufferGeometry;
+  private readonly ultraMat: THREE.ShaderMaterial;
+  private readonly ultraMesh: THREE.Mesh;
+  private readonly attrUltraOriginLen: THREE.InstancedBufferAttribute;
+  private readonly attrUltraQuat: THREE.InstancedBufferAttribute;
+  private readonly attrUltraMeta: THREE.InstancedBufferAttribute;
   private readonly closedConeGeo: THREE.BufferGeometry;
   private readonly lineSegments: THREE.LineSegments;
   private readonly linePositions: Float32Array;
@@ -984,44 +1001,62 @@ export class VolumetricBeams {
     this.flareMesh.renderOrder = 25;
     this.group.add(this.flareMesh);
 
-    // Closed bounding cone for Ultra raymarching (top radius 0.25 ensures tight beams enclose lens)
+    // Closed bounding cone for Ultra raymarching (1 instanced draw call for all active beams)
     this.closedConeGeo = this.createClosedBoundingConeGeometry(18);
-    for (let i = 0; i < MAX_STAGE_LIGHTS; i++) {
-      const ultraMat = new THREE.ShaderMaterial({
-        glslVersion: THREE.GLSL3,
-        vertexShader: ULTRA_RAYMARCH_VERT,
-        fragmentShader: ULTRA_RAYMARCH_FRAG,
-        uniforms: {
-          uStageLightState: lightSystem.uniforms.uStageLightState,
-          uGoboAtlas: lightSystem.uniforms.uGoboAtlas,
-          uShadowAtlas: lightSystem.uniforms.uShadowAtlas,
-          uShadowMatrices: lightSystem.uniforms.uShadowMatrices,
-          uShadowsEnabled: lightSystem.uniforms.uShadowsEnabled,
-          uSceneDepth: { value: null },
-          uInvProjection: { value: this.tmpInvProj },
-          uInvView: { value: this.tmpInvView },
-          uCameraNear: { value: 0.1 },
-          uCameraFar: { value: 100 },
-          uLightSlot: { value: i },
-          uLensRadius: { value: 0.075 },
-          uCollimation: { value: 1.0 },
-          uHaze: { value: this.haze },
-          uTime: { value: 0 },
-          uRoomMin: { value: this.roomMin },
-          uRoomMax: { value: this.roomMax },
-        },
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthTest: false,
-        depthWrite: false,
-        side: THREE.BackSide,
-      });
-      const ultraMesh = new THREE.Mesh(this.closedConeGeo, ultraMat);
-      ultraMesh.visible = false;
-      ultraMesh.frustumCulled = false;
-      this.ultraScene.add(ultraMesh);
-      this.ultraPool.push({ ultraMesh, ultraMat });
-    }
+    this.ultraGeo = new THREE.InstancedBufferGeometry();
+    this.ultraGeo.index = this.closedConeGeo.index;
+    this.ultraGeo.attributes.position = this.closedConeGeo.attributes.position;
+    this.ultraGeo.instanceCount = 0;
+
+    this.attrUltraOriginLen = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_STAGE_LIGHTS * 4),
+      4
+    );
+    this.attrUltraQuat = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_STAGE_LIGHTS * 4),
+      4
+    );
+    this.attrUltraMeta = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_STAGE_LIGHTS * 4),
+      4
+    );
+    this.attrUltraOriginLen.setUsage(THREE.DynamicDrawUsage);
+    this.attrUltraQuat.setUsage(THREE.DynamicDrawUsage);
+    this.attrUltraMeta.setUsage(THREE.DynamicDrawUsage);
+    this.ultraGeo.setAttribute('aUltraOriginLen', this.attrUltraOriginLen);
+    this.ultraGeo.setAttribute('aUltraQuat', this.attrUltraQuat);
+    this.ultraGeo.setAttribute('aUltraMeta', this.attrUltraMeta);
+
+    this.ultraMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: ULTRA_RAYMARCH_VERT,
+      fragmentShader: ULTRA_RAYMARCH_FRAG,
+      uniforms: {
+        uStageLightState: lightSystem.uniforms.uStageLightState,
+        uGoboAtlas: lightSystem.uniforms.uGoboAtlas,
+        uShadowAtlas: lightSystem.uniforms.uShadowAtlas,
+        uShadowMatrices: lightSystem.uniforms.uShadowMatrices,
+        uShadowsEnabled: lightSystem.uniforms.uShadowsEnabled,
+        uSceneDepth: { value: null },
+        uInvProjection: { value: this.tmpInvProj },
+        uInvView: { value: this.tmpInvView },
+        uCameraNear: { value: 0.1 },
+        uCameraFar: { value: 100 },
+        uHaze: { value: this.haze },
+        uTime: { value: 0 },
+        uRoomMin: { value: this.roomMin },
+        uRoomMax: { value: this.roomMax },
+      },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.BackSide,
+    });
+    this.ultraMesh = new THREE.Mesh(this.ultraGeo, this.ultraMat);
+    this.ultraMesh.visible = false;
+    this.ultraMesh.frustumCulled = false;
+    this.ultraScene.add(this.ultraMesh);
 
     // Line mode geometry (aiming rays)
     this.linePositions = new Float32Array(MAX_STAGE_LIGHTS * 2 * 3);
@@ -1078,10 +1113,14 @@ export class VolumetricBeams {
     return this.shaftGeo.instanceCount;
   }
 
+  public getLastUltraInstanceCount(): number {
+    return this.ultraGeo.instanceCount;
+  }
+
   /**
-   * Enables the lightweight instanced shafts during the planar floor reflection pass
-   * on Ultra so mirrored volumetric beams reflect cleanly across the dance floor
-   * without running a second raymarch pass.
+   * Enables the lightweight instanced shafts during the planar floor reflection
+   * pass or orthographic quad-view panes on Ultra so beams render cleanly in 1
+   * draw call without running extra raymarch passes.
    */
   public setReflectionPass(active: boolean): void {
     if (this.tier === 'ultra') {
@@ -1100,6 +1139,7 @@ export class VolumetricBeams {
     let lineVerts = 0;
     let shaftCount = 0;
     let flareCount = 0;
+    let ultraCount = 0;
 
     const originLenArr = this.attrOriginLen.array as Float32Array;
     const dirLensArr = this.attrDirLens.array as Float32Array;
@@ -1111,17 +1151,15 @@ export class VolumetricBeams {
     const flarePosArr = this.attrFlarePosScale.array as Float32Array;
     const flareColArr = this.attrFlareColorAlpha.array as Float32Array;
     const flareDirArr = this.attrFlareDirAngle.array as Float32Array;
+    const ultraOriginLenArr = this.attrUltraOriginLen.array as Float32Array;
+    const ultraQuatArr = this.attrUltraQuat.array as Float32Array;
+    const ultraMetaArr = this.attrUltraMeta.array as Float32Array;
 
     const maxRoomLen = Math.min(36.0, this.roomDiagM + 2.5);
     const uplightMaxLen = Math.max(4.6, this.roomMax.y - this.roomMin.y + 1.2);
 
-    for (let i = 0; i < MAX_STAGE_LIGHTS; i++) {
-      const ultraEntry = this.ultraPool[i];
-      if (i >= slots.length) {
-        ultraEntry.ultraMesh.visible = false;
-        continue;
-      }
-
+    const activeCount = Math.min(MAX_STAGE_LIGHTS, slots.length);
+    for (let i = 0; i < activeCount; i++) {
       const slot = slots[i];
       const fx = slot.fixture;
       const isUplight = fx.spec.category === 'uplight';
@@ -1296,7 +1334,7 @@ export class VolumetricBeams {
         flareCount++;
       }
 
-      // Ultra half-res volumetric raymarch bounding cone
+      // Ultra half-res volumetric raymarch bounding cone (packed into 1 instanced draw call)
       if (showUltra && !isPixel) {
         this.tmpQuat.setFromUnitVectors(this.tmpZ, fx.worldDir);
         const prismExtra = hasPrism ? slot.prismSpread : 0;
@@ -1304,23 +1342,35 @@ export class VolumetricBeams {
         const outerRadius = lensR + Math.tan(boundAngle) * beamLen;
         const rUltra = Math.max(outerRadius * 1.08, lensR * 3.0);
 
-        ultraEntry.ultraMesh.visible = true;
+        const off = ultraCount * 4;
         // Start bounding cone 12 cm behind lens so closed frustum strictly encloses the lens aperture
-        ultraEntry.ultraMesh.position
-          .copy(fx.worldPos)
-          .addScaledVector(fx.worldDir, -0.12);
-        ultraEntry.ultraMesh.quaternion.copy(this.tmpQuat);
-        ultraEntry.ultraMesh.scale.set(rUltra, rUltra, beamLen + 0.16);
+        ultraOriginLenArr[off + 0] = fx.worldPos.x - fx.worldDir.x * 0.12;
+        ultraOriginLenArr[off + 1] = fx.worldPos.y - fx.worldDir.y * 0.12;
+        ultraOriginLenArr[off + 2] = fx.worldPos.z - fx.worldDir.z * 0.12;
+        ultraOriginLenArr[off + 3] = beamLen + 0.16;
 
-        const uu = ultraEntry.ultraMat.uniforms;
-        uu.uLightSlot.value = slot.slotIndex;
-        uu.uLensRadius.value = lensR;
-        uu.uCollimation.value = slot.collimationGain;
-        uu.uHaze.value = this.haze;
-        uu.uTime.value = elapsedSec;
-      } else {
-        ultraEntry.ultraMesh.visible = false;
+        ultraQuatArr[off + 0] = this.tmpQuat.x;
+        ultraQuatArr[off + 1] = this.tmpQuat.y;
+        ultraQuatArr[off + 2] = this.tmpQuat.z;
+        ultraQuatArr[off + 3] = this.tmpQuat.w;
+
+        ultraMetaArr[off + 0] = rUltra;
+        ultraMetaArr[off + 1] = lensR;
+        ultraMetaArr[off + 2] = slot.collimationGain;
+        ultraMetaArr[off + 3] = slot.slotIndex;
+        ultraCount++;
       }
+    }
+
+    // Commit instanced Ultra volumetric raymarch buffers (single draw call!)
+    this.ultraGeo.instanceCount = ultraCount;
+    this.ultraMesh.visible = showUltra && ultraCount > 0;
+    if (ultraCount > 0) {
+      this.attrUltraOriginLen.needsUpdate = true;
+      this.attrUltraQuat.needsUpdate = true;
+      this.attrUltraMeta.needsUpdate = true;
+      this.ultraMat.uniforms.uHaze.value = this.haze;
+      this.ultraMat.uniforms.uTime.value = elapsedSec;
     }
 
     // Commit instanced shaft buffers (single draw call!)
@@ -1370,13 +1420,10 @@ export class VolumetricBeams {
     this.tmpInvProj.copy(camera.projectionMatrixInverse);
     this.tmpInvView.copy(camera.matrixWorld);
 
-    for (const entry of this.ultraPool) {
-      if (!entry.ultraMesh.visible) continue;
-      const u = entry.ultraMat.uniforms;
-      u.uSceneDepth.value = sceneDepthTexture;
-      u.uCameraNear.value = camera.near;
-      u.uCameraFar.value = camera.far;
-    }
+    const u = this.ultraMat.uniforms;
+    u.uSceneDepth.value = sceneDepthTexture;
+    u.uCameraNear.value = camera.near;
+    u.uCameraFar.value = camera.far;
 
     const prevTarget = renderer.getRenderTarget();
     const prevClearColor = renderer.getClearColor(new THREE.Color());
@@ -1386,7 +1433,9 @@ export class VolumetricBeams {
     renderer.setViewport(0, 0, target.width, target.height);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, false, false);
-    renderer.render(this.ultraScene, camera);
+    if (this.ultraMesh.visible && this.ultraGeo.instanceCount > 0) {
+      renderer.render(this.ultraScene, camera);
+    }
 
     renderer.setClearColor(prevClearColor, prevClearAlpha);
     renderer.setRenderTarget(prevTarget);
@@ -1398,13 +1447,11 @@ export class VolumetricBeams {
     this.flareGeo.dispose();
     this.flareMat.dispose();
     this.flareTexture.dispose();
+    this.ultraGeo.dispose();
+    this.ultraMat.dispose();
     this.closedConeGeo.dispose();
     this.lineSegments.geometry.dispose();
     (this.lineSegments.material as THREE.Material).dispose();
-    for (const entry of this.ultraPool) {
-      entry.ultraMat.dispose();
-    }
-    this.ultraPool.length = 0;
   }
 
   private createClosedBoundingConeGeometry(

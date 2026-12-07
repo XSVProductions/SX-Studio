@@ -2310,12 +2310,22 @@ class VizApp {
     this.renderer.info.reset();
 
     if (this.lightSystem && this.rig && this.venue && this.beams) {
+      const shadowProxy = this.lightSystem.shadowAtlas.isEnabled()
+        ? this.venue.syncShadowProxy()
+        : null;
       const hideDuringShadow: THREE.Object3D[] = [
         this.beams.group,
         this.rig.group,
         this.venue.getSetupGuidesGroup(),
         ...this.venue.getNonShadowObjects(),
       ];
+      if (shadowProxy) {
+        hideDuringShadow.push(
+          this.venue.getContentGroup(),
+          this.venue.getPeopleGroup()
+        );
+        shadowProxy.visible = true;
+      }
       if (this.floorReflector) {
         hideDuringShadow.push(this.floorReflector.mesh);
       }
@@ -2339,6 +2349,9 @@ class VizApp {
         hideDuringShadow,
         this.lineMode
       );
+      if (shadowProxy) {
+        shadowProxy.visible = false;
+      }
       this.beams.update(this.lightSystem.activeSlots, this.elapsedSec);
       const bounce = computeFloorBounceLight(this.lightSystem.activeSlots);
       this.venue.applyFloorBounce(

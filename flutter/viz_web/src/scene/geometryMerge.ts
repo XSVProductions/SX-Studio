@@ -91,6 +91,58 @@ export function mergeStaticGeometries(
 }
 
 /**
+ * Merges static BufferGeometries into a position-only non-indexed BufferGeometry
+ * for depth-only shadow atlas passes (1 draw call per shadow tile instead of one
+ * per material/structure, with identical depth triangles and 1/3 the vertex memory).
+ */
+export function mergeDepthGeometries(
+  parts: StaticGeometryPart[]
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  const prepared: THREE.BufferGeometry[] = [];
+
+  for (const part of parts) {
+    const src = part.geometry;
+    const owned = part.keepSource ? src.clone() : src;
+    const g = owned.index ? owned.toNonIndexed() : owned;
+    if (g !== owned) {
+      owned.dispose();
+    }
+    if (part.matrix) {
+      g.applyMatrix4(part.matrix);
+    }
+    const pos = g.getAttribute('position');
+    if (pos && pos.count > 0) {
+      prepared.push(g);
+      totalVerts += pos.count;
+    } else {
+      g.dispose();
+    }
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  let offset = 0;
+  for (const g of prepared) {
+    const pos = g.getAttribute('position');
+    const count = pos.count;
+    for (let i = 0; i < count; i++) {
+      const dst3 = (offset + i) * 3;
+      outPos[dst3] = pos.getX(i);
+      outPos[dst3 + 1] = pos.getY(i);
+      outPos[dst3 + 2] = pos.getZ(i);
+    }
+    offset += count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  merged.computeBoundingSphere();
+  merged.computeBoundingBox();
+  return merged;
+}
+
+/**
  * Helper to create a translation/rotation matrix for static part placement.
  */
 export function makePartMatrix(

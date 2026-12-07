@@ -2717,12 +2717,126 @@ runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, 
     assert.ok(venue.getNonShadowObjects().length >= 6);
     const front = venue.getStructureTarget('truss_front');
     assert.ok(front && front.group.userData.hoistGroup);
+
+    // 4. Default people batch into <= 2 InstancedMesh draw calls
+    let peopleMeshes = 0;
+    let instancedPeople = 0;
+    venue.getPeopleGroup().traverse((o) => {
+      if (o.isMesh) {
+        peopleMeshes++;
+        if (o.isInstancedMesh) instancedPeople += o.count;
+      }
+    });
+    assert.ok(peopleMeshes <= 2, `Expected <= 2 people meshes, got ${peopleMeshes}`);
+    assert.equal(instancedPeople, 4, 'Expected all 4 default scale figures instanced');
+
+    // 5. Static shadow-caster proxy merges all visible shadow casters into 1 depth-only mesh and tracks visibility/pose edits
+    const proxyA = venue.syncShadowProxy();
+    assert.ok(proxyA && proxyA.isMesh);
+    assert.equal(proxyA.visible, false);
+    const vertsFull = proxyA.geometry.getAttribute('position').count;
+    assert.ok(vertsFull > 1000);
+    assert.equal(proxyA.geometry.getAttribute('normal'), undefined, 'shadow proxy omits normals to save RAM');
+    assert.equal(venue.syncShadowProxy(), proxyA, 'cached proxy is reused while sceneVersion is unchanged');
+
+    assert.equal(venue.setStructureVisible('truss_front', false), true);
+    const proxyHidden = venue.syncShadowProxy();
+    assert.ok(proxyHidden && proxyHidden !== proxyA);
+    assert.ok(
+      proxyHidden.geometry.getAttribute('position').count < vertsFull,
+      'hiding a truss removes its triangles from the merged shadow proxy'
+    );
+    assert.equal(venue.setStructureVisible('truss_front', true), true);
+    const proxyRestored = venue.syncShadowProxy();
+    assert.equal(proxyRestored.geometry.getAttribute('position').count, vertsFull);
+
+    // Moving a truss with bumpSceneVersion=true rebuilds the shadow proxy
+    const prevPose = venue.updateTrussPose('truss_front', [0, 3.8, 3.6], [0, 0, 0, 1], true);
+    assert.ok(prevPose);
+    const proxyMoved = venue.syncShadowProxy();
+    assert.ok(proxyMoved && proxyMoved !== proxyRestored);
+
     venue.dispose();
   } finally {
     if (prevDoc === undefined) {
       delete globalThis.document;
     } else {
       globalThis.document = prevDoc;
+    }
+  }
+
+  // 6. mergeDepthGeometries outputs position-only world-space triangles
+  const depthMerged = geoMergeMod.mergeDepthGeometries([
+    { geometry: new THREE.BoxGeometry(1, 1, 1), matrix: geoMergeMod.makePartMatrix(3, 0, 0) },
+    { geometry: new THREE.BoxGeometry(1, 1, 1), matrix: geoMergeMod.makePartMatrix(-3, 0, 0) },
+  ]);
+  assert.ok(depthMerged.getAttribute('position').count === 72);
+  assert.equal(depthMerged.getAttribute('normal'), undefined);
+  assert.ok(depthMerged.boundingBox.min.x <= -3.49 && depthMerged.boundingBox.max.x >= 3.49);
+  depthMerged.dispose();
+
+  // 7. Ultra volumetric raymarcher batches all lights into 1 single instanced draw call in ultraScene
+  const prevDocBeams = globalThis.document;
+  const noopBeamsCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createRadialGradient' || prop === 'createLinearGradient') {
+          return () => ({ addColorStop() {} });
+        }
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({
+      width: 128,
+      height: 128,
+      getContext: () => noopBeamsCtx,
+    }),
+  };
+  try {
+    const ls = new stageLightMod.StageLightSystem();
+    const beams = new beamsMod.VolumetricBeams(ls);
+    assert.equal(beams.ultraScene.children.length, 1, 'Ultra volumetric pass must use 1 instanced mesh');
+    beams.setTier('ultra');
+    beams.setHaze(0.6);
+    const dummySlots = [0, 1, 2].map((idx) => ({
+      slotIndex: idx,
+      fixture: {
+        spec: { category: 'moving_head' },
+        worldPos: new THREE.Vector3(idx * 2, 3.5, 0),
+        worldDir: new THREE.Vector3(0, -1, 0),
+        worldRight: new THREE.Vector3(1, 0, 0),
+      },
+      rangeM: 12,
+      prismFacets: 1,
+      prismSpread: 0,
+      prismAngle: 0,
+      prismLinear: false,
+      lensRadiusM: 0.08,
+      intensity: 8,
+      outerAngleRad: 0.2,
+      collimationGain: 1.2,
+      colorA: [1, 0.5, 0.2],
+      colorB: [1, 0.5, 0.2],
+      splitMix: 0,
+      goboSlot: 0,
+      goboAngle: 0,
+      shadowTile: idx,
+      edgeSoftness: 0.2,
+      frost: 0,
+      iris: 1,
+    }));
+    beams.update(dummySlots, 1.0);
+    assert.equal(beams.getLastUltraInstanceCount(), 3, 'All 3 active moving heads packed into 1 instanced Ultra draw');
+    beams.dispose();
+    ls.dispose();
+  } finally {
+    if (prevDocBeams === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocBeams;
     }
   }
 });

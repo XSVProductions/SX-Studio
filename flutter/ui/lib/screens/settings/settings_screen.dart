@@ -5,15 +5,18 @@ import '../../app_state.dart';
 import '../../tabs.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import 'compare_card.dart';
 import 'config_card.dart';
 import 'dmx_output_card.dart';
-import 'fixture_list_card.dart';
-import 'show_file_card.dart';
 import 'drive_card.dart';
+import 'fixture_list_card.dart';
 import 'phone_card.dart';
 import 'settings_bits.dart';
 import 'settings_model.dart';
+import 'show_file_card.dart';
+import 'show_transfer_card.dart';
 import 'update_card.dart';
+import 'workspace_card.dart';
 
 /// Settings (the cogwheel, `#v-settings`): light or dark, the tabs, Google
 /// Drive, phones and tablets, ShowXpress and updates. A phone sees the look,
@@ -62,7 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 4),
                 Text(
                   m.loaded
-                      ? 'Light or dark is set for each device. The tab order is the same on this computer, the phone and the iPad.'
+                      ? 'The theme is set on each device. Tabs are saved for each workspace and shared with paired devices.'
                       : m.error.isEmpty
                       ? 'Reading the settings.'
                       : '',
@@ -72,6 +75,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
+          if (m.loaded && app.workspace != null && !m.phone) const ShowTransferCard(),
           SxCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -89,14 +93,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           if (m.loaded) ...[
+            if (app.workspace != null && !m.phone) const WorkspaceCard(),
             _tabsCard(m),
-            const DriveCard(),
+            if (!app.standalone) const DriveCard(),
+            if (!app.standalone) ...[if (!m.phone) _SxCard(m), const CompareCard()],
             if (!m.phone) ...[
               const PhoneCard(),
-              _SxCard(m),
               const DmxOutputCard(),
-              const ShowFileCard(),
-              fixtureListCard(context, fixtures),
+              if (!app.standalone) const ShowFileCard(),
+              if (app.workspace?.path != '') fixtureListCard(context, fixtures),
               const UpdateCard(),
               const ConfigCard(),
             ],
@@ -135,10 +140,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// page (`namesNow`).
   void _rename(SettingsModel m) {
     final names = <String, String>{};
-    for (final t in tabs) {
-      var v = (_names[t.id]?.text ?? '').replaceAll(RegExp('[<>]'), '').trim();
+    for (final t in m.ordered()) {
+      var v = (_names[t.id]?.text ?? m.nameOf(t)).replaceAll(RegExp('[<>]'), '').trim();
       if (v.length > 24) v = v.substring(0, 24);
-      if (v.isNotEmpty && v != t.name) names[t.id] = v;
+      if (v.isNotEmpty && v != m.defaultNameOf(t)) names[t.id] = v;
     }
     _save(m, SettingsChange(tabOrder: _order(m), tabHidden: _hidden(m), tabNames: names));
   }
@@ -171,7 +176,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SetTitle('Tabs'),
                   const SizedBox(height: 4),
                   Text(
-                    'The tabs are in four menus along the top. Use the arrows to change the order in a menu, and type a new name to rename a tab '
+                    '${m.mode == null ? 'The tabs' : '${m.mode!.label} tabs'} are in the menus along the top. Use the arrows to change the order in a menu, and type a new name to rename a tab '
                     '(Enter to keep it, empty gives it its own name back). Untick a tab to hide it (it leaves the Home page too).',
                     style: Sx.sub,
                   ),
@@ -213,7 +218,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     if (!f.hasFocus && c.text != m.nameOf(t)) c.text = m.nameOf(t);
     final hidden = m.hidden(t);
-    final renamed = m.nameOf(t) != t.name;
+    final defaultName = m.defaultNameOf(t);
+    final renamed = m.nameOf(t) != defaultName;
     final field = OutlineInputBorder(
       borderRadius: BorderRadius.circular(7),
       borderSide: const BorderSide(color: Colors.transparent),
@@ -245,7 +251,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               maxLength: 24,
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: hidden ? Sx.mute : Sx.text),
               decoration: InputDecoration(
-                hintText: t.name,
+                hintText: defaultName,
                 counterText: '',
                 isDense: true,
                 filled: true,
@@ -261,7 +267,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (renamed)
             Padding(
               padding: const EdgeInsets.only(left: 8),
-              child: Text(t.name, style: TextStyle(color: Sx.mute, fontSize: 11.5)),
+              child: Text(defaultName, style: TextStyle(color: Sx.mute, fontSize: 11.5)),
             ),
           const SizedBox(width: 8),
           _Arrow(Icons.arrow_drop_up, 'Move up', first ? null : () => _move(m, i, -1)),

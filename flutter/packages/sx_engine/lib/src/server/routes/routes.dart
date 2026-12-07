@@ -25,6 +25,7 @@ import 'dmx_output.dart';
 import 'drop.dart';
 import 'compare.dart';
 import 'show_file.dart';
+import 'show_transfer.dart';
 import 'fixture_list.dart';
 import 'cues.dart';
 import 'effects.dart';
@@ -62,6 +63,7 @@ void registerRoutes(Engine e) {
   registerDropRoutes(e);
   registerCompareRoutes(e);
   registerShowFileRoutes(e);
+  registerShowTransferRoutes(e);
   registerFixtureListRoutes(e);
   registerEffectsRoutes(e);
   registerPresetRoutes(e);

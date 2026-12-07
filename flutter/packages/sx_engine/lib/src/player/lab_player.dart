@@ -188,7 +188,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     String? sxPath;
     _sxShow = null;
     _sxMasterStamp = null;
-    if (readPlayFromShowFile(e.settingsFolder)) {
+    if (e.workspace.studio || readPlayFromShowFile(e.settingsFolder)) {
       try {
         final (to, show) = _showFileFor(root);
         sxPath = to;
@@ -260,6 +260,12 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// [last] is what was playing when the player is already gone: the status
   /// it sent last.
   Future<Json> handoff({required bool launch, required String why, Map<String, Object?>? last}) async {
+    if (e.workspace.studio) {
+      handOverAt(null);
+      await stop();
+      _setEvent('gone', 'The SX Player stopped.');
+      return {'ok': true};
+    }
     handOverAt(null);
     final titles = <String>[];
     final st = _player?.status ?? last;
@@ -408,8 +414,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         send(ShowFileCommand(s));
         return;
       }
-      if (!sxShowStale(show, env, settings: e.settingsFolder)) return;
-      final s = importSxShow(env, settings: e.settingsFolder)..write(path);
+      if (!sxShowStale(show, env, settings: e.workspace.preferences)) return;
+      final s = importSxShow(env, settings: e.workspace.preferences)..write(path);
       _sxShow = s;
       send(ShowFileCommand(s));
     } on Exception {
@@ -423,6 +429,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// settings folder, made again first when a ShowXpress file changed.
   (String, SxShow) _showFileFor(String root) {
     final env = ShowEnv(root);
+    if (e.workspace.studio) {
+      final path = env.path('.player.sxshow');
+      _sxMasterStamp = null;
+      return (path, ensureSxShow(env, path, settings: e.workspace.preferences));
+    }
     final master = sxMasterPath(root);
     if (File(master).existsSync()) {
       SxShow? s;

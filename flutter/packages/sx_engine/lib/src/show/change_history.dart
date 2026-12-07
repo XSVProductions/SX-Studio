@@ -42,13 +42,14 @@ typedef _BeforeSave = ({ShowEnv show, Map<String, List<int>> files, Map<String, 
 /// Exact changes to the show files, kept in SX Studio's settings. The same
 /// entry points cover queued saves as well as saves made with ShowXpress closed.
 class ShowChangeHistory implements SaveWatcher {
-  ShowChangeHistory(this._show, this.settings, {required this.linkedVenue, int maxEntries = 200, int maxBytes = 150 * 1000 * 1000})
+  ShowChangeHistory(this._show, this.settings, {required this.linkedVenue, this.documentIdentity, int maxEntries = 200, int maxBytes = 150 * 1000 * 1000})
     : _maxEntries = maxEntries,
       _maxBytes = maxBytes;
 
   final ShowEnv Function() _show;
   final String settings;
   final bool Function(ShowEnv) linkedVenue;
+  final String Function(ShowEnv)? documentIdentity;
   final int _maxEntries, _maxBytes;
   final _inFlight = <_BeforeSave>[];
 
@@ -62,7 +63,7 @@ class ShowChangeHistory implements SaveWatcher {
 
   Directory _folder(ShowEnv show) {
     final base = _resolvedDirectory(p.normalize(p.absolute(settings)));
-    final folder = _resolvedDirectory(p.join(base, 'show-history', fileEditRevision(show.root, const [])));
+    final folder = _resolvedDirectory(p.join(base, 'show-history', fileEditRevision(documentIdentity?.call(show) ?? show.root, const [])));
     if (p.equals(show.root, folder) || p.isWithin(show.root, folder)) throw ToolError('Store change history outside the show folder.');
     if (!p.isWithin(base, folder)) {
       throw ToolError('The change history folder points outside SX Studio settings.');

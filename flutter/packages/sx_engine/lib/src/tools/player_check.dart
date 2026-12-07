@@ -42,14 +42,14 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 
 /// The SX Player's lines for the Pre-show Check. [laptop] is null where the
 /// laptop checks don't run (not Windows).
-List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) {
+List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop, {bool studio = false}) {
   final items = <PreItem>[];
   void add(String level, String title, [String detail = '', String advice = '', String group = 'SX Player']) =>
       items.add(PreItem(group: group, level: level, title: title, detail: detail, advice: advice));
 
-  if (f.sxInstalled) {
+  if (!studio && f.sxInstalled) {
     add('ok', 'ShowXpress can take over', "If the SX Player stops and can't start again, SX Studio opens ShowXpress, which carries on with what was playing.");
-  } else {
+  } else if (!studio) {
     add('warn', 'ShowXpress not found', "If the SX Player stops and can't start again, nothing takes over.", 'Install ShowXpress on this laptop.');
   }
 
@@ -58,7 +58,11 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) 
       case FakeDmxSpec():
         add('info', 'The SX Player sends to a test file', 'No lights get anything from it.');
       case EfkDmxSpec():
-        add('ok', 'The SX Player uses the Chauvet interface', 'The one ShowXpress uses. Whether it is plugged in is under Gear.');
+        add(
+          'ok',
+          'The SX Player uses the Chauvet interface',
+          studio ? 'Check the interface and DMX cable before starting playback.' : 'The one ShowXpress uses. Whether it is plugged in is under Gear.',
+        );
       case EnttecProSpec(:final port):
         final set = port.trim();
         if (set.isNotEmpty) {
@@ -89,7 +93,12 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) 
 
   final board = f.buttons;
   if (board == null) {
-    add('warn', "The show's buttons can't be read", 'The SX Player plays the buttons of ShowXpress Live.', 'Open the SX Player tab: it says what is wrong.');
+    add(
+      'warn',
+      "The show's buttons can't be read",
+      studio ? '' : 'The SX Player plays the buttons of ShowXpress Live.',
+      studio ? 'Open the SX Player tab for details.' : 'Open the SX Player tab: it says what is wrong.',
+    );
   } else {
     final missing = <String>[];
     var ready = 0;
@@ -102,7 +111,9 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) 
         }
       }
     }
-    if (missing.isEmpty) {
+    if (studio && ready == 0 && missing.isEmpty) {
+      add('warn', 'No buttons ready to play', '', 'Add scenes to the SX Player layout.');
+    } else if (missing.isEmpty) {
       add('ok', '$ready buttons ready to play');
     } else {
       final names = missing.take(5).join(', ') + (missing.length > 5 ? ' and ${missing.length - 5} more' : '');
@@ -110,7 +121,7 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop) 
         'warn',
         missing.length == 1 ? '1 button has no file' : '${missing.length} buttons have no file',
         names,
-        'The SX Player skips them. The Health Check shows what is missing.',
+        studio ? 'Open the SX Player layout to review these buttons.' : 'The SX Player skips them. The Health Check shows what is missing.',
       );
     }
   }

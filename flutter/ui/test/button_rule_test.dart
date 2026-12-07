@@ -4,8 +4,18 @@ import 'package:sx_studio/theme.dart';
 import 'package:sx_studio/widgets/sx_widgets.dart';
 
 void main() {
-  test('only deleting and removing count as red actions', () {
-    for (final label in ['Delete', 'Delete the page', 'Remove truss', ' delete venue', 'Forget this phone', 'Unpair']) {
+  test('deleting, removing, stopping and discarding count as red actions', () {
+    for (final label in [
+      'Delete',
+      'Delete the page',
+      'Remove truss',
+      ' delete venue',
+      'Forget this phone',
+      'Unpair',
+      'Stop output and switch',
+      'Stop the player',
+      'Discard changes and switch',
+    ]) {
       expect(sxDangerous(label), isTrue, reason: label);
     }
     for (final label in ['Save', 'Quit anyway', 'Close ShowXpress', 'Deleted', 'Keep', 'Reset to normal']) {

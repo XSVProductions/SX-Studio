@@ -15,7 +15,7 @@ import '../engine.dart';
 /// what it hears. New in the Flutter app (the PowerShell app has no such
 /// thing). Phones reach all of it.
 void registerMusicRoutes(Engine e) {
-  File file() => musicSettingsFile(e.settingsFolder);
+  File file() => musicSettingsFile(e.workspace.preferences);
   String? root() {
     try {
       return e.show().root;
@@ -27,6 +27,7 @@ void registerMusicRoutes(Engine e) {
   final runner = MusicRunner(
     settingsFile: file,
     os2lPort: () {
+      if (e.workspace.studio) return 0;
       final r = root();
       return r == null ? 7350 : readOs2lSetup(r).port;
     },
@@ -66,7 +67,7 @@ void registerMusicRoutes(Engine e) {
       status: runner.status(),
       devices: devices,
       canListen: Platform.isWindows,
-      os2lOn: os2l.on || (e.find<PlayerControl>()?.running ?? false),
+      os2lOn: !e.workspace.studio && (os2l.on || (e.find<PlayerControl>()?.running ?? false)),
       os2lPort: os2l.port,
       missing: missing.toSet().toList(),
     );

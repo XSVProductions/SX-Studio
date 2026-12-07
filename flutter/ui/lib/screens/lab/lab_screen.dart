@@ -13,7 +13,6 @@ import '../../widgets/sx_widgets.dart';
 import '../cues/hotkeys.dart';
 import '../drop/drop_card.dart';
 import '../viz/live_viz_dock.dart';
-import 'compare_card.dart';
 import 'hand_later.dart';
 import 'lab_board.dart';
 import 'lab_dialogs.dart';
@@ -392,7 +391,12 @@ class _LabScreenState extends State<LabScreen> {
                   hollow: true,
                 ))
         : (
-            text: "VirtualDJ link off${st.os2lErr.isNotEmpty ? ': ${st.os2lErr}.' : " (OS2L is turned off in ShowXpress's settings)."}",
+            text:
+                "VirtualDJ link off${st.os2lErr.isNotEmpty
+                    ? ': ${st.os2lErr}.'
+                    : _app.standalone
+                    ? '.'
+                    : " (OS2L is turned off in ShowXpress's settings)."}",
             dot: Tone.amber,
             hollow: false,
           );
@@ -639,6 +643,10 @@ class _LabScreenState extends State<LabScreen> {
       _toast(_amber('Aim live, the colour preview or an editor or Looks preview is using the DMX interface. Finish that first.'));
       return;
     }
+    if (_app.standalone && _app.sxOpen) {
+      await showFailure(context, 'Close ShowXpress before starting the SX Player.');
+      return;
+    }
     var carry = const <String>[];
     if (_app.sxOpen) {
       try {
@@ -761,14 +769,15 @@ class _LabScreenState extends State<LabScreen> {
 
   /// Stops the player (lbStop). Asks first while something plays.
   Future<void> _stop() async {
-    final reo = !_phone && _reopen;
+    final reo = !_app.standalone && !_phone && _reopen;
     final st = _st;
     final autoHere = _autoRunning && _app.status?.auto?.target == 'player';
     if ((st != null && st.on.isNotEmpty) || autoHere) {
       final ok = await askUser(
         context,
         'Stop the player?',
-        'The lights go out.${reo ? ' ShowXpress opens again.' : ''}\n\nTo keep the show going, use Hand over to ShowXpress instead.',
+        'The lights go out.${reo ? ' ShowXpress opens again.' : ''}'
+            '${_app.standalone ? '' : '\n\nTo keep the show going, use Hand over to ShowXpress instead.'}',
         'Stop the player',
       );
       if (!ok) return;
@@ -1211,7 +1220,6 @@ class _LabScreenState extends State<LabScreen> {
                   board,
                   ?dock,
                 ],
-                const CompareCard(),
               ],
             );
             if (!_arranging) return body;
@@ -1249,13 +1257,13 @@ class _LabScreenState extends State<LabScreen> {
         SxHeader(
           'SX Player',
           sub:
-              "Plays your show's scenes and movements straight to the DMX interface, with ShowXpress closed. Nothing in the show is changed. "
+              "Plays your show's scenes and movements straight to the DMX interface. "
               'Tap a button to start it, tap again to stop. On a MOVEMENTS page one replaces the other. '
               "A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
               'While it plays, the APC mini pads and speed faders, the keyboard keys, BPM (tap, type or VirtualDJ) and the Auto Show all work.',
           actions: [
             Tooltip(
-              message: "Order, hide and add pages and buttons (only here, ShowXpress's live screen stays as it is)",
+              message: 'Order, hide and add pages and buttons',
               child: MiniButton(
                 _arranging ? 'Editing layout' : 'Edit layout',
                 icon: _arranging ? Icons.check : Icons.swap_vert,
@@ -1280,11 +1288,13 @@ class _LabScreenState extends State<LabScreen> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              'Hand over to ShowXpress stops the player and opens ShowXpress straight away, and ShowXpress carries on with what was playing '
-              '(starting the player does the same the other way round). If the DMX interface gets unplugged the player waits and carries on '
-              "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
-              "The laptop doesn't sleep while the player runs. Scenes, chases and movements were checked against ShowXpress's own DMX output; "
-              "which button wins when two use the same light isn't measured yet.",
+              _app.standalone
+                  ? "If a USB DMX interface is unplugged, the player waits and resumes when it's plugged back in. The laptop stays awake while the player runs."
+                  : 'Hand over to ShowXpress stops the player and opens ShowXpress straight away, and ShowXpress carries on with what was playing '
+                        '(starting the player does the same the other way round). If the DMX interface gets unplugged the player waits and carries on '
+                        "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
+                        "The laptop doesn't sleep while the player runs. Scenes, chases and movements were checked against ShowXpress's own DMX output; "
+                        "which button wins when two use the same light isn't measured yet.",
               style: Sx.sub,
             ),
           ),
@@ -1316,10 +1326,7 @@ class _LabScreenState extends State<LabScreen> {
                 icon: const Icon(Icons.play_arrow, size: 18),
                 label: const Text('Start the player'),
               ),
-              Text(
-                'or just tap a scene below. The player starts and plays it. ShowXpress closes while the player runs (only one program can use the DMX interface).',
-                style: TextStyle(fontSize: 13, color: Sx.dim),
-              ),
+              Text('Or tap a scene below to start the player and play it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
             ],
           ),
           Wrap(
@@ -1374,7 +1381,7 @@ class _LabScreenState extends State<LabScreen> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (!_phone)
+            if (!_app.standalone && !_phone)
               InkWell(
                 onTap: () => setState(() => _reopen = !_reopen),
                 child: Row(
@@ -1392,11 +1399,12 @@ class _LabScreenState extends State<LabScreen> {
                   ],
                 ),
               ),
-            _later(),
-            Tooltip(
-              message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
-              child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
-            ),
+            if (!_app.standalone) _later(),
+            if (!_app.standalone)
+              Tooltip(
+                message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
+                child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
+              ),
             MiniButton('Stop the player', icon: Icons.stop, danger: true, onPressed: _stop),
           ],
         ),
@@ -1556,7 +1564,8 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ),
         ),
-        if (p.page.custom) const Tooltip(message: 'Only in the SX Player, not in ShowXpress', child: _Tag('SX PLAYER')),
+        if (p.page.custom)
+          Tooltip(message: _app.standalone ? 'Custom page in the SX Player' : 'Only in the SX Player, not in ShowXpress', child: const _Tag('SX PLAYER')),
         ValueListenableBuilder(
           valueListenable: _live.pageOn(id),
           builder: (context, n, _) => n == 0

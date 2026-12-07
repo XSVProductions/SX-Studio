@@ -10,7 +10,7 @@ import '../../widgets/sx_widgets.dart';
 /// Which buttons a comparison tests.
 enum CompareSet { playable, everything, different, picked }
 
-/// The output comparison, at the foot of the SX Player tab: does the SX
+/// The output comparison in ShowXpress settings: does the SX
 /// Player send what ShowXpress sends? SX Studio presses each button in
 /// ShowXpress, records the Art-Net it sends, plays the same button on the SX
 /// Player and compares them channel by channel. New in the Flutter app.
@@ -51,9 +51,10 @@ class _CompareCardState extends State<CompareCard> {
   }
 
   Future<void> _load({bool quiet = false}) async {
-    if (_busy && quiet) return;
+    final app = AppScope.read(context);
+    if (app.standalone || (_busy && quiet)) return;
     try {
-      final i = await AppScope.read(context).client.compareInfo();
+      final i = await app.client.compareInfo();
       if (!mounted) return;
       setState(() {
         _info = i;

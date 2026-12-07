@@ -29,6 +29,7 @@ import 'queue.dart';
 import 'queue_guard.dart';
 import 'routes/gdrive.dart';
 import 'routes/routes.dart';
+import 'workspace.dart';
 
 /// The version this build of SX Studio reports, and compares with GitHub's
 /// newest release.
@@ -108,6 +109,8 @@ class Engine {
   final SxApp sx;
   final api = Api();
   late final SaveQueue queue;
+  late final workspace = WorkspaceHub(this);
+  int saving = 0;
 
   /// Set while someone aims live or the SX Player starts, so the queue does
   /// not reopen ShowXpress under them. The old server's `$liveHold`.
@@ -118,6 +121,16 @@ class Engine {
 
   /// Runs a POST route, with every [saveWatchers] told before and after.
   Future<Json> runSave(ApiRoute route, ApiRequest req) async {
+    final project = _projectWrites(route.path) ? workspace.project : null;
+    final Map<String, List<int>>? snapshot;
+    try {
+      snapshot = project?.beforeSave();
+    } on ToolError catch (error) {
+      return {'ok': false, 'error': error.message};
+    } on FileSystemException {
+      return {'ok': false, 'error': 'The standalone show could not be checked.'};
+    }
+    saving++;
     final tokens = [
       for (final w in saveWatchers)
         () {
@@ -130,7 +143,15 @@ class Engine {
         }(),
     ];
     try {
-      return await runRoute(route, req);
+      final result = await runRoute(route, req);
+      if (snapshot != null) {
+        try {
+          project!.save(snapshot);
+        } on ToolError catch (error) {
+          return {'ok': false, 'error': error.message};
+        }
+      }
+      return result;
     } finally {
       for (var i = 0; i < tokens.length; i++) {
         try {
@@ -139,6 +160,7 @@ class Engine {
           stderr.writeln('save watcher failed after ${route.path}: $e\n$st');
         }
       }
+      saving--;
     }
   }
 
@@ -178,7 +200,7 @@ class Engine {
   String phoneError = '';
 
   /// The show to work on. Throws `ToolError` when there is none.
-  ShowEnv show() => ShowEnv(config.showPath ?? findShow(), sxRunning: () => sx.running);
+  ShowEnv show() => workspace.show();
 
   /// The loopback port the laptop's UI uses.
   int get port => _server!.port;
@@ -187,9 +209,11 @@ class Engine {
   int? get phonePort => _phoneServer?.port;
 
   Future<void> start() async {
+    workspace.restore();
     _server = await shelf_io.serve(_withWeb((req) => _handle(req, fromPhone: false), fromPhone: false), InternetAddress.loopbackIPv4, config.port);
     if (phones.on) await setPhoneListener(true);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (workspace.switching) return;
       queue.step();
       find<Apc40Runner>()?.step();
       find<DropControl>()?.step();
@@ -239,6 +263,7 @@ class Engine {
       await fn();
     }
     await dmx.stopAll();
+    workspace.close();
     dmx.artNetOrigins.close();
     await _phoneServer?.close(force: true);
     await _server?.close(force: true);
@@ -358,9 +383,26 @@ class Engine {
       }
       if (path == '/api/viz/aim') body = {...body, 'venueId': window.venueId, 'rigId': window.rigId};
     }
+    final revision = req.headers['x-sx-workspace'];
+    final stale = revision != null && revision != workspace.revision;
+    if (path != '/api/sx' && (stale || workspace.switching)) {
+      return _json({'ok': false, 'error': 'The workspace changed. Reopen this screen and try again.'}, 409);
+    }
+    if (workspace.studio && _legacyAction(path)) {
+      return _json({'ok': false, 'error': 'This action belongs to the ShowXpress workspace.'}, 409);
+    }
+    if (!workspace.studio && (workspace.scoped || revision != null) && _studioAction(path)) {
+      return _json({'ok': false, 'error': 'This action belongs to the SX Studio workspace.'}, 409);
+    }
+    if (req.method == 'POST' && workspace.scoped && revision == null && window == null && !_sharedAction(path)) {
+      return _json({'ok': false, 'error': 'Open the current workspace before changing this show.'}, 409);
+    }
+    if (workspace.project != null && _projectWrites(path) && saving != 0) {
+      return _json({'ok': false, 'error': 'Wait for the current standalone save.'}, 409);
+    }
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.
-    if (route.queue != null && psTruthy(body['queue']) && sx.running) {
+    if (route.queue != null && psTruthy(body['queue']) && !workspace.studio && sx.running) {
       try {
         return _json(queue.add(route, body, query: req.url.queryParameters, fromPhone: fromPhone));
       } on ToolError catch (error) {
@@ -409,6 +451,71 @@ class Engine {
 
   Response _text(int status, String text) => Response(status, body: text, headers: {'content-type': 'text/plain', 'cache-control': 'no-store'});
 }
+
+bool _projectWrites(String path) => const {
+  '/api/auto/save',
+  '/api/presets/save',
+  '/api/presets/delete',
+  '/api/presets/starters',
+  '/api/drop/save',
+  '/api/fixtures/address',
+  '/api/fixtures/add',
+  '/api/fixtures/add-library',
+  '/api/fixtures/remove',
+  '/api/show-history/undo',
+  '/api/scene/save',
+  '/api/scene/revert',
+  '/api/viz/venue/save',
+  '/api/viz/mvr/import',
+  '/api/scene/policy',
+}.contains(path);
+
+bool _legacyAction(String path) =>
+    !const {'/api/rig/layout/linked', '/api/rig/layout/connect'}.contains(path) &&
+    (const [
+          '/api/aim/',
+          '/api/rig/',
+          '/api/rt/',
+          '/api/color/',
+          '/api/speed/',
+          '/api/skip/',
+          '/api/apc/',
+          '/api/gdrive/',
+          '/api/compare/',
+          '/api/health/',
+          '/api/show-file/',
+          '/api/remote/',
+          '/api/presets/showxpress/',
+          '/api/looks/',
+          '/api/move/',
+        ].any(path.startsWith) ||
+        const {
+          '/api/aim',
+          '/api/apply',
+          '/api/home',
+          '/api/rig',
+          '/api/rt',
+          '/api/color',
+          '/api/speed',
+          '/api/skip',
+          '/api/apc',
+          '/api/gdrive',
+          '/api/compare',
+          '/api/health',
+          '/api/move',
+          '/api/moves',
+          '/api/show-file',
+          '/api/remote',
+          '/api/sx/launch',
+          '/api/sx/close',
+          '/api/lab/handoff',
+          '/api/lab/snap',
+          '/api/lab/handat',
+        }.contains(path));
+
+bool _sharedAction(String path) => const ['/api/workspace/', '/api/phone/', '/api/update/'].any(path.startsWith);
+
+bool _studioAction(String path) => const ['/api/lab', '/api/effects', '/api/cues', '/api/presets/preview', '/api/presets/capture-playing'].any(path.startsWith);
 
 /// Runs a route's handler and turns whatever happens into a JSON object.
 Future<Json> runRoute(ApiRoute route, ApiRequest req) async {

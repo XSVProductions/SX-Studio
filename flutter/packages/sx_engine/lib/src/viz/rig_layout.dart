@@ -23,9 +23,10 @@ const _foot = .3048;
 /// only read here, to place heads the first time a venue is linked. The link
 /// is stored in SX Studio settings.
 class VizRigLayout {
-  VizRigLayout(this.venues, this.settings, this.patch);
+  VizRigLayout(this.venues, this.settings, this.patch, {this.documentIdentity});
 
   final VizVenueStore venues;
+  final String Function(ShowEnv)? documentIdentity;
   final String settings;
   final VizPatch Function() patch;
 
@@ -104,7 +105,7 @@ class VizRigLayout {
   }
 
   File _link(ShowEnv env) {
-    final key = sha256.convert(utf8.encode(env.root));
+    final key = sha256.convert(utf8.encode(documentIdentity?.call(env) ?? env.root));
     return File(p.join(settings, 'viz', 'rig-layout', '$key.json'));
   }
 

@@ -80,7 +80,8 @@ class Script {
   /// When set, `/api/lab/cmd` waits for it before answering.
   Completer<Json>? cmdGate;
 
-  /// Every POST, as (path, body).
+  /// Every GET path and every POST as (path, body).
+  final gets = <String>[];
   final posts = <(String, Json)>[];
 
   List<Json> get cmds => [
@@ -90,6 +91,7 @@ class Script {
 
   Future<http.Response> answer(http.Request r) async {
     final body = r.method == 'POST' && r.body.isNotEmpty ? decode(r.body) : <String, Object?>{};
+    if (r.method == 'GET') gets.add(r.url.path);
     if (r.method == 'POST') posts.add((r.url.path, body));
     Json j;
     switch (r.url.path) {

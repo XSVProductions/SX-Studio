@@ -149,13 +149,22 @@ Map<int, List<int>> _masters(ShowEnv env, LookRig rig, ModelCaps? Function(Strin
 
 /// The Effects tab's state and the link to the player.
 class EffectsControl implements PlayerEffectsLink {
-  EffectsControl({required this.show, required this.settingsFolder, required this.player}) {
+  EffectsControl({required this.show, required String settingsFolder, required this.player, this.workspaceSettings}) : _settingsFolder = settingsFolder {
+    reloadWorkspace();
+  }
+
+  /// Reloads the configured effects and invalidates the fixture group cache.
+  void reloadWorkspace() {
+    _next = fxLegacySlotCount + 1;
+    _rigKey = '';
     _slots = _read();
   }
 
   /// The show. Throws `ToolError` when there is none.
   final ShowEnv Function() show;
-  final String settingsFolder;
+  final String _settingsFolder;
+  final String Function()? workspaceSettings;
+  String get settingsFolder => workspaceSettings?.call() ?? _settingsFolder;
 
   /// The SX Player, or null when the area isn't there.
   final PlayerControl? Function() player;

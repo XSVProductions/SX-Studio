@@ -171,4 +171,73 @@ void main() {
       expect(() => preshowFix(l, 'reboot'), throwsA(isA<ToolError>()));
     });
   });
+
+  group('studio mode', () {
+    test('preshowCheck and playerCheck omit ShowXpress, Rig Test, aim and Drive checks', () {
+      final env = _show();
+      final laptop = FakeLaptop(const LaptopFacts(power: (line: 'Online', percent: 100, hasBattery: false), sleepAc: 0, usbSuspendAc: 0, rebootPending: false));
+      final report = preshowCheck(env, laptop, project: p.join(p.dirname(env.root), 'Club.sxshow'));
+      final player = playerCheck(
+        env,
+        const PlayerCheckFacts(dmx: FakeDmxSpec(), sxInstalled: false, buttons: {'pages': <Object>[]}),
+        laptop.facts(),
+        studio: true,
+      );
+      final all = [...report.items, ...player];
+      expect(all.any((i) => i.title == 'Standalone show is open' && i.detail == 'Club.sxshow'), isTrue);
+      expect(all.any((i) => i.title == 'APC mini not found' && i.level == 'info'), isTrue);
+      expect(all.any((i) => i.title == 'No buttons ready to play' && i.level == 'warn'), isTrue);
+      for (final item in all) {
+        final joined = '${item.title} ${item.detail} ${item.advice}'.toLowerCase();
+        expect(joined, isNot(contains('showxpress')), reason: item.title);
+        expect(joined, isNot(contains('rig test')), reason: item.title);
+        expect(joined, isNot(contains('aim')), reason: item.title);
+        expect(joined, isNot(contains('drive')), reason: item.title);
+        expect(item.fix?.key, isNot('launch'));
+        expect(item.fix?.key, isNot('tab:rt'));
+        expect(item.fix?.key, isNot('tab:aim'));
+        expect(item.fix?.key, isNot('tab:rig'));
+      }
+    });
+
+    test('/api/pre route in Studio mode reports missing standalone show and skips ShowXpress items when open', () async {
+      final tmp = Directory.systemTemp.createTempSync('sx_pre_route_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final show = ShowEnv(p.join(tmp.path, 'Legacy'));
+      void write(String rel, String value) => show.file(rel)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(value);
+      write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+      write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+      write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n');
+      write('scenes/RED.scex', '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>');
+      final project = p.join(tmp.path, 'Club.sxshow');
+      importSxShow(show).write(project);
+      final engine = Engine(
+        EngineConfig(port: 0, token: 't', showPath: show.root, settingsDir: p.join(tmp.path, 'settings'), dmx: const FakeDmxSpec()),
+        sx: const NoSxApp(),
+      );
+      engine.provide<Laptop>(const OtherLaptop());
+      await engine.start();
+      addTearDown(engine.stop);
+      final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 't');
+      addTearDown(client.close);
+
+      await client.switchWorkspace(WorkspaceMode.studio);
+      final empty = await client.preshow();
+      expect(empty.items.single.title, 'No standalone show is open');
+      expect(empty.items.single.fix?.key, 'tab:settings');
+
+      await client.switchWorkspace(WorkspaceMode.studio, path: project);
+      final open = await client.preshow();
+      expect(open.items.any((i) => i.title == 'Standalone show is open'), isTrue);
+      for (final item in open.items) {
+        final joined = '${item.title} ${item.detail} ${item.advice}'.toLowerCase();
+        expect(joined, isNot(contains('showxpress')), reason: item.title);
+        expect(joined, isNot(contains('rig test')), reason: item.title);
+        expect(joined, isNot(contains('aim')), reason: item.title);
+        expect(joined, isNot(contains('drive')), reason: item.title);
+      }
+    });
+  });
 }

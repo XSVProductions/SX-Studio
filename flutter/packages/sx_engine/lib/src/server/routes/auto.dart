@@ -13,7 +13,7 @@ import '../ps_body.dart';
 ///
 /// Port of `/api/auto*` and the AUTO SHOW block in `df_aim_gui.ps1`.
 void registerAutoRoutes(Engine e) {
-  final auto = AutoShow(show: e.show, sxOpen: () => e.sx.running, player: () => e.find<PlayerControl>());
+  final auto = AutoShow(show: e.show, sxOpen: () => !e.workspace.studio && e.sx.running, player: () => e.find<PlayerControl>());
   e.provide<AutoShow>(auto);
   e.onStop(auto.stop);
   e.provide<PlayerAutoShowLink>(auto);
@@ -43,7 +43,10 @@ void registerAutoRoutes(Engine e) {
     return {'ok': true, 'out': r.report, 'error': '', 'config': autoConfigJson(r.config)};
   });
 
-  e.api.post('/api/auto/start', (req) => auto.start(bodyText(req.body['look'])));
+  e.api.post('/api/auto/start', (req) {
+    if (e.workspace.studio && e.find<PlayerControl>()?.running != true) throw ToolError('Start the SX Player before starting Auto Show.');
+    return auto.start(bodyText(req.body['look']));
+  });
 
   e.api.post('/api/auto/stop', (req) async => AutoAnswer(ok: true, status: await auto.stop()));
 

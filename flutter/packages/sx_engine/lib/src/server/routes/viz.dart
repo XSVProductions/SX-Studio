@@ -43,7 +43,12 @@ void registerVizRoutes(Engine e) {
     network: network,
   );
   e.provide(stream);
-  final rigLayout = VizRigLayout(venues, e.settingsFolder, () => stream.scene((venueId: null, rigId: null)).patch);
+  final rigLayout = VizRigLayout(
+    venues,
+    e.settingsFolder,
+    () => stream.scene((venueId: null, rigId: null)).patch,
+    documentIdentity: e.workspace.documentIdentity,
+  );
   e.provide(rigLayout);
   e.onStop(stream.stop);
   e.api.get('/api/viz/input', (_) => {'ok': true, 'settings': stream.input.toJson()});

@@ -29,7 +29,8 @@ class DropControl {
   Timer? _ticks;
   Future<void>? _stopping;
 
-  bool get _sxOwnsDmx => engine.sx.running && !engine.dmx.busy && !(engine.find<PlayerControl>()?.running ?? false);
+  bool get _sxOwnsDmx =>
+      !engine.workspace.studio && !engine.workspace.switching && engine.sx.running && !engine.dmx.busy && !(engine.find<PlayerControl>()?.running ?? false);
 
   bool _canSend(ShowEnv show) {
     if (!_sxOwnsDmx) return false;

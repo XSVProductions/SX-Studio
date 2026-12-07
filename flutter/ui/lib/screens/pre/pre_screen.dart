@@ -109,11 +109,12 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final client = AppScope.read(context).client;
+    final app = AppScope.read(context);
+    final client = app.client;
     try {
       // Health Check and Google Drive are only a line each; if one fails the rest still shows.
-      final health = client.health().then<HealthReport?>((h) => h, onError: (Object _) => null);
-      final drive = client.gdrive().then<DriveInfo?>((g) => g, onError: (Object _) => null);
+      final health = app.standalone ? null : client.health().then<HealthReport?>((h) => h, onError: (Object _) => null);
+      final drive = app.standalone ? null : client.gdrive().then<DriveInfo?>((g) => g, onError: (Object _) => null);
       final pre = await client.preshow();
       final items = [...pre.items];
       final h = healthLine(await health);
@@ -142,7 +143,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
   static const _ask = {
     'sleep': 'Sets "When plugged in, PC goes to sleep after" to Never.',
     'usb': 'Turns USB selective suspend off when plugged in, so Windows never powers down the APC mini or the DMX interface.',
-    'restart': 'Windows restarts in 1 minute to finish its updates. Save and close ShowXpress first. Changed your mind? Run shutdown /a.',
+    'restart': 'Windows restarts in 1 minute to finish its updates. Save your show and stop output first. To cancel the restart, run shutdown /a.',
   };
 
   Future<void> _fix(PreItem i) async {
@@ -173,7 +174,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
         hint: _at == null || items == null ? '' : 'Checked at ${_time(_at!)}. Checking changes nothing; a fix button changes only what it says.',
         actions: [
           FilledButton(onPressed: _loading ? null : _load, child: const Text('Check again')),
-          OutlinedButton(onPressed: _drive?.found ?? false ? _sync : null, child: const Text('Sync to Google Drive')),
+          if (!app.standalone) OutlinedButton(onPressed: _drive?.found ?? false ? _sync : null, child: const Text('Sync to Google Drive')),
         ],
       ),
       children: [
@@ -245,7 +246,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
           children: [
             TextSpan(
               text: '$w thing(s) to check',
-              style: TextStyle(color: Sx.amber, fontWeight: FontWeight.w700),
+              style: TextStyle(color: Sx.amberText, fontWeight: FontWeight.w700),
             ),
             const TextSpan(text: ', nothing broken'),
           ],

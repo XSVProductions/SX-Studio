@@ -12,13 +12,16 @@ typedef LibraryPick = ({String key, String name, int mode, String model, int? ad
 /// Settings > Fixture list > Add from library: pick a fixture from Open
 /// Fixture Library by maker, type or search, then its mode, and see the
 /// channels it will have. The Add it button is the confirm. New in SX Studio.
-Future<LibraryPick?> pickFromLibrary(BuildContext context, SxClient client) =>
-    showDialog<LibraryPick>(context: context, builder: (context) => _LibraryPicker(client));
+Future<LibraryPick?> pickFromLibrary(BuildContext context, SxClient client, {bool browseOnly = false}) => showDialog<LibraryPick>(
+  context: context,
+  builder: (context) => _LibraryPicker(client, browseOnly: browseOnly),
+);
 
 class _LibraryPicker extends StatefulWidget {
-  const _LibraryPicker(this.client);
+  const _LibraryPicker(this.client, {required this.browseOnly});
 
   final SxClient client;
+  final bool browseOnly;
 
   @override
   State<_LibraryPicker> createState() => _LibraryPickerState();
@@ -128,7 +131,7 @@ class _LibraryPickerState extends State<_LibraryPicker> {
     );
 
     return AlertDialog(
-      title: Text('Add from the fixture library', style: Sx.title.copyWith(fontSize: 16)),
+      title: Text(widget.browseOnly ? 'Fixture Library' : 'Add from the fixture library', style: Sx.title.copyWith(fontSize: 16)),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -243,8 +246,8 @@ class _LibraryPickerState extends State<_LibraryPicker> {
         ),
       ),
       actions: [
-        OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: mode == null || _busy ? null : _done, child: const Text('Add it')),
+        OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(widget.browseOnly ? 'Close' : 'Cancel')),
+        if (!widget.browseOnly) FilledButton(onPressed: mode == null || _busy ? null : _done, child: const Text('Add it')),
       ],
     );
   }

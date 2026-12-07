@@ -105,6 +105,9 @@ abstract final class Sx {
   static Color get mute => _p.mute;
   static Color get accent => _p.accent;
   static Color get amber => _p.amber;
+  static Color get amberText => isLight ? const Color(0xFF8F5200) : amber;
+  static Color get bannerAccent => _dark.accent;
+  static Color get bannerAmber => _dark.amber;
   static Color get green => _p.green;
   static Color get red => _p.red;
   static Color get redText => _p.redText;

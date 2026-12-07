@@ -151,17 +151,18 @@ class _DropCardState extends State<DropCard> {
                 const SizedBox(height: 10),
                 _look(info.settings),
               ],
-              const SizedBox(height: 9),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: MiniButton(
-                  _sxExpanded ? 'Hide ShowXpress buttons' : 'On ShowXpress',
-                  onPressed: () {
-                    setState(() => _sxExpanded = !_sxExpanded);
-                    if (_sxExpanded && !_busy) _load(catalog: true);
-                  },
+              if (!_app.standalone) const SizedBox(height: 9),
+              if (!_app.standalone)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: MiniButton(
+                    _sxExpanded ? 'Hide ShowXpress buttons' : 'On ShowXpress',
+                    onPressed: () {
+                      setState(() => _sxExpanded = !_sxExpanded);
+                      if (_sxExpanded && !_busy) _load(catalog: true);
+                    },
+                  ),
                 ),
-              ),
               if (_sxExpanded) ...[const SizedBox(height: 9), _showXpress(info.settings.sx)],
             ],
             ErrorBox(_error),

@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
-import 'package:sx_studio/screens/lab/compare_card.dart';
+import 'package:sx_studio/screens/settings/compare_card.dart';
 import 'package:sx_studio/theme.dart';
 
 const _buttons = [

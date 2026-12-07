@@ -302,7 +302,7 @@ class GroupLabel extends StatelessWidget {
 /// - everything else: [OutlinedButton] or [MiniButton];
 /// - anything that deletes or removes, and Stop or Blackout on the Player: red,
 ///   through [sxDangerStyle] or `MiniButton(danger: true)`. Never lime.
-bool sxDangerous(String label) => RegExp(r'^(delete|remove|erase|forget|unpair)\b', caseSensitive: false).hasMatch(label.trim());
+bool sxDangerous(String label) => RegExp(r'^(delete|remove|erase|forget|unpair|stop|discard)\b', caseSensitive: false).hasMatch(label.trim());
 
 /// A [FilledButton] style for a red action, matching `MiniButton(danger: true)`.
 ButtonStyle sxDangerStyle() => FilledButton.styleFrom(
@@ -444,7 +444,7 @@ class _MiniButtonState extends State<MiniButton> {
 }
 
 /// One button of the tab bar or of a [Seg]. The one that is [on] gets the
-/// lighter fill and the lime line under it.
+/// lighter fill and a line under it.
 class SegButton extends StatefulWidget {
   const SegButton({
     super.key,
@@ -452,12 +452,14 @@ class SegButton extends StatefulWidget {
     required this.on,
     required this.onTap,
     this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+    this.amberIndicator = false,
   });
 
   final Widget child;
   final bool on;
   final VoidCallback onTap;
   final EdgeInsets padding;
+  final bool amberIndicator;
 
   @override
   State<SegButton> createState() => _SegButtonState();
@@ -477,7 +479,7 @@ class _SegButtonState extends State<SegButton> {
         padding: widget.padding,
         decoration: BoxDecoration(
           color: widget.on ? Sx.tabOn : null,
-          border: Border(bottom: BorderSide(color: widget.on ? Sx.accent : Colors.transparent, width: 2)),
+          border: Border(bottom: BorderSide(color: widget.on ? (widget.amberIndicator ? Sx.amber : Sx.accent) : Colors.transparent, width: 2)),
         ),
         child: DefaultTextStyle.merge(
           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, letterSpacing: .3, color: widget.on || _hover ? Sx.text : Sx.dim),

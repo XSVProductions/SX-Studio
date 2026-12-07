@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:sx_api/sx_api.dart';
 
 import 'screens/auto/auto_screen.dart';
 import 'screens/color/color_screen.dart';
@@ -10,6 +11,7 @@ import 'screens/home/home_screen.dart';
 import 'screens/lab/lab_screen.dart';
 import 'screens/look/look_screen.dart';
 import 'screens/settings/settings_screen.dart';
+import 'screens/settings/workspace_fixtures.dart';
 import 'screens/apc/apc_screen.dart';
 import 'screens/apc40/apc40_screen.dart';
 import 'screens/health/health_screen.dart';
@@ -66,7 +68,16 @@ const tabs = [
   TabDef('move', 'Movement Editor', TabGroup.edit, MoveScreen.new),
   TabDef('look', 'Looks', TabGroup.edit, LookScreen.new),
   TabDef('health', 'Health Check', TabGroup.edit, HealthScreen.new),
+  TabDef('fixtures', 'Fixture Library', TabGroup.rig, WorkspaceFixtures.new),
 ];
+
+/// Which tabs belong to each kind of document. The shared editor works on
+/// the active project's own scenes in Studio mode.
+bool workspaceTab(String id, WorkspaceMode? mode) =>
+    mode == null ||
+    const {'home', 'settings', 'pre', 'viz', 'fixtures', 'auto', 'apc40', 'scene', 'presets'}.contains(id) ||
+    (mode == WorkspaceMode.studio ? const {'lab', 'fx', 'cues'} : const {'rt', 'aim', 'color', 'rig', 'skip', 'apc', 'speed', 'move', 'look', 'health'})
+        .contains(id);
 
 /// True for a tab the app has: one of [tabs], `home` or `settings`.
 bool knownTab(String id) => id == 'home' || id == 'settings' || tabs.any((t) => t.id == id);

@@ -23,6 +23,7 @@ const settingsTabIds = [
   'move',
   'look',
   'health',
+  'fixtures',
 ];
 
 /// SX Studio's own settings (`settings.json` in the settings folder). The

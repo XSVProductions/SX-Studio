@@ -142,7 +142,7 @@ void main() {
     if (s is! Map) return null;
     return {
       ...s,
-      'tabOrder': (s['tabOrder'] as List).where((t) => !const {'apc40', 'fx', 'cues', 'presets', 'viz'}.contains(t)).toList(),
+      'tabOrder': (s['tabOrder'] as List).where((t) => !const {'apc40', 'fx', 'cues', 'presets', 'viz', 'fixtures'}.contains(t)).toList(),
     };
   }
 

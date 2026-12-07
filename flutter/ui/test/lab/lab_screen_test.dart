@@ -744,4 +744,13 @@ void main() {
       await h.end();
     });
   }
+
+  testWidgets('SX Player never renders Compare or polls /api/compare', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    await h.poll();
+    expect(find.text('Compare with ShowXpress'), findsNothing);
+    expect(s.gets.where((p) => p == '/api/compare'), isEmpty);
+    await h.end();
+  });
 }

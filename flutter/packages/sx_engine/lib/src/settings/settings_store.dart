@@ -171,10 +171,12 @@ const _oldDefault = ['rt', 'rig', 'aim', 'skip', 'color', 'apc', 'speed', 'healt
 /// Reads and writes `settings.json`. One per engine, shared with the other
 /// areas through `Engine.find<SettingsStore>()`.
 class SettingsStore {
-  SettingsStore(this.dir);
+  SettingsStore(this.dir, {this.workspace});
 
   /// The settings folder.
   final String dir;
+  final String Function()? workspace;
+  static const _workspaceKeys = ['tabOrder', 'tabHidden', 'tabNames', 'playerLayout'];
 
   String get file => p.join(dir, 'settings.json');
 
@@ -199,6 +201,13 @@ class SettingsStore {
         }
       } on FormatException {
         // a broken file reads as the defaults, like the old app
+      }
+    }
+    final scoped = workspace?.call() ?? dir;
+    if (scoped != dir) {
+      final current = SettingsStore(scoped).readRaw();
+      for (final key in _workspaceKeys) {
+        s[key] = current[key];
       }
     }
     var order = _uniqueFirst(_psList(s['tabOrder']).map(_psStr).where(_isTab));
@@ -231,6 +240,14 @@ class SettingsStore {
 
   /// Port of `Save-Settings`. Compact JSON, UTF-8 without a byte order mark.
   void save(Json raw) {
+    final scoped = workspace?.call() ?? dir;
+    if (scoped != dir) {
+      final shared = SettingsStore(dir);
+      final settings = shared.readRaw();
+      if (settings['autoUpd'] != raw['autoUpd']) shared.save(settings..['autoUpd'] = raw['autoUpd']);
+      SettingsStore(scoped).save({for (final key in _workspaceKeys) key: raw[key]});
+      return;
+    }
     Directory(dir).createSync(recursive: true);
     writeTextSafely(file, jsonEncode(raw), bom: false);
   }

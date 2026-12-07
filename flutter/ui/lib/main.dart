@@ -138,7 +138,7 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
   void _open(String tab) {
     final page = _page = AppState(widget.client, tab: tab, themeMode: _themeMode)..addListener(_applyTheme);
     _themeMode = page.themeMode;
-    _applyTheme();
+    Sx.use(light: _isLight(page.themeMode));
   }
 
   Future<Object?> _onWindow(MethodCall call) async {
@@ -175,6 +175,12 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
   @override
   void didChangePlatformBrightness() => _applyTheme();
 
+  bool _isLight(ThemeMode mode) => switch (mode) {
+    ThemeMode.light => true,
+    ThemeMode.dark => false,
+    ThemeMode.system => WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.light,
+  };
+
   /// Points [Sx] at the dark or the light colors. Widgets read those colors
   /// as plain getters, so nothing depends on them and a normal rebuild would
   /// skip most of the tree. This marks every widget to rebuild and repaint
@@ -183,11 +189,7 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
     final page = _page;
     if (page == null) return;
     _themeMode = page.themeMode;
-    final light = switch (page.themeMode) {
-      ThemeMode.light => true,
-      ThemeMode.dark => false,
-      ThemeMode.system => WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.light,
-    };
+    final light = _isLight(page.themeMode);
     if (light == Sx.isLight) return;
     Sx.use(light: light);
     if (!mounted) return;

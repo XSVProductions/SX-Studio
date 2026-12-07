@@ -31,7 +31,13 @@ const cuesNeedPlayer = 'Cues play on the SX Player only. Start it on the SX Play
 
 /// The Cues tab's state and the link to the player.
 class CueControl implements PlayerCuesLink {
-  CueControl({required this.show, required this.settingsFolder, required this.player, this.ownPages, this.effects, this.onDrop}) {
+  CueControl({required this.show, required String settingsFolder, required this.player, this.ownPages, this.effects, this.onDrop, this.workspaceSettings})
+    : _settingsFolder = settingsFolder {
+    reloadWorkspace();
+  }
+
+  /// Reloads the lists scoped to the active project.
+  void reloadWorkspace() {
     final (l, k) = _read();
     _lists = l;
     _keys = k;
@@ -39,7 +45,9 @@ class CueControl implements PlayerCuesLink {
 
   /// The show. Throws `ToolError` when there is none.
   final ShowEnv Function() show;
-  final String settingsFolder;
+  final String _settingsFolder;
+  final String Function()? workspaceSettings;
+  String get settingsFolder => workspaceSettings?.call() ?? _settingsFolder;
 
   /// The SX Player, or null when the area isn't there.
   final PlayerControl? Function() player;

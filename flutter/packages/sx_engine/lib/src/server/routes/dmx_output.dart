@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:sx_api/sx_api.dart';
 
 import '../../dmx/default_dmx.dart';
@@ -16,13 +18,13 @@ import '../engine.dart';
 /// the next time the SX Player, Live Aim or a preview opens the output. When
 /// the engine was started with a test output (`--dmx-log`), that one stays.
 void registerDmxOutputRoutes(Engine e) {
-  final file = dmxOutputFile(e.settingsFolder);
+  File file() => dmxOutputFile(e.workspace.preferences);
   final test = e.config.dmx != null;
   void apply(DmxOutputSettings s) {
     if (!test) e.dmx.spec = dmxSpecFor(s, defaultDmxSpec());
   }
 
-  apply(readDmxOutput(file));
+  apply(readDmxOutput(file()));
 
   DmxOutputInfo info({String message = '', DmxOutputSettings? s, String found = ''}) {
     List<String> ports;
@@ -31,7 +33,7 @@ void registerDmxOutputRoutes(Engine e) {
     } on Object {
       ports = const [];
     }
-    return DmxOutputInfo(settings: s ?? readDmxOutput(file), ports: ports, busy: e.dmx.busy, test: test, message: message, found: found);
+    return DmxOutputInfo(settings: s ?? readDmxOutput(file()), ports: ports, busy: e.dmx.busy, test: test, message: message, found: found);
   }
 
   e.api.get('/api/dmx-output', (req) => info(), phone: false);
@@ -40,7 +42,7 @@ void registerDmxOutputRoutes(Engine e) {
     final raw = req.body['settings'];
     if (raw is! Map) throw ToolError('Nothing to save.');
     final s = DmxOutputSettings.fromJson(raw.cast<String, Object?>());
-    writeDmxOutput(file, s);
+    writeDmxOutput(file(), s);
     apply(s);
     return info(
       s: s,
@@ -63,7 +65,7 @@ void registerDmxOutputRoutes(Engine e) {
 
   e.api.post('/api/dmx-output/check', (req) async {
     if (e.dmx.busy) throw ToolError('SX Studio is sending DMX right now, so the output works. Stop the SX Player or Live Aim to check it again.');
-    final s = readDmxOutput(file);
+    final s = readDmxOutput(file());
     if (s.kind.usesChauvet && e.sx.running) throw ToolError('ShowXpress is open and holds the Chauvet box. Close it first, then check again.');
     try {
       final out = await openDmx(e.dmx.spec);

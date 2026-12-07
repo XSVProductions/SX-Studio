@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
+import '../../page_store.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'viz_fields.dart';
@@ -29,6 +30,11 @@ const _tab = 'viz';
 
 /// The camera presets the page knows, in toolbar order.
 const _cameras = {'home': 'Home', 'top': 'Top', 'front': 'Front', 'side': 'Side', 'fit': 'Fit'};
+
+/// The four panes available in 4-view mode.
+const _quadPanes = {'top': 'Top', 'front': 'Front', 'side': 'Side', 'perspective': '3D'};
+const _layoutKey = 'sxh_viz_layout';
+const _paneKey = 'sxh_viz_pane';
 
 /// The sample room's entry in the venue menu (no venue saved).
 const _sample = '';
@@ -88,6 +94,9 @@ class _VizScreenState extends State<VizScreen> {
 
   var _tier = 'auto';
   var _labels = false;
+  PageStore? _store;
+  var _layout = 'single';
+  var _activePane = 'perspective';
   final _picked = <VizPick>[];
   Timer? _selectionPoll;
   Future<void> _selectionWrite = Future.value();
@@ -142,7 +151,29 @@ class _VizScreenState extends State<VizScreen> {
     super.initState();
     _sub = _host.messages.listen(_onPage);
     _life = AppLifecycleListener(onStateChange: (s) => _setAppVisible(s == AppLifecycleState.resumed || s == AppLifecycleState.inactive));
+    unawaited(_loadViewPrefs());
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
+  }
+
+  Future<void> _loadViewPrefs() async {
+    try {
+      final store = await openPageStore();
+      if (!mounted) return;
+      _store = store;
+      final savedLayout = store.get(_layoutKey);
+      final savedPane = store.get(_paneKey);
+      final nextLayout = savedLayout == 'quad' ? 'quad' : 'single';
+      final nextPane = _quadPanes.containsKey(savedPane) ? savedPane! : 'perspective';
+      if (nextLayout != _layout || nextPane != _activePane) {
+        setState(() {
+          _layout = nextLayout;
+          _activePane = nextPane;
+        });
+        _host.send({'type': 'view.options', 'layout': _layout, 'activePane': _activePane});
+      }
+    } on Object {
+      // Ignore unavailable storage; default stays single perspective view.
+    }
   }
 
   @override
@@ -305,7 +336,7 @@ class _VizScreenState extends State<VizScreen> {
 
   /// Everything the page should know, sent again whenever it (re)starts.
   void _sendState() {
-    _host.send({'type': 'view.options', 'tier': _tier, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
+    _host.send({'type': 'view.options', 'tier': _tier, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off', 'layout': _layout, 'activePane': _activePane});
     _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
     _host.send({'type': 'tool.set', 'tool': _tool});
     if (_dirty) _sendPreview();
@@ -387,6 +418,19 @@ class _VizScreenState extends State<VizScreen> {
         }
       case 'object.transform':
         _objectTransform(m);
+      case 'view.layoutChanged':
+        final layout = m.strOrNull('layout');
+        final pane = m.strOrNull('activePane');
+        final nextLayout = layout == 'quad' || layout == 'single' ? layout! : _layout;
+        final nextPane = pane != null && _quadPanes.containsKey(pane) ? pane : _activePane;
+        if (nextLayout != _layout || nextPane != _activePane) {
+          setState(() {
+            _layout = nextLayout;
+            _activePane = nextPane;
+          });
+          _store?.set(_layoutKey, _layout);
+          _store?.set(_paneKey, _activePane);
+        }
       case 'contextLost':
         setState(() => _contextLost = true);
       case 'error':
@@ -453,6 +497,20 @@ class _VizScreenState extends State<VizScreen> {
   void _setTier(String t) {
     setState(() => _tier = t);
     _host.send({'type': 'view.options', 'tier': t});
+  }
+
+  void _setLayout(String layout) {
+    final next = layout == 'quad' ? 'quad' : 'single';
+    setState(() => _layout = next);
+    _store?.set(_layoutKey, next);
+    _host.send({'type': 'view.options', 'layout': _layout, 'activePane': _activePane});
+  }
+
+  void _setActivePane(String pane) {
+    if (!_quadPanes.containsKey(pane)) return;
+    setState(() => _activePane = pane);
+    _store?.set(_paneKey, pane);
+    _host.send({'type': 'view.options', 'layout': _layout, 'activePane': _activePane});
   }
 
   void _camera(String name) => _host.send({'type': 'camera.preset', 'name': name});
@@ -840,6 +898,10 @@ class _VizScreenState extends State<VizScreen> {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (_layout == 'quad' && !_poppedOut) ...[
+                        Seg<String>(value: _activePane, options: _quadPanes, onChanged: _setActivePane),
+                        const SizedBox(height: 8),
+                      ],
                       Expanded(flex: 5, child: view),
                       const SizedBox(height: 8),
                       Seg<String>(
@@ -912,6 +974,7 @@ class _VizScreenState extends State<VizScreen> {
             width: 150,
             child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
+        MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad')),
         MiniButton(
           'Labels',
           on: _labels,

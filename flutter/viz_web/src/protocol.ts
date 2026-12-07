@@ -40,6 +40,8 @@ export function hazeValueToPreset(value: number): HazePreset {
   return 'heavy';
 }
 export type HostMode = 'webview' | 'iframe' | 'window' | 'dock' | 'standalone';
+export type ViewLayoutMode = 'single' | 'quad';
+export type ViewPaneId = 'top' | 'front' | 'side' | 'perspective';
 export type CameraPresetName = 'home' | 'top' | 'front' | 'side' | 'fit';
 export type MountKind = 'hung' | 'upright' | 'floor' | 'side' | 'world';
 export type VizMode = 'live' | 'setup';
@@ -271,6 +273,8 @@ export interface ViewOptionsPayload {
   lineMode?: boolean;
   showPeople?: boolean;
   crowdDensity?: CrowdDensityPreset | number;
+  layout?: ViewLayoutMode;
+  activePane?: ViewPaneId;
   hideWebControls?: {
     haze?: boolean;
     aim?: boolean;
@@ -660,6 +664,12 @@ export interface ViewStateMessage {
   tool: SetupToolKind;
 }
 
+export interface ViewLayoutChangedMessage {
+  type: 'view.layoutChanged';
+  layout: ViewLayoutMode;
+  activePane: ViewPaneId;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -672,6 +682,7 @@ export type OutboundMessage =
   | StreamStatusMessage
   | ViewHazeMessage
   | ViewStateMessage
+  | ViewLayoutChangedMessage
   | AimTargetMessage
   | AimCalibrationMessage
   | MediaExportMessage

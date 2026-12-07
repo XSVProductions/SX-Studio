@@ -56,8 +56,16 @@ import {
   type SetupToolKind,
   type VenueObjectSpec,
   type VenueSceneSpec,
+  type ViewLayoutMode,
+  type ViewPaneId,
   type VizMode,
 } from './protocol';
+import {
+  clientToPaneNdc,
+  isPhoneQuadViewport,
+  QuadViewController,
+  type OrthoPaneId,
+} from './tools/QuadView';
 import { pickAutoTier, type GpuCapabilities } from './quality';
 import { Fallback2D } from './scene/Fallback2D';
 import { FixtureRig } from './scene/FixtureRig';
@@ -168,6 +176,8 @@ class VizApp {
   private readonly canvas3d: HTMLCanvasElement;
   private readonly canvas2d: HTMLCanvasElement;
   private readonly labelsEl: HTMLElement | null;
+  private readonly quadOverlayEl: HTMLElement | null;
+  private readonly quadPhoneBarEl: HTMLElement | null;
   private readonly fallback2d: Fallback2D;
   private readonly hazeBarEl: HTMLElement | null;
   private readonly aimReadoutEl: HTMLElement | null;
@@ -209,6 +219,9 @@ class VizApp {
   private floorReflector: FloorReflector | null = null;
   private post: PostPipeline | null = null;
   private cameraRig: CameraRig | null = null;
+  private quadView: QuadViewController | null = null;
+  private viewLayout: ViewLayoutMode = 'single';
+  private activePane: ViewPaneId = 'perspective';
   private readonly prevCamPos = new THREE.Vector3();
   private readonly camDeltaVec = new THREE.Vector3();
   private readonly camRightVec = new THREE.Vector3();
@@ -352,7 +365,30 @@ class VizApp {
     this.canvas3d = document.getElementById('viz-canvas-3d') as HTMLCanvasElement;
     this.canvas2d = document.getElementById('viz-canvas-2d') as HTMLCanvasElement;
     this.labelsEl = document.getElementById('viz-labels');
+    this.quadOverlayEl = document.getElementById('viz-quad-overlay');
+    this.quadPhoneBarEl = document.getElementById('viz-quad-phone-bar');
     this.hazeBarEl = document.getElementById('viz-haze-bar');
+
+    if (this.hostMode !== 'dock') {
+      try {
+        const savedLayout = window.localStorage?.getItem('sx_viz_layout');
+        if (savedLayout === 'quad' || savedLayout === 'single') {
+          this.viewLayout = savedLayout;
+        }
+        const savedPane = window.localStorage?.getItem('sx_viz_pane');
+        if (
+          savedPane === 'top' ||
+          savedPane === 'front' ||
+          savedPane === 'side' ||
+          savedPane === 'perspective'
+        ) {
+          this.activePane = savedPane;
+        }
+      } catch {
+        // Ignore restricted storage
+      }
+    }
+    this.buildQuadPhoneBar();
     this.aimReadoutEl = document.getElementById('viz-aim-readout');
     this.transformLabelEl = document.getElementById('viz-transform-label');
     this.gizmoTooltipEl = document.getElementById('viz-gizmo-tooltip');
@@ -584,6 +620,15 @@ class VizApp {
       setPlanView: (enabled: boolean, animate = true) =>
         this.setPlanView(enabled, animate),
       isPlanView: () => Boolean(this.cameraRig?.isPlanView()),
+      setViewLayout: (layout: ViewLayoutMode, activePane?: ViewPaneId) =>
+        this.setViewLayout(layout, activePane, true),
+      getViewLayout: () => ({
+        layout: this.viewLayout,
+        activePane: this.activePane,
+        phoneMode: this.isQuadPhoneMode(),
+      }),
+      getOrthoPaneState: (pane: OrthoPaneId) =>
+        this.quadView?.getPaneState(pane) ?? null,
       captureSnapshot: (triggerDownload = true) =>
         this.captureSnapshotNow(triggerDownload),
       startRecording: (fps?: number) => this.startVideoRecording(fps),
@@ -847,6 +892,69 @@ class VizApp {
       }
     );
 
+    this.quadView = new QuadViewController(this.canvas3d, {
+      getBounds: () =>
+        this.venue?.getRoomBounds() ?? {
+          minX: -9,
+          maxX: 9,
+          minY: 0,
+          maxY: 4.5,
+          minZ: -12,
+          maxZ: 12,
+        },
+      getCanvasSize: () => {
+        const r = this.canvas3d.getBoundingClientRect();
+        return {
+          width: Math.max(1, Math.round(r.width || this.lastCssW || window.innerWidth)),
+          height: Math.max(1, Math.round(r.height || this.lastCssH || window.innerHeight)),
+        };
+      },
+      setPerspectiveControlsEnabled: (enabled) => {
+        if (!this.cameraRig) return;
+        const dragging = Boolean(this.setupTools?.isDraggingGizmo());
+        this.cameraRig.controls.enabled = enabled && !dragging;
+      },
+      onActivePaneChanged: (pane) => {
+        this.activePane = pane;
+        this.persistQuadChoice();
+        this.updateQuadChrome();
+        this.bridge.send({
+          type: 'view.layoutChanged',
+          layout: this.viewLayout,
+          activePane: this.activePane,
+        });
+      },
+      isDragBlocked: () => Boolean(this.setupTools?.isDraggingGizmo()),
+    });
+    this.quadView.setLayout(this.hostMode === 'dock' ? 'single' : this.viewLayout);
+    this.quadView.setActivePane(this.activePane);
+
+    this.cameraRig.setInteractionFilter(
+      (clientX, clientY) => {
+        if (!this.isQuadLayoutEffective()) return true;
+        return this.quadView?.isPointInPerspectivePane(clientX, clientY) ?? true;
+      },
+      (clientX, clientY, r) => {
+        if (!this.isQuadLayoutEffective() || !this.quadView) return null;
+        const paneRect = this.quadView.getPaneRect('perspective');
+        if (!paneRect) return null;
+        return clientToPaneNdc(clientX, clientY, r, paneRect);
+      }
+    );
+
+    this.picker.setViewportResolver((clientX, clientY) => {
+      if (!this.isQuadLayoutEffective() || !this.quadView || !this.cameraRig) {
+        return null;
+      }
+      const res = this.quadView.resolvePickCamera(
+        clientX,
+        clientY,
+        this.cameraRig.camera
+      );
+      return res ? { camera: res.camera, ndcX: res.ndcX, ndcY: res.ndcY } : null;
+    });
+    this.updateQuadChrome();
+
     this.setupTools = new SetupTools(this.cameraRig.camera, this.canvas3d, {
       onDraggingChanged: (dragging) => {
         if (this.cameraRig) {
@@ -1004,6 +1112,7 @@ class VizApp {
 
     if (this.cameraRig && this.venue) {
       this.cameraRig.setRoomBounds(this.venue.getRoomBounds());
+      this.quadView?.syncCameras();
       this.cameraRig.setNamedCameras(spec.cameras ?? []);
     }
 
@@ -1047,8 +1156,11 @@ class VizApp {
     this.lastDpr = dpr;
     this.renderer.setSize(cssW, cssH, false);
 
-    const drawW = Math.max(2, Math.floor(cssW * dpr));
-    const drawH = Math.max(2, Math.floor(cssH * dpr));
+    const pSize = this.getPerspectiveRenderSize(cssW, cssH);
+    this.cameraRig?.resize(pSize.cssW, pSize.cssH);
+    this.quadView?.syncCameras();
+    const drawW = Math.max(2, Math.floor(pSize.cssW * dpr));
+    const drawH = Math.max(2, Math.floor(pSize.cssH * dpr));
 
     this.lightSystem.setTier(nextTier);
     this.beams.setTier(nextTier);
@@ -1132,10 +1244,13 @@ class VizApp {
     // Fast path: update backbuffer size and projection aspect immediately
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(cssW, cssH, false);
-    this.cameraRig.resize(cssW, cssH);
+    const pSize = this.getPerspectiveRenderSize(cssW, cssH);
+    this.cameraRig.resize(pSize.cssW, pSize.cssH);
+    this.quadView?.syncCameras();
+    this.updateQuadChrome();
 
-    const drawW = Math.max(2, Math.floor(cssW * dpr));
-    const drawH = Math.max(2, Math.floor(cssH * dpr));
+    const drawW = Math.max(2, Math.floor(pSize.cssW * dpr));
+    const drawH = Math.max(2, Math.floor(pSize.cssH * dpr));
     const now = performance.now();
     const rapidResize = now - this.lastResizeAtMs < 120;
     this.lastResizeAtMs = now;
@@ -1149,9 +1264,10 @@ class VizApp {
         this.postResizeTimer = null;
         if (!this.active || !this.post) return;
         const d = this.getEffectiveDpr(this.tier);
+        const ps = this.getPerspectiveRenderSize(this.lastCssW, this.lastCssH);
         this.post.resize(
-          Math.max(2, Math.floor(this.lastCssW * d)),
-          Math.max(2, Math.floor(this.lastCssH * d))
+          Math.max(2, Math.floor(ps.cssW * d)),
+          Math.max(2, Math.floor(ps.cssH * d))
         );
       }, 65);
     } else {
@@ -1231,6 +1347,13 @@ class VizApp {
         }
         if (msg.crowdDensity !== undefined) {
           this.setCrowdDensity(msg.crowdDensity);
+        }
+        if (msg.layout !== undefined || msg.activePane !== undefined) {
+          this.setViewLayout(
+            msg.layout ?? this.viewLayout,
+            msg.activePane ?? this.activePane,
+            false
+          );
         }
         if (msg.hideWebControls) {
           if (msg.hideWebControls.haze !== undefined) {
@@ -2387,7 +2510,16 @@ class VizApp {
     }
     this.ledScreens?.update(dt, this.elapsedSec);
 
+    const quadActive = this.isQuadLayoutEffective();
+    const perspRect = quadActive
+      ? this.quadView!.getPaneRect('perspective')
+      : null;
+    if (quadActive) {
+      this.quadView!.syncCameras();
+    }
+
     if (
+      (!quadActive || perspRect !== null) &&
       this.floorReflector?.isEnabled() &&
       this.cameraRig &&
       this.venue &&
@@ -2414,7 +2546,7 @@ class VizApp {
       this.rig?.setOverlaysVisibleForReflection(!this.presentationMode);
     }
 
-    if (this.post && this.cameraRig && this.beams) {
+    if ((!quadActive || perspRect !== null) && this.post && this.cameraRig && this.beams) {
       const cam = this.cameraRig.camera;
       const target = this.cameraRig.controls.target;
       const focusDist = cam.position.distanceTo(target);
@@ -2446,15 +2578,87 @@ class VizApp {
         this.renderer,
         this.scene,
         this.cameraRig.camera,
-        this.beams
+        this.beams,
+        perspRect ?? undefined
       );
+    }
+
+    // Orthographic Top / Front / Side panes in 4-view mode (direct LDR AgX, 0 FBOs/bloom/reflections)
+    if (quadActive && this.quadView && this.venue && this.beams) {
+      const orthoPanes: OrthoPaneId[] = ['top', 'front', 'side'];
+      const prevTone = this.renderer.toneMapping;
+      const prevExp = this.renderer.toneMappingExposure;
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = this.exposure * 1.45;
+      this.renderer.setRenderTarget(null);
+      this.beams.setReflectionPass(true);
+
+      for (const pane of orthoPanes) {
+        const paneRect = this.quadView.getPaneRect(pane);
+        if (!paneRect) continue;
+
+        const hidden: THREE.Object3D[] = [
+          ...this.venue.getOrthoHiddenObjects(pane),
+        ];
+        if (this.floorReflector) {
+          hidden.push(this.floorReflector.mesh);
+        }
+        if (this.atmosphere) {
+          hidden.push(this.atmosphere.effectsGroup);
+        }
+        if (this.setupTools) {
+          hidden.push(this.setupTools.group);
+        }
+        const prevVis = hidden.map((o) => o.visible);
+        for (const o of hidden) {
+          o.visible = false;
+        }
+
+        this.renderer.setScissorTest(true);
+        this.renderer.setScissor(
+          paneRect.x,
+          paneRect.y,
+          paneRect.width,
+          paneRect.height
+        );
+        this.renderer.setViewport(
+          paneRect.x,
+          paneRect.y,
+          paneRect.width,
+          paneRect.height
+        );
+        this.renderer.clear(true, true, false);
+        this.renderer.render(this.scene, this.quadView.cameras[pane]);
+
+        for (let i = 0; i < hidden.length; i++) {
+          hidden[i].visible = prevVis[i];
+        }
+      }
+
+      this.renderer.setScissorTest(false);
+      this.beams.setReflectionPass(false);
+      this.renderer.toneMapping = prevTone;
+      this.renderer.toneMappingExposure = prevExp;
     }
 
     this.lastDrawCalls = this.renderer.info.render.calls;
 
     if (this.rig && this.cameraRig) {
       const rect = this.canvas3d.getBoundingClientRect();
-      this.rig.updateLabels(this.cameraRig.camera, rect.width, rect.height);
+      if (quadActive && this.quadView) {
+        const pane = this.activePane;
+        const paneRect = this.quadView.getPaneRect(pane);
+        if (paneRect) {
+          const cam =
+            pane === 'perspective'
+              ? this.cameraRig.camera
+              : this.quadView.cameras[pane];
+          const cssTop = rect.height - (paneRect.y + paneRect.height);
+          this.rig.updateLabels(cam, paneRect.width, paneRect.height, paneRect.x, cssTop);
+        }
+      } else {
+        this.rig.updateLabels(this.cameraRig.camera, rect.width, rect.height);
+      }
     }
   }
 
@@ -2855,6 +3059,22 @@ class VizApp {
         };
         bar.appendChild(fxBtn);
       }
+      if (this.hostMode === 'window' || this.hostMode === 'standalone') {
+        const quadBtn = document.createElement('button');
+        quadBtn.type = 'button';
+        quadBtn.className = 'haze-bar-btn';
+        quadBtn.dataset.action = 'quad';
+        quadBtn.textContent = '4-view';
+        quadBtn.onclick = () => {
+          this.setViewLayout(
+            this.viewLayout === 'quad' ? 'single' : 'quad',
+            undefined,
+            true
+          );
+          this.updateHazeBarButtons();
+        };
+        bar.appendChild(quadBtn);
+      }
       if (this.windowTicket) {
         const release = document.createElement('button');
         release.type = 'button';
@@ -2891,6 +3111,8 @@ class VizApp {
           'active',
           !hazerAuto && btn.dataset.hazePreset === this.hazePreset
         );
+      } else if (btn.dataset.action === 'quad') {
+        btn.classList.toggle('active', this.viewLayout === 'quad');
       } else if (btn.dataset.action === 'plan') {
         btn.style.display = this.mode === 'setup' ? '' : 'none';
         btn.classList.toggle('active', Boolean(this.cameraRig?.isPlanView()));
@@ -3057,6 +3279,132 @@ class VizApp {
     this.rig?.setOverlaysVisibleForReflection(!hide);
     if (this.recPillEl && this.presentationMode) {
       this.recPillEl.style.display = 'none';
+    }
+    this.updateQuadChrome();
+  }
+
+  private isQuadLayoutEffective(): boolean {
+    return (
+      this.viewLayout === 'quad' &&
+      this.hostMode !== 'dock' &&
+      !this.presentationMode &&
+      !this.contextLost &&
+      Boolean(this.quadView)
+    );
+  }
+
+  private isQuadPhoneMode(): boolean {
+    const r = this.canvas3d.getBoundingClientRect();
+    const w = Math.round(r.width || this.lastCssW || window.innerWidth);
+    return isPhoneQuadViewport(w);
+  }
+
+  private getPerspectiveRenderSize(
+    cssW: number,
+    cssH: number
+  ): { cssW: number; cssH: number } {
+    if (this.isQuadLayoutEffective() && !isPhoneQuadViewport(cssW)) {
+      const halfW = Math.max(1, Math.floor(cssW * 0.5));
+      const halfH = Math.max(1, Math.floor(cssH * 0.5));
+      return { cssW: Math.max(1, cssW - halfW), cssH: halfH };
+    }
+    return { cssW: Math.max(1, cssW), cssH: Math.max(1, cssH) };
+  }
+
+  private persistQuadChoice(): void {
+    if (this.hostMode === 'dock') return;
+    try {
+      window.localStorage?.setItem('sx_viz_layout', this.viewLayout);
+      window.localStorage?.setItem('sx_viz_pane', this.activePane);
+    } catch {
+      // Ignore restricted storage
+    }
+  }
+
+  private setViewLayout(
+    layout: ViewLayoutMode,
+    activePane?: ViewPaneId,
+    emit = true
+  ): void {
+    const nextLayout: ViewLayoutMode =
+      this.hostMode === 'dock' ? 'single' : layout;
+    const nextPane: ViewPaneId = activePane ?? this.activePane;
+    const changed = nextLayout !== this.viewLayout || nextPane !== this.activePane;
+    this.viewLayout = nextLayout;
+    this.activePane = nextPane;
+    this.quadView?.setLayout(nextLayout);
+    this.quadView?.setActivePane(nextPane);
+    this.persistQuadChoice();
+    this.updateQuadChrome();
+
+    if (this.renderer && this.cameraRig && this.post) {
+      const rect = this.canvas3d.getBoundingClientRect();
+      const cssW = Math.max(1, Math.round(rect.width || this.lastCssW || window.innerWidth));
+      const cssH = Math.max(1, Math.round(rect.height || this.lastCssH || window.innerHeight));
+      const dpr = this.getEffectiveDpr(this.tier);
+      const pSize = this.getPerspectiveRenderSize(cssW, cssH);
+      this.cameraRig.resize(pSize.cssW, pSize.cssH);
+      this.quadView?.syncCameras();
+      this.post.resize(
+        Math.max(2, Math.floor(pSize.cssW * dpr)),
+        Math.max(2, Math.floor(pSize.cssH * dpr))
+      );
+    }
+
+    if (changed && emit) {
+      this.bridge.send({
+        type: 'view.layoutChanged',
+        layout: this.viewLayout,
+        activePane: this.activePane,
+      });
+    }
+    this.updateHazeBarButtons();
+  }
+
+  private buildQuadPhoneBar(): void {
+    const bar = this.quadPhoneBarEl;
+    if (!bar) return;
+    bar.innerHTML = '';
+    const items: Array<{ id: ViewPaneId; label: string }> = [
+      { id: 'top', label: 'Top' },
+      { id: 'front', label: 'Front' },
+      { id: 'side', label: 'Side' },
+      { id: 'perspective', label: '3D' },
+    ];
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quad-phone-btn';
+      btn.dataset.pane = item.id;
+      btn.textContent = item.label;
+      btn.onclick = () => {
+        this.setViewLayout('quad', item.id, true);
+      };
+      bar.appendChild(btn);
+    }
+  }
+
+  private updateQuadChrome(): void {
+    const quad = this.isQuadLayoutEffective();
+    const phone = this.isQuadPhoneMode();
+    if (this.quadOverlayEl) {
+      this.quadOverlayEl.classList.toggle('quad-grid', quad && !phone);
+      const tags = this.quadOverlayEl.querySelectorAll<HTMLElement>('.quad-pane-tag');
+      tags.forEach((tag) => {
+        tag.classList.toggle('active', tag.dataset.pane === this.activePane);
+      });
+    }
+    if (this.quadPhoneBarEl) {
+      const showWebSwitcher =
+        quad &&
+        phone &&
+        this.hostMode !== 'webview' &&
+        this.hostMode !== 'iframe';
+      this.quadPhoneBarEl.style.display = showWebSwitcher ? 'flex' : 'none';
+      const btns = this.quadPhoneBarEl.querySelectorAll<HTMLButtonElement>('.quad-phone-btn');
+      btns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.pane === this.activePane);
+      });
     }
   }
 

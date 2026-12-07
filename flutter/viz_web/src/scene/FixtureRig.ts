@@ -821,7 +821,9 @@ export class FixtureRig {
   public updateLabels(
     camera: THREE.Camera,
     viewportWidth: number,
-    viewportHeight: number
+    viewportHeight: number,
+    offsetX = 0,
+    offsetY = 0
   ): void {
     if (!this.labelsContainer) return;
 
@@ -912,8 +914,8 @@ export class FixtureRig {
       }
       py = Math.max(24, Math.min(viewportHeight - 6, py));
       item.el.style.display = 'block';
-      item.el.style.left = `${item.x.toFixed(1)}px`;
-      item.el.style.top = `${py.toFixed(1)}px`;
+      item.el.style.left = `${(offsetX + item.x).toFixed(1)}px`;
+      item.el.style.top = `${(offsetY + py).toFixed(1)}px`;
     }
   }
 

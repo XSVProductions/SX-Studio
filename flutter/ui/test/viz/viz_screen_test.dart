@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/viz/viz_fields.dart';
@@ -120,6 +121,7 @@ class _WindowsVizBridge {
         final script = call.arguments as String;
         if (script.startsWith(prefix)) {
           final message = jsonDecode(jsonDecode(script.substring(prefix.length, script.length - 2)) as String) as Json;
+          sent.add(message);
           if (message['type'] == 'scene.load') scenes.add(message.obj('envelope').obj('scene'));
         }
       }
@@ -138,6 +140,7 @@ class _WindowsVizBridge {
   static const _events = MethodChannel('io.jns.webview.win/1/events');
   final TestDefaultBinaryMessenger messenger;
   final scenes = <Json>[];
+  final sent = <Json>[];
   late String url;
 
   Future<void> _emit(String type, Object value) =>
@@ -442,5 +445,60 @@ void main() {
     });
     expect(target.readAsStringSync(), '%PDF-1.4');
     await end(tester, app);
+  });
+
+  testWidgets('4-view toggle sends quad layout and remembers the choice', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, '4-view');
+    final quadMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(quadMsg['layout'], 'quad');
+    expect(quadMsg['activePane'], 'perspective');
+
+    await end(tester, app);
+
+    // Reopen the 3D tab: saved quad choice is restored and sent on ready.
+    webView.sent.clear();
+    final app2 = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad'), isTrue);
+    await end(tester, app2);
+  });
+
+  testWidgets('4-view on a phone shows a single-view switcher and remembers the active pane', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+
+    expect(find.text('3D'), findsNothing);
+    await tap(tester, '4-view');
+    expect(find.text('Top'), findsOneWidget);
+    expect(find.text('Front'), findsOneWidget);
+    expect(find.text('Side'), findsOneWidget);
+    expect(find.text('3D'), findsOneWidget);
+
+    await tap(tester, 'Side');
+    final sideMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(sideMsg['layout'], 'quad');
+    expect(sideMsg['activePane'], 'side');
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+
+    // Reopen: remembered active pane stays 'side'.
+    webView.sent.clear();
+    final app2 = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad' && m['activePane'] == 'side'), isTrue);
+    await end(tester, app2);
   });
 }

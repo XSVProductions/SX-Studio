@@ -43,6 +43,7 @@ const ledMod = await loadTsModule('src/scene/LedScreenSystem.ts');
 const atmosMod = await loadTsModule('src/lighting/AtmosphereEffects.ts');
 const postMod = await loadTsModule('src/lighting/PostPipeline.ts');
 const offlineRenderMod = await loadTsModule('src/lighting/OfflinePathTracer.ts');
+const quadViewMod = await loadTsModule('src/tools/QuadView.ts');
 const cameraRigMod = await loadTsModule('src/tools/CameraRig.ts');
 const mockMod = await loadTsModule('src/mock.ts');
 const keyRouterMod = await loadTsModule('src/tools/KeyRouter.ts');
@@ -3367,6 +3368,79 @@ runTest('Sweep regressions: Esc closes popovers, portrait Plan view fits full ro
   assert.deepEqual(pruned.selectedIds, [{ fixtureId: 'fx_a', member: 0 }]);
   assert.equal(pruned.selectedStructureId, null);
   assert.equal(pruned.selectedObjectId, null);
+});
+
+runTest('4-view layout: 2x2 desktop panes, 390px phone single-pane switcher, ortho pan/zoom only, and bridge validation', () => {
+  // 1. Bridge validates layout and activePane on view.options and ignores invalid values
+  const parsed = bridge.validateInboundMessage({
+    type: 'view.options',
+    layout: 'quad',
+    activePane: 'side',
+  });
+  assert.equal(parsed?.type, 'view.options');
+  assert.equal(parsed?.layout, 'quad');
+  assert.equal(parsed?.activePane, 'side');
+
+  const bad = bridge.validateInboundMessage({
+    type: 'view.options',
+    layout: 'bogus',
+    activePane: 'diagonal',
+  });
+  assert.equal(bad?.type, 'view.options');
+  assert.equal(bad?.layout, undefined);
+  assert.equal(bad?.activePane, undefined);
+
+  // 2. Desktop (1280x800) splits cleanly into 4 non-overlapping quadrants; phone (390px) shows only activePane
+  assert.equal(quadViewMod.isPhoneQuadViewport(1280), false);
+  assert.equal(quadViewMod.isPhoneQuadViewport(390), true);
+
+  const topR = quadViewMod.getQuadPaneRect('top', 1280, 800, false, 'perspective');
+  const frontR = quadViewMod.getQuadPaneRect('front', 1280, 800, false, 'perspective');
+  const sideR = quadViewMod.getQuadPaneRect('side', 1280, 800, false, 'perspective');
+  const perspR = quadViewMod.getQuadPaneRect('perspective', 1280, 800, false, 'perspective');
+  assert.deepEqual(topR, { x: 0, y: 400, width: 640, height: 400 });
+  assert.deepEqual(frontR, { x: 640, y: 400, width: 640, height: 400 });
+  assert.deepEqual(sideR, { x: 0, y: 0, width: 640, height: 400 });
+  assert.deepEqual(perspR, { x: 640, y: 0, width: 640, height: 400 });
+
+  assert.deepEqual(quadViewMod.getQuadPaneRect('front', 390, 500, true, 'front'), {
+    x: 0,
+    y: 0,
+    width: 390,
+    height: 500,
+  });
+  assert.equal(quadViewMod.getQuadPaneRect('top', 390, 500, true, 'front'), null);
+  assert.equal(quadViewMod.getQuadPaneRect('perspective', 390, 500, true, 'front'), null);
+
+  // 3. Hit testing and sub-viewport NDC mapping
+  const canvasRect = { left: 100, top: 50, width: 1280, height: 800 };
+  assert.equal(quadViewMod.hitTestQuadPane(150, 100, canvasRect, false, 'perspective'), 'top');
+  assert.equal(quadViewMod.hitTestQuadPane(900, 100, canvasRect, false, 'perspective'), 'front');
+  assert.equal(quadViewMod.hitTestQuadPane(150, 600, canvasRect, false, 'perspective'), 'side');
+  assert.equal(quadViewMod.hitTestQuadPane(900, 600, canvasRect, false, 'perspective'), 'perspective');
+  assert.equal(quadViewMod.hitTestQuadPane(150, 100, { left: 0, top: 0, width: 390, height: 500 }, true, 'side'), 'side');
+
+  const centerNdc = quadViewMod.clientToPaneNdc(100 + 960, 50 + 600, canvasRect, perspR);
+  assert.ok(Math.abs(centerNdc.ndcX) < 1e-6 && Math.abs(centerNdc.ndcY) < 1e-6);
+
+  // 4. Orthographic framing, pan, and cursor-anchored zoom keep exact orthogonal directions (never rotate)
+  const bounds = { minX: -9, maxX: 9, minY: 0, maxY: 4.5, minZ: -12, maxZ: 12 };
+  const topF = quadViewMod.computeOrthoFraming('top', bounds, 1.6, 1, 0, 0);
+  assert.ok(topF.position[1] > bounds.maxY, 'Top ortho camera sits above ceiling');
+  assert.deepEqual(topF.up, [0, 0, 1]);
+  const frontF = quadViewMod.computeOrthoFraming('front', bounds, 1.6, 1, 0, 0);
+  assert.ok(frontF.position[2] < bounds.minZ, 'Front ortho camera sits behind back wall');
+  const sideF = quadViewMod.computeOrthoFraming('side', bounds, 1.6, 1, 0, 0);
+  assert.ok(sideF.position[0] < bounds.minX, 'Side ortho camera sits outside left wall');
+
+  const panned = quadViewMod.panOrthoState({ panU: 0, panV: 0, zoom: 1 }, 'top', 100, -50, 640, 400, bounds);
+  assert.ok(panned.panU < 0 && panned.panV < 0 && panned.zoom === 1);
+
+  const zoomed = quadViewMod.zoomOrthoState({ panU: 0, panV: 0, zoom: 1 }, 'front', 2.0, 0.5, 0.25, 1.6, bounds);
+  assert.equal(zoomed.zoom, 2.0);
+  assert.ok(zoomed.panU > 0 && zoomed.panV > 0, 'Cursor-anchored zoom shifts pan toward cursor quadrant');
+  const clamped = quadViewMod.zoomOrthoState({ panU: 0, panV: 0, zoom: 10 }, 'side', 5.0, 0, 0, 1.6, bounds);
+  assert.equal(clamped.zoom, quadViewMod.ORTHO_MAX_ZOOM);
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

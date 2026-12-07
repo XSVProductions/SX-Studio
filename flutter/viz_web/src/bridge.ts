@@ -426,6 +426,9 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       ) {
         out.activePane = obj.activePane;
       }
+      if (typeof obj.blind === 'boolean') {
+        out.blind = obj.blind;
+      }
       if (obj.hideWebControls && typeof obj.hideWebControls === 'object') {
         const hc = obj.hideWebControls as Record<string, unknown>;
         const hideOut: { haze?: boolean; aim?: boolean } = {};

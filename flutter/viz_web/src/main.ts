@@ -543,6 +543,7 @@ class VizApp {
         fixtureCount: this.currentSceneSpec.fixtures.length,
         shaftInstances: this.beams?.getLastShaftInstanceCount() ?? 0,
         streamConnected: this.stream.isConnected(),
+        blind: this.stream.isBlind(),
         useMockAnimation: this.useMockAnimation,
         hasInitialStream: this.initialStreamPath !== null,
         resizeCount: this.resizeCount,
@@ -1356,6 +1357,12 @@ class VizApp {
             msg.activePane ?? this.activePane,
             false
           );
+        }
+        if (msg.blind !== undefined) {
+          this.stream.setBlind(msg.blind);
+          if (msg.blind && this.aimMode) {
+            this.setAimMode(false);
+          }
         }
         if (msg.hideWebControls) {
           if (msg.hideWebControls.haze !== undefined) {
@@ -3466,13 +3473,18 @@ class VizApp {
       | 'connected'
       | 'idle'
       | 'live'
+      | 'blind'
       | 'patchMismatch'
       | 'outputLost',
     source?: string,
     message?: string
   ): void {
     if (this.hostMode !== 'window') return;
-    if (state === 'live') {
+    if (state === 'blind') {
+      const detail = message && message.trim().length > 0 ? message.replace(/^Blind preview:\s*/i, '') : 'Offline preview';
+      this.statusText = `BLIND PREVIEW (NOT LIVE) - ${detail}. Stage lights are unchanged.`;
+      this.statusTone = 'warn';
+    } else if (state === 'live') {
       const label = message && message.trim().length > 0 ? message : source ?? 'SX Player';
       this.statusText = `Live: ${label}`;
       this.statusTone = 'live';

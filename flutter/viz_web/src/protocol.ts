@@ -275,6 +275,7 @@ export interface ViewOptionsPayload {
   crowdDensity?: CrowdDensityPreset | number;
   layout?: ViewLayoutMode;
   activePane?: ViewPaneId;
+  blind?: boolean;
   hideWebControls?: {
     haze?: boolean;
     aim?: boolean;
@@ -546,6 +547,7 @@ export interface StreamStatusMessage {
     | 'connected'
     | 'idle'
     | 'live'
+    | 'blind'
     | 'patchMismatch'
     | 'outputLost';
   source?: string;

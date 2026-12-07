@@ -34,6 +34,7 @@ class _Engine {
   final scenes = <Map<String, String>>[];
   Json? saved;
   List<Json> selected = [];
+  Json blind = {'active': false};
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
 
@@ -96,6 +97,33 @@ class _Engine {
         return {'ok': true, 'revision': 1, 'fixtures': selected};
       }(),
       '/api/viz/aim/release' => {'ok': true},
+      '/api/viz/blind' => {'ok': true, 'blind': blind},
+      '/api/viz/blind/set' => () {
+        final body = posts.last.$2;
+        blind = {'active': true, 'kind': body.str('kind'), 'label': body.str('label'), 'runnerActive': true};
+        return {'ok': true, 'blind': blind};
+      }(),
+      '/api/viz/blind/clear' => () {
+        blind = {'active': false};
+        return {'ok': true, 'blind': blind};
+      }(),
+      '/api/scenes' => {
+        'ok': true,
+        'show': 'Test Show',
+        'scenes': [
+          {'file': 'Warm Wash.scex', 'name': 'Warm Wash', 'steps': 1, 'heads': 2, 'used': <String>[], 'trimmed': false, 'at': '2026-12-07T12:00:00'},
+        ],
+      },
+      '/api/presets' => {
+        'ok': true,
+        'rev': 1,
+        'presets': [
+          {'id': 'p1', 'name': 'Amber Wash', 'kind': 'color', 'group': '', 'hex': 'ffb000'},
+        ],
+        'groups': <Object>[],
+        'starters': <String>[],
+        'error': '',
+      },
       '/api/viz/paperwork' => {'ok': true, 'filename': 'The room.pdf', 'data': base64Encode(utf8.encode('%PDF-1.4'))},
       _ => {'ok': false, 'error': 'not in this test'},
     };
@@ -531,6 +559,64 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('3D'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('Blind preview shows unmistakable banner, disables Aim live, previews a scene, and exits cleanly', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
+    await tap(tester, 'Blind');
+
+    expect(find.text('BLIND PREVIEW (NOT LIVE) - Pick a scene or preset. Stage lights are unchanged.'), findsOneWidget);
+    expect(find.text('Back to Live'), findsOneWidget);
+    expect(find.text('Switch back to Live to aim real lights.'), findsOneWidget);
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['blind'] == true), isTrue);
+
+    // Aim live must be disabled while Blind preview is on.
+    final aimBtn = tester.widget<MiniButton>(find.widgetWithText(MiniButton, 'Aim live'));
+    expect(aimBtn.onPressed, isNull);
+
+    // Pick a scene in the blind target menu -> calls /api/viz/blind/set and updates banner label.
+    await tap(tester, 'Scene to preview');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Warm Wash');
+    await tester.pumpAndSettle();
+    expect(engine.posts.any((p) => p.$1 == '/api/viz/blind/set' && p.$2['kind'] == 'scene' && p.$2['path'] == 'Warm Wash.scex'), isTrue);
+    expect(find.text('BLIND PREVIEW (NOT LIVE) - Warm Wash. Stage lights are unchanged.'), findsOneWidget);
+
+    // Back to Live clears blind state, sends blind: false, hides banner, and re-enables Aim live.
+    await tap(tester, 'Back to Live');
+    expect(engine.posts.any((p) => p.$1 == '/api/viz/blind/clear'), isTrue);
+    expect(webView.sent.lastWhere((m) => m['type'] == 'view.options' && m.containsKey('blind'))['blind'], isFalse);
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
+    final aimAfter = tester.widget<MiniButton>(find.widgetWithText(MiniButton, 'Aim live'));
+    expect(aimAfter.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('Blind preview fits a 390px phone with banner and Back to Live button', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, 'Blind');
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsOneWidget);
+    expect(find.text('Back to Live'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tap(tester, 'Back to Live');
+    expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
     expect(tester.takeException(), isNull);
     await end(tester, app);
   });

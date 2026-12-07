@@ -98,6 +98,13 @@ class _VizScreenState extends State<VizScreen> {
   var _layout = 'single';
   var _activePane = 'perspective';
   var _quadPhoneMode = false;
+  var _blind = false;
+  var _blindBusy = false;
+  VizBlindState _blindState = const VizBlindState();
+  var _blindScenes = <String, String>{};
+  var _blindPresets = <String, String>{};
+  String? _blindSceneFile;
+  String? _blindPresetId;
   final _picked = <VizPick>[];
   Timer? _selectionPoll;
   Future<void> _selectionWrite = Future.value();
@@ -252,6 +259,7 @@ class _VizScreenState extends State<VizScreen> {
       // The venue library also works without a show or a linked room.
     }
     await _loadScene();
+    unawaited(_syncBlindStatus());
   }
 
   VizRig? _rigFor(VizVenue venue) => vizRig(venue, _app.vizScene.venueId == venue.id ? _app.vizScene.rigId : null);
@@ -271,7 +279,10 @@ class _VizScreenState extends State<VizScreen> {
     } on ApiException {
       // The scene request reports a venue that has been removed.
     }
-    if (mounted) await _loadScene();
+    if (mounted) {
+      await _loadScene();
+      unawaited(_syncBlindStatus());
+    }
   }
 
   Future<void> _loadVenues() async {
@@ -337,7 +348,15 @@ class _VizScreenState extends State<VizScreen> {
 
   /// Everything the page should know, sent again whenever it (re)starts.
   void _sendState() {
-    _host.send({'type': 'view.options', 'tier': _tier, 'labels': _labels, 'labelMode': _labels ? 'name' : 'off', 'layout': _layout, 'activePane': _activePane});
+    _host.send({
+      'type': 'view.options',
+      'tier': _tier,
+      'labels': _labels,
+      'labelMode': _labels ? 'name' : 'off',
+      'layout': _layout,
+      'activePane': _activePane,
+      'blind': _blind,
+    });
     _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
     _host.send({'type': 'tool.set', 'tool': _tool});
     if (_dirty) _sendPreview();
@@ -396,7 +415,7 @@ class _VizScreenState extends State<VizScreen> {
       case 'stream.status':
         final state = '${m['state'] ?? ''}';
         final message = '${m['message'] ?? ''}';
-        final up = state == 'connected' || state == 'live' || state == 'idle';
+        final up = state == 'connected' || state == 'live' || state == 'idle' || state == 'blind';
         if (up) _ticketer.connected();
         if (state == _streamState && message == _streamMessage && (!up || _streamNote.isEmpty)) return;
         // a (re)connected stream loads the saved scene over the unsaved preview: put it back
@@ -514,6 +533,127 @@ class _VizScreenState extends State<VizScreen> {
     setState(() => _activePane = pane);
     _store?.set(_paneKey, pane);
     _host.send({'type': 'view.options', 'layout': _layout, 'activePane': _activePane});
+  }
+
+  Future<void> _syncBlindStatus() async {
+    try {
+      final state = await _client.vizBlind();
+      if (!mounted) return;
+      if (state.active) {
+        final wasBlind = _blind;
+        setState(() {
+          _blind = true;
+          _blindState = state;
+        });
+        if (!wasBlind) {
+          if (_tool == 'aim') _setAim(false);
+          _host.send({'type': 'view.options', 'blind': true});
+          unawaited(_loadBlindTargets());
+        }
+      } else if (_blindState.active) {
+        setState(() => _blindState = const VizBlindState());
+      }
+    } on ApiException {
+      // Blind status is optional for older or stubbed test engines.
+    }
+  }
+
+  Future<void> _loadBlindTargets() async {
+    final nextScenes = <String, String>{};
+    final nextPresets = <String, String>{};
+    try {
+      final list = await _client.scenes();
+      for (final item in list.scenes) {
+        nextScenes[item.file] = item.name;
+      }
+    } on ApiException {
+      // A show without scenes can still preview presets.
+    }
+    try {
+      final book = await _client.presets();
+      for (final preset in book.presets) {
+        nextPresets[preset.id] = preset.name;
+      }
+    } on ApiException {
+      // A show without presets can still preview scenes.
+    }
+    if (!mounted) return;
+    setState(() {
+      _blindScenes = nextScenes;
+      _blindPresets = nextPresets;
+    });
+  }
+
+  Future<void> _toggleBlind() async {
+    if (_blind) {
+      await _exitBlind();
+      return;
+    }
+    if (_tool == 'aim') _setAim(false);
+    setState(() {
+      _blind = true;
+      _error = '';
+    });
+    _host.send({'type': 'view.options', 'blind': true});
+    await Future.wait([_syncBlindStatus(), _loadBlindTargets()]);
+  }
+
+  Future<void> _exitBlind() async {
+    setState(() {
+      _blindBusy = true;
+      _blind = false;
+      _blindState = const VizBlindState();
+      _blindSceneFile = null;
+      _blindPresetId = null;
+    });
+    _host.send({'type': 'view.options', 'blind': false});
+    try {
+      await _client.clearVizBlind();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _blindBusy = false);
+    }
+  }
+
+  Future<void> _previewBlindScene(String file) async {
+    final label = _blindScenes[file] ?? file;
+    setState(() {
+      _blindBusy = true;
+      _blindSceneFile = file;
+      _blindPresetId = null;
+      _error = '';
+    });
+    _host.send({'type': 'view.options', 'blind': true});
+    try {
+      final state = await _client.setVizBlind({'kind': 'scene', 'path': file, 'label': label});
+      if (!mounted) return;
+      setState(() => _blindState = state);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _blindBusy = false);
+    }
+  }
+
+  Future<void> _previewBlindPreset(String id) async {
+    final label = _blindPresets[id] ?? id;
+    setState(() {
+      _blindBusy = true;
+      _blindPresetId = id;
+      _blindSceneFile = null;
+      _error = '';
+    });
+    _host.send({'type': 'view.options', 'blind': true});
+    try {
+      final state = await _client.setVizBlind({'kind': 'preset', 'presetId': id, 'label': label, 'base': 'clean'});
+      if (!mounted) return;
+      setState(() => _blindState = state);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _blindBusy = false);
+    }
   }
 
   void _camera(String name) => _host.send({'type': 'camera.preset', 'name': name});
@@ -886,6 +1026,7 @@ class _VizScreenState extends State<VizScreen> {
           const SizedBox(height: 10),
           if (_error.isNotEmpty) ...[ErrorBox(_error), const SizedBox(height: 10)],
           if (_dirty) ...[_saveBar(), const SizedBox(height: 10)],
+          if (_blind) ...[_blindBar(), const SizedBox(height: 10)],
           Expanded(
             child: wide
                 ? Row(
@@ -989,6 +1130,7 @@ class _VizScreenState extends State<VizScreen> {
             child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
         MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad')),
+        _blindToggleButton(),
         MiniButton(
           'Labels',
           on: _labels,
@@ -997,7 +1139,7 @@ class _VizScreenState extends State<VizScreen> {
             _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
           },
         ),
-        if (!_setup) MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy ? null : () => _setAim(_tool != 'aim')),
+        if (!_setup) MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy || _blind ? null : () => _setAim(_tool != 'aim')),
         if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
         if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
@@ -1010,14 +1152,37 @@ class _VizScreenState extends State<VizScreen> {
         if (!kIsWeb) _exchangeMenu(),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
-        if (_streamLine.isNotEmpty) Text(_streamLine, style: TextStyle(color: _streamNote.isEmpty ? Sx.dim : Sx.amber, fontSize: 12)),
+        if (_streamLine.isNotEmpty)
+          Text(_streamLine, style: TextStyle(color: _streamNote.isNotEmpty || _blind || _streamState == 'blind' ? Sx.amber : Sx.dim, fontSize: 12)),
       ],
+    );
+  }
+
+  Widget _blindToggleButton() {
+    final onPressed = _blindBusy || _poppedOut ? null : () => unawaited(_toggleBlind());
+    if (!_blind) return MiniButton('Blind', onPressed: onPressed);
+    return InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Sx.amber.withValues(alpha: .16),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Sx.amber),
+        ),
+        child: Text(
+          'Blind',
+          style: TextStyle(color: Sx.amber, fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+      ),
     );
   }
 
   String get _streamLine {
     if (_streamNote.isNotEmpty) return _streamNote;
     return switch (_streamState) {
+      'blind' => _streamMessage.isEmpty ? 'Blind preview (not live)' : _streamMessage,
       'live' => _streamMessage.isEmpty ? 'Live' : _streamMessage,
       'idle' => _streamMessage.isEmpty ? 'Connected, the show is not playing' : _streamMessage,
       'patchMismatch' => 'The show patch changed. Restart the player to see it.',
@@ -1025,6 +1190,66 @@ class _VizScreenState extends State<VizScreen> {
       'connecting' => 'Connecting',
       _ => '',
     };
+  }
+
+  Widget _blindBar() {
+    final label = _blindState.active && _blindState.label.isNotEmpty ? _blindState.label : 'Pick a scene or preset';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Sx.amber.withValues(alpha: .12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Sx.amber, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'BLIND PREVIEW (NOT LIVE) - $label. Stage lights are unchanged.',
+                  style: TextStyle(color: Sx.amber, fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+              ),
+              const SizedBox(width: 8),
+              MiniButton('Back to Live', onPressed: _blindBusy ? null : () => unawaited(_exitBlind())),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (_blindScenes.isNotEmpty)
+                SizedBox(
+                  width: 190,
+                  child: SxMenu<String>(
+                    items: _blindScenes,
+                    value: _blindSceneFile,
+                    hint: 'Scene to preview',
+                    hintColor: Sx.text,
+                    onPick: _blindBusy ? null : (file) => unawaited(_previewBlindScene(file)),
+                  ),
+                ),
+              if (_blindPresets.isNotEmpty)
+                SizedBox(
+                  width: 190,
+                  child: SxMenu<String>(
+                    items: _blindPresets,
+                    value: _blindPresetId,
+                    hint: 'Preset to preview',
+                    hintColor: Sx.text,
+                    onPick: _blindBusy ? null : (id) => unawaited(_previewBlindPreset(id)),
+                  ),
+                ),
+              if (!_setup) Text('Switch back to Live to aim real lights.', style: Sx.sub),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _saveBar() => Container(
@@ -1065,7 +1290,7 @@ class _VizScreenState extends State<VizScreen> {
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: Sx.well,
-          border: Border.all(color: Sx.line),
+          border: Border.all(color: _blind ? Sx.amber : Sx.line, width: _blind ? 2 : 1),
         ),
         child: Stack(
           fit: StackFit.expand,

@@ -3443,6 +3443,79 @@ runTest('4-view layout: 2x2 desktop panes, 390px phone single-pane switcher, ort
   assert.equal(clamped.zoom, quadViewMod.ORTHO_MAX_ZOOM);
 });
 
+runTest('Blind preview: bridge validates view.options.blind and VizStreamClient sends viewer.blind across reconnects', () => {
+  const onMsg = bridge.validateInboundMessage({ type: 'view.options', blind: true });
+  assert.equal(onMsg?.type, 'view.options');
+  assert.equal(onMsg?.blind, true);
+
+  const offMsg = bridge.validateInboundMessage({ type: 'view.options', blind: false });
+  assert.equal(offMsg?.blind, false);
+
+  const badMsg = bridge.validateInboundMessage({ type: 'view.options', blind: 'yes' });
+  assert.equal(badMsg?.blind, undefined);
+
+  const prevWindow = globalThis.window;
+  const prevWS = globalThis.WebSocket;
+  let wsInstance = null;
+  const sent = [];
+  const statuses = [];
+  class MockWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      wsInstance = this;
+    }
+    send(payload) {
+      sent.push(JSON.parse(payload));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:47341' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  globalThis.WebSocket = MockWebSocket;
+  try {
+    const client = new streamMod.VizStreamClient({
+      onStatus: (state, source, message) => statuses.push({ state, source, message }),
+      onScene: () => {},
+      onTicketNeeded: () => {},
+      onError: () => {},
+    });
+    client.open('/api/viz/stream?ticket=t-blind-1');
+    wsInstance.onopen();
+    assert.equal(client.isBlind(), false);
+    assert.equal(sent.length, 0);
+
+    client.setBlind(true);
+    assert.equal(client.isBlind(), true);
+    assert.deepEqual(sent[sent.length - 1], { type: 'viewer.blind', enabled: true });
+
+    wsInstance.onmessage({
+      data: JSON.stringify({ type: 'status', state: 'blind', message: 'Blind preview: Warm Wash' }),
+    });
+    const blindStatus = statuses[statuses.length - 1];
+    assert.deepEqual(blindStatus, { state: 'blind', source: 'blind', message: 'Blind preview: Warm Wash' });
+
+    // Reopen stream while blind is still true -> automatically re-sends viewer.blind on open.
+    sent.length = 0;
+    client.open('/api/viz/stream?ticket=t-blind-2');
+    wsInstance.onopen();
+    assert.deepEqual(sent, [{ type: 'viewer.blind', enabled: true }]);
+
+    client.setBlind(false);
+    assert.equal(client.isBlind(), false);
+    assert.deepEqual(sent[sent.length - 1], { type: 'viewer.blind', enabled: false });
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.WebSocket = prevWS;
+  }
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

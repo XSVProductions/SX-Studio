@@ -10,6 +10,7 @@ import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
 import '../../show/text_files.dart';
 import '../../viz/aim.dart';
+import '../../viz/blind_preview.dart';
 import '../../viz/frame.dart';
 import '../../viz/gdtf.dart';
 import '../../viz/model_store.dart';
@@ -135,6 +136,29 @@ void registerVizRoutes(Engine e) {
     }
   });
   e.api.post('/api/viz/aim/release', (_) => aim.release());
+  e.api.get('/api/viz/blind', (_) => {'ok': true, 'blind': stream.blindStatus});
+  e.api.post('/api/viz/blind/set', (req) async {
+    try {
+      Uint8List? liveBase;
+      if (req.body.str('kind').trim().toLowerCase() == 'preset' && (req.body.strOrNull('base') ?? '').trim().toLowerCase() == 'live') {
+        final player = e.find<LabPlayer>()?.player;
+        if (player != null && player.running) {
+          // One-shot read-only copy of the current live frame; never writes to SX Player.
+          final sample = await player.sampleFrame();
+          if (sample != null) liveBase = Uint8List.fromList(sample.bytes);
+        }
+      }
+      final spec = BlindPreviewSpec.fromRequest(e.show(), req.body, settingsFolder: e.workspace.preferences, liveBaseFrame: liveBase);
+      stream.setBlind(spec);
+      return {'ok': true, 'blind': stream.blindStatus};
+    } on FormatException catch (error) {
+      throw ToolError(error.message);
+    }
+  });
+  e.api.post('/api/viz/blind/clear', (_) {
+    stream.clearBlind();
+    return {'ok': true, 'blind': stream.blindStatus};
+  });
 }
 
 Uint8List _exchangeBytes(Json body) {

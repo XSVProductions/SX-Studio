@@ -12,6 +12,7 @@ export interface StreamClientCallbacks {
       | 'connected'
       | 'idle'
       | 'live'
+      | 'blind'
       | 'patchMismatch'
       | 'outputLost',
     source?: string,
@@ -44,6 +45,7 @@ export class VizStreamClient {
   private active = true;
   private wantsStream = false;
   private closedManually = false;
+  private blindEnabled = false;
 
   private activeGeneration: number | null = null;
   private activePatchRevision: number | null = null;
@@ -75,6 +77,20 @@ export class VizStreamClient {
 
   public isConnected(): boolean {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
+  public isBlind(): boolean {
+    return this.blindEnabled;
+  }
+
+  public setBlind(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.blindEnabled === next) return;
+    this.blindEnabled = next;
+    this.latestSnapshot = null;
+    if (this.isConnected()) {
+      this.sendJson({ type: 'viewer.blind', enabled: this.blindEnabled });
+    }
   }
 
   public open(streamPath: string): void {
@@ -113,6 +129,9 @@ export class VizStreamClient {
     ws.onopen = () => {
       if (this.socket !== ws) return;
       this.callbacks.onStatus('connected', this.currentSource);
+      if (this.blindEnabled) {
+        this.sendJson({ type: 'viewer.blind', enabled: true });
+      }
       this.startHeartbeat();
     };
 
@@ -251,7 +270,10 @@ export class VizStreamClient {
           this.currentSource = 'player';
         }
       }
-      if (
+      if (state === 'blind') {
+        this.currentSource = 'blind';
+        this.callbacks.onStatus('blind', 'blind', message);
+      } else if (
         state === 'idle' ||
         state === 'live' ||
         state === 'patchMismatch' ||

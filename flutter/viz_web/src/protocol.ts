@@ -668,6 +668,7 @@ export interface ViewLayoutChangedMessage {
   type: 'view.layoutChanged';
   layout: ViewLayoutMode;
   activePane: ViewPaneId;
+  phoneMode: boolean;
 }
 
 export type OutboundMessage =

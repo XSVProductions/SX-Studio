@@ -13,6 +13,7 @@ import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/viz/viz_fields.dart';
 import 'package:sx_studio/screens/viz/viz_screen.dart';
 import 'package:sx_studio/theme.dart';
+import 'package:sx_studio/widgets/sx_widgets.dart';
 
 Json fixture(String id, String name, int address, List<num> at) => {
   'fixtureId': id,
@@ -500,5 +501,37 @@ void main() {
     await tester.pump();
     expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad' && m['activePane'] == 'side'), isTrue);
     await end(tester, app2);
+  });
+
+  testWidgets('4-view shows the pane switcher in wide layout when the page reports phoneMode', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine();
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1000, 800));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, '4-view');
+    expect(webView.sent.any((m) => m['type'] == 'view.options' && m['layout'] == 'quad'), isTrue);
+    expect(find.text('3D'), findsNothing);
+
+    await webView.post({'type': 'view.layoutChanged', 'layout': 'quad', 'activePane': 'perspective', 'phoneMode': true});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3D'), findsOneWidget);
+    expect(find.byType(Seg<String>), findsOneWidget);
+
+    await tester.tap(find.descendant(of: find.byType(Seg<String>), matching: find.text('Front')));
+    await tester.pump();
+    final frontMsg = webView.sent.lastWhere((m) => m['type'] == 'view.options');
+    expect(frontMsg['layout'], 'quad');
+    expect(frontMsg['activePane'], 'front');
+
+    await webView.post({'type': 'view.layoutChanged', 'layout': 'quad', 'activePane': 'front', 'phoneMode': false});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3D'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
   });
 }

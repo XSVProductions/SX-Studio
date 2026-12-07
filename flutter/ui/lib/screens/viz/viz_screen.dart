@@ -97,6 +97,7 @@ class _VizScreenState extends State<VizScreen> {
   PageStore? _store;
   var _layout = 'single';
   var _activePane = 'perspective';
+  var _quadPhoneMode = false;
   final _picked = <VizPick>[];
   Timer? _selectionPoll;
   Future<void> _selectionWrite = Future.value();
@@ -423,10 +424,12 @@ class _VizScreenState extends State<VizScreen> {
         final pane = m.strOrNull('activePane');
         final nextLayout = layout == 'quad' || layout == 'single' ? layout! : _layout;
         final nextPane = pane != null && _quadPanes.containsKey(pane) ? pane : _activePane;
-        if (nextLayout != _layout || nextPane != _activePane) {
+        final nextPhoneMode = m.containsKey('phoneMode') ? m['phoneMode'] == true : _quadPhoneMode;
+        if (nextLayout != _layout || nextPane != _activePane || nextPhoneMode != _quadPhoneMode) {
           setState(() {
             _layout = nextLayout;
             _activePane = nextPane;
+            _quadPhoneMode = nextPhoneMode;
           });
           _store?.set(_layoutKey, _layout);
           _store?.set(_paneKey, _activePane);
@@ -890,7 +893,18 @@ class _VizScreenState extends State<VizScreen> {
                     children: [
                       SizedBox(width: 230, child: _list()),
                       const SizedBox(width: 10),
-                      Expanded(child: view),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_layout == 'quad' && _quadPhoneMode && !_poppedOut) ...[
+                              Seg<String>(value: _activePane, options: _quadPanes, onChanged: _setActivePane),
+                              const SizedBox(height: 8),
+                            ],
+                            Expanded(child: view),
+                          ],
+                        ),
+                      ),
                       const SizedBox(width: 10),
                       SizedBox(width: _setup ? 320 : 260, child: side),
                     ],

@@ -222,6 +222,7 @@ class VizApp {
   private quadView: QuadViewController | null = null;
   private viewLayout: ViewLayoutMode = 'single';
   private activePane: ViewPaneId = 'perspective';
+  private lastReportedPhoneMode: boolean | null = null;
   private readonly prevCamPos = new THREE.Vector3();
   private readonly camDeltaVec = new THREE.Vector3();
   private readonly camRightVec = new THREE.Vector3();
@@ -918,11 +919,7 @@ class VizApp {
         this.activePane = pane;
         this.persistQuadChoice();
         this.updateQuadChrome();
-        this.bridge.send({
-          type: 'view.layoutChanged',
-          layout: this.viewLayout,
-          activePane: this.activePane,
-        });
+        this.emitLayoutChanged();
       },
       isDragBlocked: () => Boolean(this.setupTools?.isDraggingGizmo()),
     });
@@ -954,6 +951,7 @@ class VizApp {
       return res ? { camera: res.camera, ndcX: res.ndcX, ndcY: res.ndcY } : null;
     });
     this.updateQuadChrome();
+    this.emitLayoutChanged();
 
     this.setupTools = new SetupTools(this.cameraRig.camera, this.canvas3d, {
       onDraggingChanged: (dragging) => {
@@ -1248,6 +1246,10 @@ class VizApp {
     this.cameraRig.resize(pSize.cssW, pSize.cssH);
     this.quadView?.syncCameras();
     this.updateQuadChrome();
+    const phoneModeNow = isPhoneQuadViewport(cssW);
+    if (this.lastReportedPhoneMode !== phoneModeNow) {
+      this.emitLayoutChanged(phoneModeNow);
+    }
 
     const drawW = Math.max(2, Math.floor(pSize.cssW * dpr));
     const drawH = Math.max(2, Math.floor(pSize.cssH * dpr));
@@ -3321,6 +3323,17 @@ class VizApp {
     }
   }
 
+  private emitLayoutChanged(phoneOverride?: boolean): void {
+    const phoneMode = phoneOverride ?? this.isQuadPhoneMode();
+    this.lastReportedPhoneMode = phoneMode;
+    this.bridge.send({
+      type: 'view.layoutChanged',
+      layout: this.viewLayout,
+      activePane: this.activePane,
+      phoneMode,
+    });
+  }
+
   private setViewLayout(
     layout: ViewLayoutMode,
     activePane?: ViewPaneId,
@@ -3329,7 +3342,12 @@ class VizApp {
     const nextLayout: ViewLayoutMode =
       this.hostMode === 'dock' ? 'single' : layout;
     const nextPane: ViewPaneId = activePane ?? this.activePane;
-    const changed = nextLayout !== this.viewLayout || nextPane !== this.activePane;
+    const phoneMode = this.isQuadPhoneMode();
+    const phoneChanged = phoneMode !== this.lastReportedPhoneMode;
+    const changed =
+      nextLayout !== this.viewLayout ||
+      nextPane !== this.activePane ||
+      phoneChanged;
     this.viewLayout = nextLayout;
     this.activePane = nextPane;
     this.quadView?.setLayout(nextLayout);
@@ -3351,12 +3369,8 @@ class VizApp {
       );
     }
 
-    if (changed && emit) {
-      this.bridge.send({
-        type: 'view.layoutChanged',
-        layout: this.viewLayout,
-        activePane: this.activePane,
-      });
+    if ((changed && emit) || phoneChanged) {
+      this.emitLayoutChanged(phoneMode);
     }
     this.updateHazeBarButtons();
   }

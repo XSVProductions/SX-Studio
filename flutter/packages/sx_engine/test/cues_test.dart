@@ -121,6 +121,49 @@ void main() {
       expect(f[1], 50);
     });
 
+    test('16-bit pan, tilt, and dimmer pairs crossfade as single 16-bit values without coarse carry-over jitter', () {
+      final c = PlayerCore(
+        PlayerFiles(
+          {'1': 1},
+          _Scenes({
+            'pos1.scex': {0: 128, 1: 240, 2: 64, 3: 200, 4: 10, 5: 250},
+            'pos2.scex': {0: 129, 1: 16, 2: 65, 3: 56, 4: 11, 5: 6},
+          }),
+        ),
+      );
+      c.clearBoard();
+      c.addButton('page1_button1', 'pos1.scex', 'POS1', 1, false, -1, null, 1, -1, 1, -1, 0, 0);
+      c.addButton('page2_button1', 'pos2.scex', 'POS2', 2, false, -1, null, 1, -1, 1, -1, 0, 0);
+      c.apply(const EffectsCommand([], FxRig(heads: [FxHead(id: '1', pan: 0, upan: 1, tilt: 2, utilt: 3, dim: 4, udim: 5)])), 0);
+      c.apply(
+        const CuesCommand([
+          CueList(
+            id: 'c1',
+            name: 'Movers',
+            cues: [
+              Cue(looks: ['POS1'], fade: 0),
+              Cue(looks: ['POS2'], fade: 2),
+            ],
+          ),
+        ]),
+        0,
+      );
+      c.apply(const CueGoCommand('c1'), 0);
+      final start = c.frame(100);
+      expect((start[0], start[1]), (128, 240));
+      c.apply(const CueGoCommand('c1'), 100);
+      // Midpoint at t = 0.5 (1000 ms into a 2000 ms fade):
+      // Pan:  (128<<8|240)=33008 -> (129<<8|16)=33040 => midpoint 33024 = (129, 0)
+      // Tilt: (64<<8|200)=16584  -> (65<<8|56)=16696  => midpoint 16640 = (65, 0)
+      // Dim:  (10<<8|250)=2810   -> (11<<8|6)=2822    => midpoint 2816  = (11, 0)
+      final mid = c.frame(1100);
+      expect((mid[0], mid[1]), (129, 0));
+      expect((mid[2], mid[3]), (65, 0));
+      expect((mid[4], mid[5]), (11, 0));
+      final end = c.frame(2200);
+      expect((end[0], end[1], end[2], end[3], end[4], end[5]), (129, 16, 65, 56, 11, 6));
+    });
+
     test('only: false turns off just what the cue before turned on', () {
       final c = _core()..apply(const CuesCommand([_list]), 0);
       c.press('page3_button1', 0); // WASH by hand

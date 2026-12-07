@@ -4,8 +4,10 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../audio/audio_input.dart';
 import '../../audio/music_runner.dart';
+import '../../player/lab_player.dart';
 import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
+import '../../player/player_show.dart';
 import '../../show/live_ini.dart';
 import '../../show/show_env.dart';
 import '../../tools/drop_control.dart';
@@ -24,10 +26,25 @@ void registerMusicRoutes(Engine e) {
     }
   }
 
+  String legacyRoot() {
+    try {
+      return e.workspace.legacyRoot();
+    } on ToolError {
+      return '';
+    }
+  }
+
+  int studioOs2lPort() {
+    final lab = e.find<LabPlayer>();
+    final livePort = lab?.os2lPort ?? 0;
+    if (livePort > 0) return livePort;
+    return PlayerDevices.readForWorkspace(e.workspace.preferences, legacyRoot: legacyRoot()).os2lPort;
+  }
+
   final runner = MusicRunner(
     settingsFile: file,
     os2lPort: () {
-      if (e.workspace.studio) return 0;
+      if (e.workspace.studio) return studioOs2lPort();
       final r = root();
       return r == null ? 7350 : readOs2lSetup(r).port;
     },
@@ -43,7 +60,7 @@ void registerMusicRoutes(Engine e) {
   MusicInfo info([MusicSettings? s]) {
     s ??= readMusicSettings(file());
     final r = root();
-    final os2l = r == null ? (on: false, port: 7350) : readOs2lSetup(r);
+    final os2l = e.workspace.studio ? (on: false, port: studioOs2lPort()) : (r == null ? (on: false, port: 7350) : readOs2lSetup(r));
     var missing = <String>[];
     if (r != null) {
       try {
@@ -62,12 +79,13 @@ void registerMusicRoutes(Engine e) {
     } on Object {
       devices = const [];
     }
+    final playerOn = e.find<PlayerControl>()?.running ?? false;
     return MusicInfo(
       settings: s,
       status: runner.status(),
       devices: devices,
       canListen: Platform.isWindows,
-      os2lOn: !e.workspace.studio && (os2l.on || (e.find<PlayerControl>()?.running ?? false)),
+      os2lOn: e.workspace.studio ? (playerOn && os2l.port > 0) : (os2l.on || playerOn),
       os2lPort: os2l.port,
       missing: missing.toSet().toList(),
     );

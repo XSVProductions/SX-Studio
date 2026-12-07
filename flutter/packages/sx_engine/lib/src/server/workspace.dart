@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../apc40/runner.dart';
 import '../audio/music_runner.dart';
 import '../dmx/default_dmx.dart';
 import '../dmx/output_settings.dart';
@@ -49,8 +50,15 @@ class WorkspaceHub {
   bool get studio => mode == WorkspaceMode.studio;
   WorkspaceProject? get project => studio ? _active : null;
 
-  /// Each project has its own device-local preferences and controller maps.
-  String get preferences => studio ? p.join(engine.settingsFolder, 'projects', fileEditRevision(_project, const [])) : engine.settingsFolder;
+  /// Each project has its own device-local preferences and controller maps,
+  /// keyed by the stable project ID stored inside `.sxshow` (falling back to
+  /// the path hash for older or read-only files without an embedded ID).
+  String get preferences => studio ? p.join(engine.settingsFolder, 'projects', _projectKey) : engine.settingsFolder;
+
+  String get _projectKey {
+    final id = _active?.projectId ?? '';
+    return id.isNotEmpty ? id : fileEditRevision(_project, const []);
+  }
 
   /// The legacy location, also available for read-only transfers from Studio.
   String legacyRoot() => _legacy.isEmpty ? engine.config.showPath ?? findShow() : _legacy;
@@ -98,7 +106,9 @@ class WorkspaceHub {
   void restore() {
     if (!studio || _project.isEmpty) return;
     try {
-      _active = WorkspaceProject.open(_project);
+      final opened = WorkspaceProject.open(_project);
+      _active = opened;
+      _migrateProjectPrefs(opened);
     } on ToolError catch (error) {
       _error = error.message;
     }
@@ -148,6 +158,7 @@ class WorkspaceHub {
       writeTextSafely(_prefs, jsonEncode({'mode': next.name, 'showFolder': legacy, 'project': project}), bom: false);
       final previous = _active;
       _active = opened;
+      if (opened != null) _migrateProjectPrefs(opened);
       opened = null;
       _legacy = legacy;
       _project = project;
@@ -155,7 +166,7 @@ class WorkspaceHub {
       mode = next;
       scoped = true;
       revision = '${DateTime.now().microsecondsSinceEpoch}-${++_generation}';
-      _reloadControllers();
+      await _reloadControllers();
       previous?.close();
       return info();
     } finally {
@@ -164,10 +175,55 @@ class WorkspaceHub {
     }
   }
 
-  void _reloadControllers() {
+  Future<void> _reloadControllers() async {
     if (engine.config.dmx == null) engine.dmx.spec = dmxSpecFor(readDmxOutput(dmxOutputFile(preferences)), defaultDmxSpec());
     engine.find<CueControl>()?.reloadWorkspace();
     engine.find<EffectsControl>()?.reloadWorkspace();
+    await engine.find<Apc40Runner>()?.reloadWorkspace();
+  }
+
+  /// Called right after [WorkspaceProject.save] stamps a brand-new `projectId`
+  /// onto an older `.sxshow` for the first time: moves existing path-hash
+  /// preferences to the new ID folder and reloads APC40's layout path without
+  /// stopping DMX or SX Player.
+  Future<void> onProjectIdStamped(WorkspaceProject saved) async {
+    _migrateProjectPrefs(saved);
+    await engine.find<Apc40Runner>()?.reloadWorkspace();
+  }
+
+  /// Migrates legacy path-hash project preferences to the project's stable ID
+  /// folder on first open (when the file already carries an ID) or on the first
+  /// save that stamps an ID. Skips if the target folder already exists.
+  void _migrateProjectPrefs(WorkspaceProject opened) {
+    final id = opened.projectId;
+    if (id.isEmpty) return;
+    final legacyKey = fileEditRevision(opened.path, const []);
+    if (legacyKey == id) return;
+    final from = Directory(p.join(engine.settingsFolder, 'projects', legacyKey));
+    final to = Directory(p.join(engine.settingsFolder, 'projects', id));
+    if (!from.existsSync() || to.existsSync()) return;
+    try {
+      to.parent.createSync(recursive: true);
+      from.renameSync(to.path);
+    } on FileSystemException {
+      try {
+        _copyDir(from, to);
+      } on FileSystemException {
+        // Leave existing files intact if migration cannot write.
+      }
+    }
+  }
+
+  static void _copyDir(Directory from, Directory to) {
+    to.createSync(recursive: true);
+    for (final entity in from.listSync(followLinks: false)) {
+      final dest = p.join(to.path, p.basename(entity.path));
+      if (entity is File) {
+        entity.copySync(dest);
+      } else if (entity is Directory) {
+        _copyDir(entity, Directory(dest));
+      }
+    }
   }
 
   void close() => _active?.close();
@@ -176,7 +232,7 @@ class WorkspaceHub {
 /// A session-private working copy of a standalone project. Its writable
 /// show paths are all inside [root]; a save updates the standalone document.
 class WorkspaceProject {
-  WorkspaceProject._(this.path, this.root, this._digest, this._transferBase);
+  WorkspaceProject._(this.path, this.root, this._digest, this._transferBase, this._projectId);
 
   factory WorkspaceProject.open(String chosen) {
     final file = File(p.normalize(p.absolute(chosen)));
@@ -199,7 +255,7 @@ class WorkspaceProject {
       }
       Directory(p.join(root.path, 'scenes')).createSync();
       validateWorkspaceReferences(ShowEnv(root.path));
-      return WorkspaceProject._(path, root, digest, archive.transferBase);
+      return WorkspaceProject._(path, root, digest, archive.transferBase, archive.projectId);
     } on Object catch (error) {
       _clean(root);
       if (error is ToolError) rethrow;
@@ -211,6 +267,10 @@ class WorkspaceProject {
   final Directory root;
   String _digest;
   final Map<String, String> _transferBase;
+  String _projectId;
+
+  /// Stable ID embedded in the `.sxshow`, or '' until the file's first save.
+  String get projectId => _projectId;
 
   /// Checks the file before a save and captures the editable managed inputs.
   Map<String, List<int>> beforeSave() {
@@ -220,18 +280,23 @@ class WorkspaceProject {
 
   /// Saves the project atomically and restores the private working copy if a
   /// concurrent replacement or a filesystem failure prevents committing it.
-  void save(Map<String, List<int>> before) {
+  /// Returns true when this save stamped a new [projectId] on an older file.
+  bool save(Map<String, List<int>> before) {
     final after = snapshotWorkspace(root.path);
     final edits = [
       for (final rel in {...before.keys, ...after.keys}) FileEdit(p.join(root.path, rel), before[rel], after[rel]),
     ];
-    if (!edits.any((edit) => edit.changed)) return;
+    if (!edits.any((edit) => edit.changed)) return false;
     try {
-      final archive = buildWorkspaceArchive(ShowEnv(root.path), after, name: p.basenameWithoutExtension(path), transferBase: _transferBase);
+      final wasEmpty = _projectId.isEmpty;
+      final id = wasEmpty ? newProjectId() : _projectId;
+      final archive = buildWorkspaceArchive(ShowEnv(root.path), after, name: p.basenameWithoutExtension(path), projectId: id, transferBase: _transferBase);
       if (fileDigest(fileBytes(path)) != _digest) throw ToolError('The standalone show changed on disk. Reopen it before saving.');
       if (FileSystemEntity.typeSync('$path.sxtmp', followLinks: false) != FileSystemEntityType.notFound) throw ToolError('Another save is using this file.');
       archive.write(path);
       _digest = fileDigest(fileBytes(path));
+      _projectId = id;
+      return wasEmpty;
     } on Object catch (error) {
       applyFileEdits(edits.map((edit) => edit.reverse()));
       if (error is ToolError) rethrow;

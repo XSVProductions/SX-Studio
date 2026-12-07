@@ -142,6 +142,41 @@ void main() {
     expect(tries, 2);
   });
 
+  test('reloadWorkspace restarts the bridge against the new layout file and show root', () async {
+    open = false;
+    final secondLayout = File(p.join(t.tmp.path, 'studio_prefs', 'apc40.json'));
+    saveApc40Layout(secondLayout, {
+      'pages': [
+        {
+          'name': 'Studio A',
+          'pads': {'0': 'WARM'},
+        },
+      ],
+    });
+    final secondShow = Directory(p.join(t.tmp.path, 'studio_show'))..createSync(recursive: true);
+    File(p.join(secondShow.path, 'Live', 'live.ini'))
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync('[live]\n[page1]\nname = Main\n');
+    var currentRoot = t.root;
+    final r = runner(root: () => currentRoot);
+    r.step();
+    await until(() => r.status()?.pageName == 'Main', 'initial Main layout');
+
+    currentRoot = secondShow.path;
+    layout = secondLayout;
+    await r.reloadWorkspace();
+    await until(() => r.status()?.pageName == 'Studio A', 'reloaded Studio A layout');
+
+    // Subsequent reload commands read the new layout file, not the old one.
+    saveApc40Layout(secondLayout, {
+      'pages': [
+        {'name': 'Studio B'},
+      ],
+    });
+    expect(r.send('reload'), isTrue);
+    await until(() => r.status()?.pageName == 'Studio B', 'Studio B after reload');
+  });
+
   test('the TCP link: text as it comes, null once ShowXpress hangs up, and no writing after', () async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final accepted = Completer<Socket>();

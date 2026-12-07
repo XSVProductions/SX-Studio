@@ -146,7 +146,9 @@ class Engine {
       final result = await runRoute(route, req);
       if (snapshot != null) {
         try {
-          project!.save(snapshot);
+          if (project!.save(snapshot)) {
+            await workspace.onProjectIdStamped(project);
+          }
         } on ToolError catch (error) {
           return {'ok': false, 'error': error.message};
         }

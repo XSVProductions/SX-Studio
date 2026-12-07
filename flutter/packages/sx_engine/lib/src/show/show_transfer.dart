@@ -251,6 +251,7 @@ ShowTransfer reviewShowTransfer(
                   env,
                   copy,
                   name: p.basenameWithoutExtension(destination),
+                  projectId: fileEditRevision(jsonEncode(['sx-project', destination, sourceHashes]), const []).substring(0, 32),
                   transferBase: {for (final e in copy.entries) e.key: fileDigest(e.value)},
                   now: File(p.join(source, 'Live', 'live.ini')).lastModifiedSync(),
                 ).withSources(sourceHashes).toJson(),

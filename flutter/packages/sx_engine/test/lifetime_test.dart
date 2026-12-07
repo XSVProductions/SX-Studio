@@ -1,7 +1,12 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
+import 'package:sx_engine/src/audio/music_runner.dart';
+import 'package:sx_engine/src/tools/drop_control.dart';
+import 'package:sx_engine/src/tools/drop_settings.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
@@ -110,6 +115,78 @@ void main() {
       sx.running = true;
       engine.queue.add(engine.api.find('/api/speed/apply')!, const {'changes': <Object?>[]});
       expect(life.busy(), isTrue);
+    });
+
+    test('in-flight save queue run, Music Detector, and ShowXpress Drop keep it alive', () async {
+      final life = engine.lifetime;
+      expect(life.busy(), isFalse);
+
+      // 1. SaveQueue mid-run (after _items.clear() while handler is still awaited).
+      final started = Completer<void>();
+      final finish = Completer<void>();
+      engine.api.post('/api/_slow_save', queue: const Queueable('Slow save'), (req) async {
+        started.complete();
+        await finish.future;
+        return const {'ok': true};
+      });
+      engine.queue.add(engine.api.find('/api/_slow_save')!, const {});
+      final runFuture = engine.queue.run(reopen: false);
+      await started.future;
+      expect(engine.queue.isEmpty, isTrue);
+      expect(engine.queue.hasWork, isTrue);
+      expect(life.busy(), isTrue);
+      finish.complete();
+      await runFuture;
+      expect(life.busy(), isFalse);
+
+      // 2. Music Detector running.
+      final wav = p.join(tmp.path, 'silence.wav');
+      const fs = 44100, n = fs * 2;
+      final b = ByteData(44 + n * 2);
+      b.buffer.asUint8List().setAll(0, 'RIFF'.codeUnits);
+      b.setUint32(4, 36 + n * 2, Endian.little);
+      b.buffer.asUint8List().setAll(8, 'WAVEfmt '.codeUnits);
+      b
+        ..setUint32(16, 16, Endian.little)
+        ..setUint16(20, 1, Endian.little)
+        ..setUint16(22, 1, Endian.little)
+        ..setUint32(24, fs, Endian.little)
+        ..setUint32(28, fs * 2, Endian.little)
+        ..setUint16(32, 2, Endian.little)
+        ..setUint16(34, 16, Endian.little);
+      b.buffer.asUint8List().setAll(36, 'data'.codeUnits);
+      b.setUint32(40, n * 2, Endian.little);
+      File(wav).writeAsBytesSync(b.buffer.asUint8List());
+      final music = engine.find<MusicRunner>()!;
+      writeMusicSettings(musicSettingsFile(engine.workspace.preferences), MusicSettings.fromJson({...const MusicSettings().toJson(), 'device': 'file:$wav'}));
+      await music.start();
+      expect(music.running, isTrue);
+      expect(life.busy(), isTrue);
+      await music.stop();
+      expect(life.busy(), isFalse);
+
+      // 3. ShowXpress Drop active.
+      final showDir = Directory(p.join(tmp.path, 'TheLightingController', 'LightShows', 'DropShow'))..createSync(recursive: true);
+      File(p.join(tmp.path, 'TheLightingController', 'param.ini')).writeAsStringSync('[Network]\nLIVEMOBILEENABLE = yes\nLIVEMOBILEPORT = 47398\n');
+      File(p.join(showDir.path, 'Live', 'live.ini'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          '[live]\nallow_live_mobile = yes\nlive_mobile_password = pw\n[page1]\nname = Main\nlive_mobile = yes\n[page1_button1]\ntitle = DROP LOOK\n',
+        );
+      final dropEngine = Engine(
+        EngineConfig(port: 0, token: 't', settingsDir: p.join(tmp.path, 'cfg2'), showPath: showDir.path),
+        sx: sx,
+      );
+      await dropEngine.start();
+      addTearDown(dropEngine.stop);
+      writeDropSettings(ShowEnv(showDir.path), const DropSettings(on: true, sx: DropSxSettings(look: 'DROP LOOK')));
+      sx.running = true;
+      final drop = dropEngine.find<DropControl>()!;
+      drop.step();
+      expect(drop.active, isTrue);
+      expect(dropEngine.lifetime.busy(), isTrue);
+      await drop.stop();
+      expect(dropEngine.lifetime.busy(), isFalse);
     });
   });
 

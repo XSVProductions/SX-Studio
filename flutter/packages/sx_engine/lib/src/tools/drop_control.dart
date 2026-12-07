@@ -29,6 +29,9 @@ class DropControl {
   Timer? _ticks;
   Future<void>? _stopping;
 
+  /// True while the ShowXpress Drop runner is active.
+  bool get active => _sx != null;
+
   bool get _sxOwnsDmx =>
       !engine.workspace.studio && !engine.workspace.switching && engine.sx.running && !engine.dmx.busy && !(engine.find<PlayerControl>()?.running ?? false);
 

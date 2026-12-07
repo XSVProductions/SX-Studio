@@ -271,7 +271,7 @@ void main() {
     expect(sxButtons.any((b) => b.str('title') == 'RED'), isFalse);
   });
 
-  test('stable .sxshow projectId survives moves/renames and migrates legacy path-hash prefs on first open', () async {
+  test('stable .sxshow projectId never writes on open, stamps and migrates prefs on first save, and survives moves', () async {
     final tmp = Directory(Directory.systemTemp.createTempSync('sx_project_id_').resolveSymbolicLinksSync());
     addTearDown(() => tmp.deleteSync(recursive: true));
     final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
@@ -283,7 +283,8 @@ void main() {
     write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n[page1_button1]\ntitle = RED\nname = RED.scex\n');
     write('scenes/RED.scex', '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>');
 
-    // 1. Imported .sxshow gets a stable projectId, preserves it across saves, and keeps prefs when moved/renamed.
+    // 1. Imported .sxshow gets a stable projectId, migrates any existing path-hash prefs on open
+    // without touching the file, preserves projectId across saves, and keeps prefs when moved/renamed.
     final wedding = p.join(tmp.path, 'Wedding.sxshow');
     final transfer = reviewShowTransfer(TransferKind.importShow, show.root, wedding);
     transfer.apply(transfer.report.revision);
@@ -291,6 +292,18 @@ void main() {
     expect(initialId, isNotEmpty);
 
     final settingsDir = p.join(tmp.path, 'cfg');
+    final weddingLegacyDir = p.join(settingsDir, 'projects', fileEditRevision(File(wedding).resolveSymbolicLinksSync(), const []));
+    Directory(weddingLegacyDir).createSync(recursive: true);
+    File(p.join(weddingLegacyDir, 'settings.json')).writeAsStringSync('{"tabHidden":["fx"]}');
+    saveApc40Layout(apc40LayoutFile(weddingLegacyDir), {
+      'pages': [
+        {'name': 'Wedding Pads'},
+      ],
+    });
+    final weddingBeforeBytes = File(wedding).readAsBytesSync();
+    File(wedding).setLastModifiedSync(DateTime.utc(2025, 1, 1, 12));
+    final weddingBeforeMtime = File(wedding).lastModifiedSync();
+
     final engine = Engine(
       EngineConfig(port: 0, token: 'test', settingsDir: settingsDir, showPath: show.root, dmx: const FakeDmxSpec()),
       sx: NoSxApp(),
@@ -302,12 +315,11 @@ void main() {
 
     final w1 = await client.switchWorkspace(WorkspaceMode.studio, path: wedding);
     client.workspaceRevision = w1.revision;
-    await client.settingsSet(const SettingsChange(tabHidden: ['fx']));
-    saveApc40Layout(apc40LayoutFile(engine.workspace.preferences), {
-      'pages': [
-        {'name': 'Wedding Pads'},
-      ],
-    });
+    expect(File(wedding).readAsBytesSync(), weddingBeforeBytes);
+    expect(File(wedding).lastModifiedSync(), weddingBeforeMtime);
+    expect(Directory(weddingLegacyDir).existsSync(), isFalse);
+    expect((await client.settings()).settings.tabHidden, ['fx']);
+    expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Wedding Pads');
     await client.presetSave(0, const Preset(id: '', name: 'Gold', hex: 'ffcc00'));
     expect(SxShow.read(wedding).projectId, initialId, reason: 'saving the project preserves its stable projectId');
 
@@ -323,12 +335,16 @@ void main() {
     expect((await client.settings()).settings.tabHidden, ['fx']);
     expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Wedding Pads');
 
-    // 2. Older .sxshow with no embedded projectId migrates existing path-hash prefs on first open.
+    // 2. Opening an id-less .sxshow NEVER writes to the file (bytes and mtime unchanged) and uses the path hash.
     final back2 = await client.switchWorkspace(WorkspaceMode.showXpress);
     client.workspaceRevision = back2.revision;
     final oldShow = p.join(tmp.path, 'OldFormat.sxshow');
     importSxShow(show).write(oldShow);
     expect(SxShow.read(oldShow).projectId, isEmpty);
+    File(oldShow).setLastModifiedSync(DateTime.utc(2025, 2, 2, 12));
+    final oldBeforeBytes = File(oldShow).readAsBytesSync();
+    final oldBeforeMtime = File(oldShow).lastModifiedSync();
+
     final legacyPrefsDir = p.join(settingsDir, 'projects', fileEditRevision(File(oldShow).resolveSymbolicLinksSync(), const []));
     Directory(legacyPrefsDir).createSync(recursive: true);
     File(p.join(legacyPrefsDir, 'settings.json')).writeAsStringSync('{"tabHidden":["cues"]}');
@@ -340,22 +356,70 @@ void main() {
 
     final w3 = await client.switchWorkspace(WorkspaceMode.studio, path: oldShow);
     client.workspaceRevision = w3.revision;
-    final migratedId = SxShow.read(oldShow).projectId;
-    expect(migratedId, isNotEmpty);
+    expect(File(oldShow).readAsBytesSync(), oldBeforeBytes, reason: 'opening an id-less .sxshow must not modify its bytes');
+    expect(File(oldShow).lastModifiedSync(), oldBeforeMtime, reason: 'opening an id-less .sxshow must not change its mtime');
+    expect(SxShow.read(oldShow).projectId, isEmpty);
+    expect(p.equals(engine.workspace.preferences, legacyPrefsDir), isTrue);
     expect((await client.settings()).settings.tabHidden, ['cues']);
     expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Legacy Pads');
 
-    // Moving the migrated older file keeps those migrated prefs.
+    // First real save stamps a projectId, moves the prefs folder, keeps SX Player running,
+    // and points future preference writes at the new id folder (not the old path-hash folder).
+    expect((await client.run('/api/lab/start')).ok, isTrue);
+    await client.presetSave(0, const Preset(id: '', name: 'Stamped', hex: '00ff88'));
+    expect(engine.dmx.playerOn(), isTrue, reason: 'stamping projectId on save must not stop SX Player');
+    final stampedId = SxShow.read(oldShow).projectId;
+    expect(stampedId, isNotEmpty);
+    final newPrefsDir = p.join(settingsDir, 'projects', stampedId);
+    expect(p.equals(engine.workspace.preferences, newPrefsDir), isTrue);
+    expect(Directory(newPrefsDir).existsSync(), isTrue);
+    expect(Directory(legacyPrefsDir).existsSync(), isFalse);
+    expect((await client.settings()).settings.tabHidden, ['cues']);
+    expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Legacy Pads');
+
+    // Future preference saves write to the new ID folder, not the old path-hash folder.
+    await client.settingsSet(const SettingsChange(tabHidden: ['cues', 'fx']));
+    expect(Directory(legacyPrefsDir).existsSync(), isFalse);
+    expect(File(p.join(newPrefsDir, 'settings.json')).readAsStringSync(), contains('fx'));
+    await client.run('/api/lab/stop');
+
+    // Moving and renaming the stamped file preserves all migrated + updated prefs.
     final back3 = await client.switchWorkspace(WorkspaceMode.showXpress);
     client.workspaceRevision = back3.revision;
     final oldMoved = p.join(movedDir.path, 'OldMoved.sxshow');
     File(oldShow).renameSync(oldMoved);
     final w4 = await client.switchWorkspace(WorkspaceMode.studio, path: oldMoved);
     client.workspaceRevision = w4.revision;
-    expect((await client.settings()).settings.tabHidden, ['cues']);
+    expect((await client.settings()).settings.tabHidden, ['cues', 'fx']);
     expect(readApc40Layout(apc40LayoutFile(engine.workspace.preferences)).pages.first.name, 'Legacy Pads');
 
-    // 3. Path-traversal projectId values are rejected.
+    // 3. A read-only id-less .sxshow still opens cleanly and works on the path hash.
+    final back4 = await client.switchWorkspace(WorkspaceMode.showXpress);
+    client.workspaceRevision = back4.revision;
+    final roShow = p.join(tmp.path, 'ReadOnlyOld.sxshow');
+    importSxShow(show).write(roShow);
+    File(roShow).setLastModifiedSync(DateTime.utc(2025, 3, 3, 12));
+    final roBytes = File(roShow).readAsBytesSync();
+    final roMtime = File(roShow).lastModifiedSync();
+    final roLegacyDir = p.join(settingsDir, 'projects', fileEditRevision(File(roShow).resolveSymbolicLinksSync(), const []));
+    Directory(roLegacyDir).createSync(recursive: true);
+    File(p.join(roLegacyDir, 'settings.json')).writeAsStringSync('{"tabHidden":["apc40"]}');
+    if (Platform.isWindows) {
+      Process.runSync('attrib', ['+R', roShow]);
+      addTearDown(() => Process.runSync('attrib', ['-R', roShow]));
+    } else {
+      Process.runSync('chmod', ['444', roShow]);
+      addTearDown(() => Process.runSync('chmod', ['644', roShow]));
+    }
+
+    final w5 = await client.switchWorkspace(WorkspaceMode.studio, path: roShow);
+    client.workspaceRevision = w5.revision;
+    expect(File(roShow).readAsBytesSync(), roBytes);
+    expect(File(roShow).lastModifiedSync(), roMtime);
+    expect(p.equals(engine.workspace.preferences, roLegacyDir), isTrue);
+    expect((await client.settings()).settings.tabHidden, ['apc40']);
+
+    // 4. Path-traversal projectId values are rejected.
     expect(SxShow.read(oldMoved).withProjectId('../escape').projectId, isEmpty);
     expect(SxShow.read(oldMoved).withProjectId('valid_id-123456').projectId, 'valid_id-123456');
   });

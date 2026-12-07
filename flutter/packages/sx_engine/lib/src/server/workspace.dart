@@ -182,9 +182,18 @@ class WorkspaceHub {
     await engine.find<Apc40Runner>()?.reloadWorkspace();
   }
 
+  /// Called right after [WorkspaceProject.save] stamps a brand-new `projectId`
+  /// onto an older `.sxshow` for the first time: moves existing path-hash
+  /// preferences to the new ID folder and reloads APC40's layout path without
+  /// stopping DMX or SX Player.
+  Future<void> onProjectIdStamped(WorkspaceProject saved) async {
+    _migrateProjectPrefs(saved);
+    await engine.find<Apc40Runner>()?.reloadWorkspace();
+  }
+
   /// Migrates legacy path-hash project preferences to the project's stable ID
-  /// folder on first open so existing DMX, APC40, Cues, Effects, and Settings
-  /// preferences carry over automatically.
+  /// folder on first open (when the file already carries an ID) or on the first
+  /// save that stamps an ID. Skips if the target folder already exists.
   void _migrateProjectPrefs(WorkspaceProject opened) {
     final id = opened.projectId;
     if (id.isEmpty) return;
@@ -235,7 +244,7 @@ class WorkspaceProject {
     final root = Directory.systemTemp.createTempSync('sx_workspace_');
     try {
       if (file.lengthSync() > 128 * 1024 * 1024) throw ToolError('The standalone show exceeds 128 MB.');
-      var digest = fileDigest(fileBytes(path));
+      final digest = fileDigest(fileBytes(path));
       final archive = SxShow.read(path);
       final files = workspaceBytes(archive);
       if (fileDigest(fileBytes(path)) != digest) throw ToolError('The standalone show changed while opening it. Try again.');
@@ -246,20 +255,7 @@ class WorkspaceProject {
       }
       Directory(p.join(root.path, 'scenes')).createSync();
       validateWorkspaceReferences(ShowEnv(root.path));
-      var id = archive.projectId;
-      if (id.isEmpty && FileSystemEntity.typeSync('$path.sxtmp', followLinks: false) == FileSystemEntityType.notFound) {
-        final generated = newProjectId();
-        try {
-          if (fileDigest(fileBytes(path)) == digest) {
-            archive.withProjectId(generated).write(path);
-            digest = fileDigest(fileBytes(path));
-            id = generated;
-          }
-        } on FileSystemException {
-          // Read-only or locked older .sxshow falls back to the path hash.
-        }
-      }
-      return WorkspaceProject._(path, root, digest, archive.transferBase, id);
+      return WorkspaceProject._(path, root, digest, archive.transferBase, archive.projectId);
     } on Object catch (error) {
       _clean(root);
       if (error is ToolError) rethrow;
@@ -273,7 +269,7 @@ class WorkspaceProject {
   final Map<String, String> _transferBase;
   String _projectId;
 
-  /// Stable ID embedded in the `.sxshow`, or '' for read-only older files.
+  /// Stable ID embedded in the `.sxshow`, or '' until the file's first save.
   String get projectId => _projectId;
 
   /// Checks the file before a save and captures the editable managed inputs.
@@ -284,20 +280,23 @@ class WorkspaceProject {
 
   /// Saves the project atomically and restores the private working copy if a
   /// concurrent replacement or a filesystem failure prevents committing it.
-  void save(Map<String, List<int>> before) {
+  /// Returns true when this save stamped a new [projectId] on an older file.
+  bool save(Map<String, List<int>> before) {
     final after = snapshotWorkspace(root.path);
     final edits = [
       for (final rel in {...before.keys, ...after.keys}) FileEdit(p.join(root.path, rel), before[rel], after[rel]),
     ];
-    if (!edits.any((edit) => edit.changed)) return;
+    if (!edits.any((edit) => edit.changed)) return false;
     try {
-      final id = _projectId.isNotEmpty ? _projectId : newProjectId();
+      final wasEmpty = _projectId.isEmpty;
+      final id = wasEmpty ? newProjectId() : _projectId;
       final archive = buildWorkspaceArchive(ShowEnv(root.path), after, name: p.basenameWithoutExtension(path), projectId: id, transferBase: _transferBase);
       if (fileDigest(fileBytes(path)) != _digest) throw ToolError('The standalone show changed on disk. Reopen it before saving.');
       if (FileSystemEntity.typeSync('$path.sxtmp', followLinks: false) != FileSystemEntityType.notFound) throw ToolError('Another save is using this file.');
       archive.write(path);
       _digest = fileDigest(fileBytes(path));
       _projectId = id;
+      return wasEmpty;
     } on Object catch (error) {
       applyFileEdits(edits.map((edit) => edit.reverse()));
       if (error is ToolError) rethrow;

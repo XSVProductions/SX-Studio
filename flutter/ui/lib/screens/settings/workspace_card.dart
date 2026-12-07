@@ -42,7 +42,7 @@ class WorkspaceCard extends StatelessWidget {
     } else if (studio) {
       path = (await openFile(
         acceptedTypeGroups: const [
-          XTypeGroup(label: 'SX Studio show', extensions: ['sxshow']),
+          XTypeGroup(label: 'SX Studio show', extensions: ['sxshow'], uniformTypeIdentifiers: ['public.data']),
         ],
       ))?.path;
     } else {

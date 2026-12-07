@@ -166,7 +166,9 @@ class UpdateLine extends StatelessWidget {
 /// The header's Update button (`#upd`), there only when GitHub has a newer
 /// version.
 class UpdateButton extends StatelessWidget {
-  const UpdateButton({super.key});
+  const UpdateButton({super.key, this.compact = false});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -176,6 +178,12 @@ class UpdateButton extends StatelessWidget {
       builder: (context, _) {
         final u = m.update;
         if (u == null || !u.newer || m.phone) return const SizedBox.shrink();
+        if (compact) {
+          return Tooltip(
+            message: 'Update to ${u.latest}',
+            child: MiniButton('Update', primary: true, onPressed: () => startUpdate(context, u)),
+          );
+        }
         return MiniButton('Update to ${u.latest}', icon: Icons.arrow_upward, primary: true, onPressed: () => startUpdate(context, u));
       },
     );

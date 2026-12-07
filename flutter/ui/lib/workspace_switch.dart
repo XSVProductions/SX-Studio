@@ -15,10 +15,16 @@ Future<void> chooseWorkspace(BuildContext context, WorkspaceMode mode, {String? 
   final dirty = app.dirtyTabs.isNotEmpty;
   if (output.isNotEmpty || dirty) {
     final text = [
-      if (output.isNotEmpty) '$output is active. Stop it before opening the ${mode.label} workspace.',
+      if (output.isNotEmpty) 'Output must stop before opening the ${mode.label} workspace.',
       if (dirty) 'Unsaved changes on this device will be discarded.',
     ].join('\n\n');
-    if (!await sxAsk(context, 'Switch workspace?', text, output.isEmpty ? 'Discard changes and switch' : 'Stop output and switch')) return;
+    final title = switch (output) {
+      '' => 'Switch workspace?',
+      'Live output' => 'Stop live output?',
+      _ when output.contains(' and ') => 'Stop $output?',
+      _ => 'Stop $output output?',
+    };
+    if (!await sxAsk(context, title, text, output.isEmpty ? 'Discard changes and switch' : 'Stop output and switch', cancel: 'Stay here')) return;
   }
   if (!context.mounted) return;
   app.setBusy('Opening workspace.');
@@ -44,9 +50,14 @@ class WorkspaceSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final phone = sxPhone(context);
     Color accent(WorkspaceMode mode) => mode == WorkspaceMode.studio ? Sx.accent : Sx.amber;
+    Color ink(WorkspaceMode mode) => mode == WorkspaceMode.studio ? Sx.accent : Sx.amberText;
     final tone = accent(info.mode);
     final label = SizedBox(
-      width: phone ? null : 190,
+      width: phone
+          ? null
+          : MediaQuery.sizeOf(context).width < 1100
+          ? 140
+          : 190,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -61,7 +72,7 @@ class WorkspaceSwitch extends StatelessWidget {
                 info.mode.document,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Sx.sub.copyWith(color: tone, fontSize: 11),
+                style: Sx.sub.copyWith(color: ink(info.mode), fontSize: 11),
               ),
             ),
           ),
@@ -82,7 +93,7 @@ class WorkspaceSwitch extends StatelessWidget {
             fit: BoxFit.scaleDown,
             child: Text(
               mode.label,
-              style: Sx.sub.copyWith(color: mode == info.mode ? accent(mode) : Sx.text2, fontWeight: FontWeight.w600),
+              style: Sx.sub.copyWith(color: mode == info.mode ? ink(mode) : Sx.text2, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -103,7 +114,7 @@ class WorkspaceSwitch extends StatelessWidget {
             padding: const EdgeInsets.all(3),
             child: phone
                 ? SizedBox(
-                    width: 166,
+                    width: 152,
                     child: Row(children: [for (final mode in WorkspaceMode.values) Expanded(child: segment(mode))]),
                   )
                 : Row(mainAxisSize: MainAxisSize.min, children: WorkspaceMode.values.map(segment).toList()),

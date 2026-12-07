@@ -465,8 +465,6 @@ bool _projectWrites(String path) => const {
   '/api/show-history/undo',
   '/api/scene/save',
   '/api/scene/revert',
-  '/api/move/save',
-  '/api/move/revert',
   '/api/viz/venue/save',
   '/api/viz/mvr/import',
   '/api/scene/policy',
@@ -489,6 +487,7 @@ bool _legacyAction(String path) =>
           '/api/remote/',
           '/api/presets/showxpress/',
           '/api/looks/',
+          '/api/move/',
         ].any(path.startsWith) ||
         const {
           '/api/aim',
@@ -503,6 +502,8 @@ bool _legacyAction(String path) =>
           '/api/gdrive',
           '/api/compare',
           '/api/health',
+          '/api/move',
+          '/api/moves',
           '/api/show-file',
           '/api/remote',
           '/api/sx/launch',

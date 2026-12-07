@@ -27,11 +27,32 @@ void registerPreshowRoutes(Engine e) {
   Laptop laptop() => e.find<Laptop>() ?? (real ??= Laptop());
 
   e.api.get('/api/pre', (req) async {
+    final studio = e.workspace.studio;
+    final project = e.workspace.project;
+    if (studio && project == null) {
+      return const PreReport(
+        show: '',
+        items: [
+          PreItem(
+            group: 'Show',
+            level: 'warn',
+            title: 'No standalone show is open',
+            fix: PreFix(key: 'tab:settings', label: 'Open Settings'),
+          ),
+        ],
+      );
+    }
     final env = e.show();
     final l = _AskOnce(laptop());
-    final r = preshowCheck(env, l);
-    final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env);
-    return PreReport(show: r.show, items: [...r.items, ...playerCheck(env, facts, l.windows ? l.facts() : null)]);
+    final r = preshowCheck(env, l, project: project?.path);
+    final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env, studio: studio);
+    return PreReport(
+      show: r.show,
+      items: [
+        ...r.items,
+        ...playerCheck(env, facts, l.windows ? l.facts() : null, studio: studio),
+      ],
+    );
   });
 
   e.api.post('/api/pre/fix', (req) {
@@ -61,7 +82,7 @@ class _AskOnce implements Laptop {
 
 /// What the SX Player's lines need, asked from this computer. Opens nothing:
 /// the DMX interface and ShowXpress stay as they are.
-Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env) async {
+Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env, {required bool studio}) async {
   Json? buttons;
   try {
     buttons = playerList(env);
@@ -70,7 +91,7 @@ Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env) async {
   }
   return PlayerCheckFacts(
     dmx: e.dmx.spec,
-    sxInstalled: _sxInstalled(e.sx),
+    sxInstalled: !studio && _sxInstalled(e.sx),
     serialPorts: serialPortNames(),
     novaRunning: Platform.isWindows && await novaRunning(),
     music: e.find<MusicRunner>()?.status(),

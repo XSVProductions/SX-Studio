@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../tabs.dart';
@@ -31,7 +32,7 @@ const List<(String, List<_TileDef>)> _sections = [
   (
     'Live',
     [
-      (id: 'lab', tag: 'PLAY', kind: _Kind.live, text: "Play your show's buttons straight to the lights, with ShowXpress closed"),
+      (id: 'lab', tag: 'PLAY', kind: _Kind.live, text: "Play your show's buttons straight to the lights"),
       (id: 'auto', tag: 'AUTO', kind: _Kind.live, text: 'Your looks change every few bars while you mix'),
     ],
   ),
@@ -48,6 +49,35 @@ const List<(String, List<_TileDef>)> _sections = [
       (id: 'move', tag: 'SHOW', kind: _Kind.tool, text: "Change a movement's shape and speed"),
       (id: 'look', tag: 'SHOW', kind: _Kind.tool, text: 'Make a new scene from a template'),
       (id: 'settings', tag: 'SETUP', kind: _Kind.tool, text: 'Google Drive, phone & iPad, tabs, light mode, export & import'),
+    ],
+  ),
+];
+
+const List<(String, List<_TileDef>)> _studioSections = [
+  (
+    'Before the gig',
+    [
+      (id: 'pre', tag: 'CHECK', kind: _Kind.step, text: 'Check this show and its DMX output'),
+      (id: 'viz', tag: 'SETUP', kind: _Kind.tool, text: 'Set up the venue and see what the lights are doing'),
+    ],
+  ),
+  (
+    'Live',
+    [
+      (id: 'lab', tag: 'PLAY', kind: _Kind.live, text: "Play your show's buttons straight to the lights"),
+      (id: 'fx', tag: 'LIVE', kind: _Kind.live, text: 'Run effects over the playing scenes'),
+      (id: 'cues', tag: 'LIVE', kind: _Kind.live, text: 'Step through cues and trigger looks with hotkeys'),
+      (id: 'auto', tag: 'AUTO', kind: _Kind.live, text: 'Your looks change every few bars while you mix'),
+    ],
+  ),
+  (
+    'Show tools',
+    [
+      (id: 'scene', tag: 'SHOW', kind: _Kind.tool, text: 'Change a scene and see it on the lights'),
+      (id: 'presets', tag: 'SHOW', kind: _Kind.tool, text: 'Save reusable colours, positions and beams'),
+      (id: 'fixtures', tag: 'SETUP', kind: _Kind.tool, text: 'Manage fixture profiles and the patch'),
+      (id: 'apc40', tag: 'CONTROL', kind: _Kind.tool, text: 'Your own pages of pads for the APC40'),
+      (id: 'settings', tag: 'SETUP', kind: _Kind.tool, text: 'Workspace, tabs, output and show transfer'),
     ],
   ),
 ];
@@ -103,7 +133,7 @@ class HomeScreen extends StatelessWidget {
     bar: const SaveBar(hint: 'Pick a tab above to start. Nothing in the show changes until you save in a tab.'),
     children: [
       const _Hero(),
-      for (final (title, all) in _sections)
+      for (final (title, all) in (m.mode == WorkspaceMode.studio ? _studioSections : _sections))
         if ([
               for (final t in _ordered(all, phone))
                 if (workspaceTab(t.id, m.mode) && (t.id == 'settings' || !m.settings.tabHidden.contains(t.id))) t,
@@ -154,7 +184,9 @@ class _Hero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final small = sxGutter(context) < 22;
-    final studio = AppScope.read(context).standalone;
+    final app = AppScope.of(context);
+    final studio = app.standalone;
+    final brand = app.workspace != null && !studio ? Sx.bannerAmber : Sx.bannerAccent;
     const round = BorderRadius.all(Radius.circular(16));
     // Drawn once and kept: hovering a tile or any other change under the
     // banner doesn't draw its gradients and blend again. The gradients carry
@@ -170,14 +202,14 @@ class _Hero extends StatelessWidget {
           gradient: LinearGradient(begin: Alignment(-.4, -1), end: Alignment(.4, 1), colors: [Color(0xFF10131A), Color(0xFF07080B)]),
         ),
         child: DecoratedBox(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             borderRadius: round,
             gradient: RadialGradient(
-              center: Alignment(-.84, -1.2),
+              center: const Alignment(-.84, -1.2),
               radius: .9,
-              colors: [Color(0x38A3E635), Color(0x00A3E635)],
-              stops: [0, .6],
-              transform: _Ellipse(.08, .6 / .9),
+              colors: [brand.withValues(alpha: .22), brand.withValues(alpha: 0)],
+              stops: const [0, .6],
+              transform: const _Ellipse(.08, .6 / .9),
             ),
           ),
           child: DecoratedBox(
@@ -206,7 +238,7 @@ class _Hero extends StatelessWidget {
                         children: [
                           Text(
                             studio ? 'STANDALONE LIGHTING CONTROL' : 'LIGHTING CONTROL FOR SHOWXPRESS',
-                            style: const TextStyle(fontSize: 12, letterSpacing: 3, fontWeight: FontWeight.w600, color: Color(0xFFA3E635)),
+                            style: TextStyle(fontSize: 12, letterSpacing: 3, fontWeight: FontWeight.w600, color: brand),
                           ),
                           const SizedBox(height: 6),
                           const UpdateLine(color: Color(0xFF8B93A3)),

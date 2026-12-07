@@ -7,7 +7,7 @@ import 'widgets/sx_widgets.dart';
 
 /// The old page's `ask()`: a yes / no dialog. True when [yes] was pressed.
 /// [body] marks bold words with `*`, as in [boldText].
-Future<bool> sxAsk(BuildContext context, String title, String body, String yes) async =>
+Future<bool> sxAsk(BuildContext context, String title, String body, String yes, {String cancel = 'Cancel'}) async =>
     await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -17,7 +17,7 @@ Future<bool> sxAsk(BuildContext context, String title, String body, String yes) 
           child: boldText(body, style: TextStyle(color: Sx.text2, fontSize: 14, height: 1.4)),
         ),
         actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          OutlinedButton(onPressed: () => Navigator.pop(context, false), child: Text(cancel)),
           SxYes(yes, onPressed: () => Navigator.pop(context, true)),
         ],
       ),

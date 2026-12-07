@@ -117,8 +117,12 @@ class _Header extends StatelessWidget {
     final open = app.sxOpen;
     final gutter = sxGutter(context);
     final phone = sxPhone(context);
+    final narrow = MediaQuery.sizeOf(context).width < 1100;
+    final phoneWorkspace = phone && app.workspace != null;
     final mark = Image.asset('assets/img/sx_mark.png', height: phone ? 26 : 38, filterQuality: FilterQuality.medium);
     final state = open ? Sx.amber : Sx.green;
+    final stateText = open ? Sx.amberText : Sx.green;
+    final modeColor = app.workspace != null && !app.standalone ? Sx.amberText : Sx.accent;
     final auto = app.status?.auto;
     final waiting = app.status?.queue.items.length ?? 0;
     Widget settings() => Tooltip(
@@ -131,9 +135,9 @@ class _Header extends StatelessWidget {
           decoration: BoxDecoration(
             color: Sx.hover,
             shape: BoxShape.circle,
-            border: Border.all(color: app.tab == 'settings' ? Sx.accent : Sx.line),
+            border: Border.all(color: app.tab == 'settings' ? modeColor : Sx.line),
           ),
-          child: Icon(Icons.settings, size: 17, color: app.tab == 'settings' ? Sx.accent : Sx.text),
+          child: Icon(Icons.settings, size: 17, color: app.tab == 'settings' ? modeColor : Sx.text),
         ),
       ),
     );
@@ -147,18 +151,32 @@ class _Header extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (phone && app.workspace != null)
+          if (phoneWorkspace)
             Row(
+              spacing: 5,
               children: [
                 Expanded(child: WorkspaceSwitch(app.workspace!)),
-                const SizedBox(width: 5),
                 if (!app.standalone)
-                  IconButton(
-                    constraints: const BoxConstraints(minWidth: 30, minHeight: 34),
-                    padding: const EdgeInsets.all(4),
-                    tooltip: open ? 'Close ShowXpress' : 'Launch ShowXpress',
-                    icon: Icon(open ? Icons.stop : Icons.play_arrow, color: Sx.amber, size: 18),
-                    onPressed: () => open ? closeSx(context) : launchSx(context),
+                  Tooltip(
+                    message: open ? 'Close ShowXpress' : 'Launch ShowXpress',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => open ? closeSx(context) : launchSx(context),
+                      child: Container(
+                        height: 32,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        decoration: Sx.tint(state, radius: 99),
+                        child: Row(
+                          children: [
+                            Icon(open ? Icons.stop : Icons.play_arrow, color: stateText, size: 13),
+                            Text(
+                              open ? 'SX open' : 'SX closed',
+                              style: Sx.sub.copyWith(color: stateText, fontSize: 10.5, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 settings(),
               ],
@@ -170,23 +188,30 @@ class _Header extends StatelessWidget {
               spacing: 12,
               runSpacing: 10,
               children: [
-                InkWell(
-                  onTap: () => app.go('home'),
-                  hoverColor: Colors.transparent,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Sx.isLight ? ColorFiltered(colorFilter: _darkenMark, child: mark) : mark,
-                      SizedBox(width: phone ? 6 : 10),
-                      if (!phone)
-                        Text(
-                          'STUDIO',
-                          style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
-                        ),
-                    ],
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 12,
+                  children: [
+                    InkWell(
+                      onTap: () => app.go('home'),
+                      hoverColor: Colors.transparent,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Sx.isLight ? ColorFiltered(colorFilter: _darkenMark, child: mark) : mark,
+                          if (!phone) ...[
+                            const SizedBox(width: 10),
+                            Text(
+                              'STUDIO',
+                              style: TextStyle(fontFamily: Sx.display, fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: 4, color: Sx.text2),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (app.workspace != null) WorkspaceSwitch(app.workspace!),
+                  ],
                 ),
-                if (!phone && app.workspace != null) WorkspaceSwitch(app.workspace!),
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
@@ -206,8 +231,8 @@ class _Header extends StatelessWidget {
                           children: [
                             Text(
                               // A phone says the same in fewer letters, so the row stays on one line.
-                              '${phone ? 'SX' : 'ShowXpress'} ${open ? 'open' : 'closed'}${open && waiting > 0 ? '  ·  $waiting waiting' : ''}',
-                              style: TextStyle(color: state, fontSize: 12.5, fontWeight: FontWeight.w600),
+                              '${phone || narrow ? 'SX' : 'ShowXpress'} ${open ? 'open' : 'closed'}${open && waiting > 0 ? '  ·  $waiting waiting' : ''}',
+                              style: TextStyle(color: stateText, fontSize: 12.5, fontWeight: FontWeight.w600),
                             ),
                             if (!open)
                               Padding(
@@ -221,14 +246,23 @@ class _Header extends StatelessWidget {
                           ? MiniButton(phone ? 'Close' : 'Close ShowXpress', icon: Icons.stop, onPressed: () => closeSx(context))
                           : MiniButton(phone ? 'Launch' : 'Launch ShowXpress', icon: Icons.play_arrow, onPressed: () => launchSx(context)),
                     ],
-                    const UpdateButton(),
+                    UpdateButton(compact: phone || narrow),
                     settings(),
                   ],
                 ),
               ],
             ),
           SizedBox(height: phone ? 6 : 10),
-          const _TabBar(),
+          if (phoneWorkspace)
+            const Row(
+              spacing: 5,
+              children: [
+                Expanded(child: _TabBar()),
+                UpdateButton(compact: true),
+              ],
+            )
+          else
+            const _TabBar(),
         ],
       ),
     );
@@ -253,6 +287,7 @@ class _TabBar extends StatelessWidget {
 
   Widget _bar(AppState app, SettingsModel m, bool phone, EdgeInsets pad) {
     final shown = m.visible();
+    final amber = m.mode == WorkspaceMode.showXpress;
     // A phone keeps every menu on one line that scrolls sideways, instead of
     // wrapping the bar onto a second and third row.
     Widget line(List<Widget> children) => phone
@@ -269,12 +304,18 @@ class _TabBar extends StatelessWidget {
         borderRadius: BorderRadius.circular(11),
       ),
       child: line([
-        SegButton(on: app.tab == 'home', onTap: () => app.go('home'), padding: pad, child: const Text('Home')),
+        SegButton(on: app.tab == 'home', onTap: () => app.go('home'), padding: pad, amberIndicator: amber, child: const Text('Home')),
         for (final g in TabGroup.values)
           if (shown.where((t) => t.group == g).toList() case final inGroup when inGroup.isNotEmpty)
             // A group with one tab left (the others hidden in Settings) is a plain button.
             if (inGroup.length == 1)
-              SegButton(on: app.tab == inGroup.single.id, onTap: () => app.go(inGroup.single.id), padding: pad, child: Text(m.nameOf(inGroup.single)))
+              SegButton(
+                on: app.tab == inGroup.single.id,
+                onTap: () => app.go(inGroup.single.id),
+                padding: pad,
+                amberIndicator: amber,
+                child: Text(m.nameOf(inGroup.single)),
+              )
             else
               MenuAnchor(
                 alignmentOffset: const Offset(0, 7),
@@ -283,7 +324,7 @@ class _TabBar extends StatelessWidget {
                     MenuItemButton(
                       onPressed: () => app.go(t.id),
                       style: MenuItemButton.styleFrom(
-                        foregroundColor: app.tab == t.id ? Sx.accent : Sx.dim,
+                        foregroundColor: app.tab == t.id ? (amber ? Sx.amberText : Sx.accent) : Sx.dim,
                         overlayColor: Sx.tabOn,
                         minimumSize: const Size(200, 38),
                         padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -299,6 +340,7 @@ class _TabBar extends StatelessWidget {
                     on: current != null,
                     onTap: () => menu.isOpen ? menu.close() : menu.open(),
                     padding: pad,
+                    amberIndicator: amber,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [

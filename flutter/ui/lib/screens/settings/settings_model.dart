@@ -84,14 +84,15 @@ class SettingsModel extends ChangeNotifier {
     }
   }
 
-  /// The tab's name: the user's own, or its usual one.
-  String nameOf(TabDef t) =>
-      settings.tabNames[t.id] ??
-      switch ((mode, t.id)) {
-        (WorkspaceMode.studio, 'scene') => 'Scenes',
-        (WorkspaceMode.showXpress, 'presets') => 'Preset scene links',
-        _ => t.name,
-      };
+  /// The default tab label in this workspace.
+  String defaultNameOf(TabDef t) => switch ((mode, t.id)) {
+    (WorkspaceMode.studio, 'scene') => 'Scenes',
+    (WorkspaceMode.showXpress, 'presets') => 'Preset scene links',
+    _ => t.name,
+  };
+
+  /// The user's tab label, or the workspace default.
+  String nameOf(TabDef t) => settings.tabNames[t.id] ?? defaultNameOf(t);
 
   bool hidden(TabDef t) => settings.tabHidden.contains(t.id);
 

@@ -78,7 +78,7 @@ class _TransferDialogState extends State<_TransferDialog> {
         ? await getDirectoryPath()
         : (await openFile(
             acceptedTypeGroups: const [
-              XTypeGroup(label: 'SX Studio show', extensions: ['sxshow']),
+              XTypeGroup(label: 'SX Studio show', extensions: ['sxshow'], uniformTypeIdentifiers: ['public.data']),
             ],
           ))?.path;
     if (path == null || !mounted) return;

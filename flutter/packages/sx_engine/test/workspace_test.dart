@@ -24,7 +24,8 @@ class _Output implements SxApp {
 
 void main() {
   test('mode change guards active output, keeps the folder untouched and reloads independent data', () async {
-    final tmp = Directory.systemTemp.createTempSync('sx_modes_test_');
+    // Resolved, because the engine reports canonical paths (Windows 8.3 names, Mac /private/var).
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_modes_test_').resolveSymbolicLinksSync());
     addTearDown(() => tmp.deleteSync(recursive: true));
     final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
     void write(String rel, String value) => show.file(rel)

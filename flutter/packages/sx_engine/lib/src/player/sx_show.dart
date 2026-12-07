@@ -100,6 +100,7 @@ class SxShow {
     this.rig = const SxRig(),
     this.hashes = const {},
     this.raw = const {},
+    this.transferBase = const {},
   });
 
   /// The show folder it was read from.
@@ -130,6 +131,9 @@ class SxShow {
   /// Each source file that was there to its bytes, gzip then base64.
   final Map<String, String> raw;
 
+  /// Hashes of source files at an accepted import, for later comparisons.
+  final Map<String, String> transferBase;
+
   /// The bytes [rel] had, or null when it wasn't there.
   List<int>? bytesOf(String rel) => switch (raw[rel]) {
     null => null,
@@ -138,12 +142,34 @@ class SxShow {
 
   /// The same show at another folder: a master show file copied to another
   /// computer with its show.
-  SxShow withRoot(String root) =>
-      SxShow(root: root, builtAt: builtAt, sources: sources, patch: patch, startBpm: startBpm, board: board, files: files, rig: rig, hashes: hashes, raw: raw);
+  SxShow withRoot(String root) => SxShow(
+    root: root,
+    builtAt: builtAt,
+    sources: sources,
+    patch: patch,
+    startBpm: startBpm,
+    board: board,
+    files: files,
+    rig: rig,
+    hashes: hashes,
+    raw: raw,
+    transferBase: transferBase,
+  );
 
   /// The same show with other [sources] stamps.
-  SxShow withSources(Map<String, String> sources) =>
-      SxShow(root: root, builtAt: builtAt, sources: sources, patch: patch, startBpm: startBpm, board: board, files: files, rig: rig, hashes: hashes, raw: raw);
+  SxShow withSources(Map<String, String> sources) => SxShow(
+    root: root,
+    builtAt: builtAt,
+    sources: sources,
+    patch: patch,
+    startBpm: startBpm,
+    board: board,
+    files: files,
+    rig: rig,
+    hashes: hashes,
+    raw: raw,
+    transferBase: transferBase,
+  );
 
   /// For the file.
   Json toJson() => {
@@ -160,6 +186,7 @@ class SxShow {
     'rig': rig.toJson(),
     'hashes': hashes,
     'raw': raw,
+    if (transferBase.isNotEmpty) 'transferBase': transferBase,
     'report': {
       'buttons': board.buttons.length,
       'scenes': sceneCount,
@@ -203,6 +230,7 @@ class SxShow {
       rig: SxRig.fromJson(j.obj('rig')),
       hashes: {for (final MapEntry(:key, :value) in j.obj('hashes').entries) key: '$value'},
       raw: {for (final MapEntry(:key, :value) in j.obj('raw').entries) key: '$value'},
+      transferBase: {for (final MapEntry(:key, :value) in j.obj('transferBase').entries) key: '$value'},
     );
   }
 

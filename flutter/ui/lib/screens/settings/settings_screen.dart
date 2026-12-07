@@ -9,6 +9,7 @@ import 'config_card.dart';
 import 'dmx_output_card.dart';
 import 'fixture_list_card.dart';
 import 'show_file_card.dart';
+import 'show_transfer_card.dart';
 import 'drive_card.dart';
 import 'phone_card.dart';
 import 'settings_bits.dart';
@@ -90,7 +91,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           if (m.loaded) ...[
-            if (app.workspace != null && !m.phone) const WorkspaceCard(),
+            if (app.workspace != null && !m.phone) ...[const WorkspaceCard(), const ShowTransferCard()],
             _tabsCard(m),
             if (!app.standalone) const DriveCard(),
             if (!m.phone) ...[

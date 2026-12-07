@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../player/sx_show.dart';
 import '../player/sx_show_rig.dart';
 import 'file_edits.dart';
+import 'live_ini.dart';
 import 'show_env.dart';
 
 const _projectFiles = {
@@ -23,12 +24,36 @@ const _projectFiles = {
 /// Relative show files the standalone reader can materialize. Native runtime
 /// metadata is kept separate from the paths exported to ShowXpress.
 bool workspaceFile(String rel) {
-  if (rel.split('/').any((part) => part.isEmpty || part == '.' || part == '..' || RegExp(r'[\\:*?"<>|\x00-\x1f]').hasMatch(part))) return false;
+  if (!rel.split('/').every(workspaceName)) return false;
   if (_projectFiles.contains(rel)) return true;
   final ext = p.extension(rel).toLowerCase();
   return rel.startsWith('scenes/') && ext == '.scex' ||
       rel.startsWith('Editor/Generator/projects/') && ext == '.gpj' ||
       rel.startsWith('fixtures/') && ext == '.txt';
+}
+
+final _unsafeName = RegExp(r'[/\\:*?"<>|\x00-\x1f]|[ .]$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', caseSensitive: false);
+
+/// A single filename that is portable and cannot escape its parent.
+bool workspaceName(String name) => name.isNotEmpty && !_unsafeName.hasMatch(name);
+
+/// Prevents fixture models from resolving to profiles outside the show.
+void validateWorkspaceModels(List<int> bytes) {
+  for (final match in RegExp(r'^[\t ]*model[\t ]*=[\t ]*([^\r\n]*)', caseSensitive: false, multiLine: true).allMatches(utf8.decode(bytes))) {
+    final name = match[1]!.trim();
+    if (name.isNotEmpty && !workspaceName(name)) throw ToolError('The fixture patch contains an invalid profile name.');
+  }
+}
+
+/// Validates references before a legacy reader accesses standalone files.
+void validateWorkspaceReferences(ShowEnv env) {
+  validateWorkspaceModels(env.file('fixtures.ini').readAsBytesSync());
+  for (final b in LiveInfo.read(env).buttons) {
+    final name = b.name.trim();
+    if (name.isNotEmpty && !name.replaceAll(r'\', '/').split('/').every(workspaceName)) {
+      throw ToolError('The standalone show contains an invalid Live button path.');
+    }
+  }
 }
 
 /// Finds a ShowXpress folder containing the canonical local path, if any.
@@ -102,8 +127,8 @@ void writeWorkspaceFiles(String root, Map<String, List<int>> files) {
 }
 
 /// Builds the portable player model and includes the editable project inputs.
-SxShow buildWorkspaceArchive(ShowEnv draft, Map<String, List<int>> files, {required String name}) {
-  final show = importSxShow(draft).withRoot(name);
+SxShow buildWorkspaceArchive(ShowEnv draft, Map<String, List<int>> files, {required String name, Map<String, String> transferBase = const {}, DateTime? now}) {
+  final show = importSxShow(draft, now: now).withRoot(name);
   final raw = {for (final e in files.entries) e.key: base64Encode(gzip.encode(e.value))};
   return SxShow(
     root: show.root,
@@ -116,5 +141,6 @@ SxShow buildWorkspaceArchive(ShowEnv draft, Map<String, List<int>> files, {requi
     rig: show.rig,
     hashes: {for (final e in files.entries) e.key: fileDigest(e.value)},
     raw: raw,
+    transferBase: transferBase,
   );
 }

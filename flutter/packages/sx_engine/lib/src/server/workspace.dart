@@ -176,7 +176,7 @@ class WorkspaceHub {
 /// A session-private working copy of a standalone project. Its writable
 /// show paths are all inside [root]; a save updates the standalone document.
 class WorkspaceProject {
-  WorkspaceProject._(this.path, this.root, this._digest);
+  WorkspaceProject._(this.path, this.root, this._digest, this._transferBase);
 
   factory WorkspaceProject.open(String chosen) {
     final file = File(p.normalize(p.absolute(chosen)));
@@ -189,7 +189,8 @@ class WorkspaceProject {
     try {
       if (file.lengthSync() > 128 * 1024 * 1024) throw ToolError('The standalone show exceeds 128 MB.');
       final digest = fileDigest(fileBytes(path));
-      final files = workspaceBytes(SxShow.read(path));
+      final archive = SxShow.read(path);
+      final files = workspaceBytes(archive);
       if (fileDigest(fileBytes(path)) != digest) throw ToolError('The standalone show changed while opening it. Try again.');
       for (final e in files.entries) {
         final out = File(p.join(root.path, e.key));
@@ -197,7 +198,8 @@ class WorkspaceProject {
         out.writeAsBytesSync(e.value);
       }
       Directory(p.join(root.path, 'scenes')).createSync();
-      return WorkspaceProject._(path, root, digest);
+      validateWorkspaceReferences(ShowEnv(root.path));
+      return WorkspaceProject._(path, root, digest, archive.transferBase);
     } on Object catch (error) {
       _clean(root);
       if (error is ToolError) rethrow;
@@ -208,6 +210,7 @@ class WorkspaceProject {
   final String path;
   final Directory root;
   String _digest;
+  final Map<String, String> _transferBase;
 
   /// Checks the file before a save and captures the editable managed inputs.
   Map<String, List<int>> beforeSave() {
@@ -224,7 +227,7 @@ class WorkspaceProject {
     ];
     if (!edits.any((edit) => edit.changed)) return;
     try {
-      final archive = buildWorkspaceArchive(ShowEnv(root.path), after, name: p.basenameWithoutExtension(path));
+      final archive = buildWorkspaceArchive(ShowEnv(root.path), after, name: p.basenameWithoutExtension(path), transferBase: _transferBase);
       if (fileDigest(fileBytes(path)) != _digest) throw ToolError('The standalone show changed on disk. Reopen it before saving.');
       if (FileSystemEntity.typeSync('$path.sxtmp', followLinks: false) != FileSystemEntityType.notFound) throw ToolError('Another save is using this file.');
       archive.write(path);

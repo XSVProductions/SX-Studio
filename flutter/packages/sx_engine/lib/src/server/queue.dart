@@ -55,16 +55,17 @@ class SaveQueue {
   bool get hasWork => _running || !isEmpty;
 
   /// Queues a save and returns the answer the UI gets instead of the tool's.
-  Json add(ApiRoute route, Json body, {Map<String, String> query = const {}, bool fromPhone = false, Object? batch}) {
+  /// Pass [check] to override the default show capture (used by E3 transfer).
+  Json add(ApiRoute route, Json body, {Map<String, String> query = const {}, bool fromPhone = false, Object? batch, String? Function()? check}) {
     final q = route.queue!;
     final key = q.key?.call(body) ?? route.path;
     final detail = q.detail?.call(body) ?? '';
     final label = detail.isEmpty ? q.label : '${q.label} $detail';
-    final check = capture?.call(route);
+    final guard = check ?? capture?.call(route);
     final before = _items.length;
     _items.removeWhere((i) => psEq(i.key, key));
     final replaced = _items.length != before;
-    _items.add(_Item(key, label, route, ApiRequest(body: body, query: query, fromPhone: fromPhone), check, batch));
+    _items.add(_Item(key, label, route, ApiRequest(body: body, query: query, fromPhone: fromPhone), guard, batch));
     return {'ok': true, 'queued': true, 'replaced': replaced, 'label': label, 'out': '', 'error': ''};
   }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -32,6 +33,23 @@ import 'sx_show_rig.dart';
 const sxShowVersion = 3;
 
 final _showFileRx = RegExp(r'\.(scex|gpj)$', caseSensitive: false);
+final _projectIdRx = RegExp(r'^[a-z0-9][a-z0-9_-]{7,63}$', caseSensitive: false);
+
+/// Returns [raw] trimmed when it is a safe standalone project ID, else ''.
+String sanitizeProjectId(String raw) {
+  final id = raw.trim();
+  return _projectIdRx.hasMatch(id) ? id : '';
+}
+
+/// Generates a random 32-character hex project ID for a standalone `.sxshow`.
+String newProjectId() {
+  final rng = Random.secure();
+  final sb = StringBuffer();
+  for (var i = 0; i < 16; i++) {
+    sb.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return sb.toString();
+}
 
 /// Where the .sxshow of the show at [root] is kept: in SX Studio's own
 /// settings folder ([dir], else `settingsDir`), never in the show folder.
@@ -101,6 +119,7 @@ class SxShow {
     this.hashes = const {},
     this.raw = const {},
     this.transferBase = const {},
+    this.projectId = '',
   });
 
   /// The show folder it was read from.
@@ -134,6 +153,10 @@ class SxShow {
   /// Hashes of source files at an accepted import, for later comparisons.
   final Map<String, String> transferBase;
 
+  /// Stable standalone project identifier used to keep device-local preferences
+  /// attached when a `.sxshow` file is moved or renamed. Empty for older files.
+  final String projectId;
+
   /// The bytes [rel] had, or null when it wasn't there.
   List<int>? bytesOf(String rel) => switch (raw[rel]) {
     null => null,
@@ -154,6 +177,7 @@ class SxShow {
     hashes: hashes,
     raw: raw,
     transferBase: transferBase,
+    projectId: projectId,
   );
 
   /// The same show with other [sources] stamps.
@@ -169,6 +193,23 @@ class SxShow {
     hashes: hashes,
     raw: raw,
     transferBase: transferBase,
+    projectId: projectId,
+  );
+
+  /// The same show with a stable standalone [projectId].
+  SxShow withProjectId(String projectId) => SxShow(
+    root: root,
+    builtAt: builtAt,
+    sources: sources,
+    patch: patch,
+    startBpm: startBpm,
+    board: board,
+    files: files,
+    rig: rig,
+    hashes: hashes,
+    raw: raw,
+    transferBase: transferBase,
+    projectId: sanitizeProjectId(projectId),
   );
 
   /// For the file.
@@ -177,6 +218,7 @@ class SxShow {
     'version': sxShowVersion,
     'name': p.basename(root),
     'root': root,
+    if (projectId.isNotEmpty) 'projectId': projectId,
     'builtAt': builtAt.toUtc().toIso8601String(),
     'sources': sources,
     'patch': patch,
@@ -231,6 +273,7 @@ class SxShow {
       hashes: {for (final MapEntry(:key, :value) in j.obj('hashes').entries) key: '$value'},
       raw: {for (final MapEntry(:key, :value) in j.obj('raw').entries) key: '$value'},
       transferBase: {for (final MapEntry(:key, :value) in j.obj('transferBase').entries) key: '$value'},
+      projectId: sanitizeProjectId(j.str('projectId')),
     );
   }
 

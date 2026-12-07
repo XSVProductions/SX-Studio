@@ -48,7 +48,7 @@ void registerSceneRoutes(Engine e) {
     customPages: e.find<PlayerLayoutSource>()?.customPages ?? const [],
     cueLists: e.find<CueControl>()?.lists ?? const [],
     hotkeys: e.find<CueControl>()?.keys ?? const [],
-    apc40: readApc40Layout(apc40LayoutFile(e.settingsFolder)).pages,
+    apc40: readApc40Layout(apc40LayoutFile(e.workspace.preferences)).pages,
     effects: e.find<EffectsControl>()?.slots ?? const [],
     liveButtons: e.find<PlayerControl>()?.status?.on.toSet() ?? const {},
     creator: history.sceneCreator('scenes/$file'),
@@ -110,7 +110,7 @@ void registerSceneRoutes(Engine e) {
   e.api.post('/api/scene/revert', (req) {
     final f = bodyText(req.body['f']), id = bodyText(req.body['id']);
     if (!_sceneRx.hasMatch(f) || !RegExp(r'^\d{8}-\d{6}-\d{3}$').hasMatch(id)) throw ToolError('Unknown backup.');
-    if (e.sx.running) throw ToolError('ShowXpress is open. Close it (save first), then press Revert again.');
+    if (!e.workspace.studio && e.sx.running) throw ToolError('ShowXpress is open. Close it (save first), then press Revert again.');
     final r = sceneRevert(e.show(), f, id, force: psTruthy(req.body['force']), backupBase: sceneBackupBase(e.settingsFolder));
     return r.conflict ? {'ok': true, 'conflict': true, 'out': ''} : r.out;
   });

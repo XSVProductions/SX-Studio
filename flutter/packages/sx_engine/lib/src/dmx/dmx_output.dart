@@ -29,7 +29,9 @@ abstract interface class DmxOutput {
   String get name;
 
   /// Sends a whole frame of [dmxFrameSize] bytes. Byte 0 is channel 1.
-  void send(Uint8List frame);
+  /// When [force] is true, bypasses unchanged-frame deduplication so shutdown
+  /// dark frames transmit reliably on UDP and serial outputs.
+  void send(Uint8List frame, {bool force = false});
 
   /// Lets go of the interface. Completes when it is free for the next
   /// program. Doesn't put the lights out first: callers do that themselves.
@@ -176,9 +178,9 @@ class MultiDmx implements DmxOutput {
   String get name => parts.map((p) => p.name).join(' + ');
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     for (final p in parts) {
-      p.send(frame);
+      p.send(frame, force: force);
     }
   }
 
@@ -200,14 +202,14 @@ class FakeDmx implements DmxOutput {
   String get name => 'test interface';
 
   @override
-  void send(Uint8List frame) {
+  void send(Uint8List frame, {bool force = false}) {
     if (logPath == null) return;
     final sb = StringBuffer();
     for (var i = 0; i < 512; i++) {
       if (frame[i] != 0) sb.write('${i + 1}=${frame[i]}\n');
     }
     final text = sb.toString();
-    if (text == _last) return;
+    if (!force && text == _last) return;
     _last = text;
     try {
       File(logPath!).writeAsStringSync(text);

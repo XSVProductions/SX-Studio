@@ -81,6 +81,7 @@ class Apc40Runner {
   _Bridge? _b;
   var _next = DateTime.utc(1);
   var _starting = false;
+  var _gen = 0;
   Apc40Status? _status;
 
   /// True while the bridge runs. `Test-Apc40`.
@@ -118,28 +119,56 @@ class Apc40Runner {
     _next = _clock().add(const Duration(seconds: 20));
     _status = null;
     _starting = true;
-    unawaited(_start().whenComplete(() => _starting = false));
+    final gen = _gen;
+    unawaited(
+      _start(gen).whenComplete(() {
+        if (_gen == gen) _starting = false;
+      }),
+    );
   }
 
-  Future<void> _start() async {
+  Future<void> _start(int gen) async {
     try {
       final open = sxRunning();
-      _b =
-          await _Bridge.spawn((root: showRoot(), layout: layoutFile().path, noMidi: noMidi, sxOpen: open), (s) => _status = s, (a) {
-              try {
-                onPlayer?.call(a);
-              } catch (_) {
-                // a press the player couldn't take: the pad shows the truth at the next state
-              }
-              _pushState();
-            })
+      final bridge =
+          await _Bridge.spawn(
+              (root: showRoot(), layout: layoutFile().path, noMidi: noMidi, sxOpen: open),
+              (s) {
+                if (_gen == gen) _status = s;
+              },
+              (a) {
+                if (_gen != gen) return;
+                try {
+                  onPlayer?.call(a);
+                } catch (_) {
+                  // a press the player couldn't take: the pad shows the truth at the next state
+                }
+                _pushState();
+              },
+            )
             ..sxSent = open;
+      if (_gen != gen) {
+        bridge.commands.send('q');
+        await bridge.exited.timeout(const Duration(seconds: 4), onTimeout: () {});
+        return;
+      }
+      _b = bridge;
       _stateKnown = false;
       _stateTimer?.cancel();
       _stateTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _pushState());
     } catch (_) {
       // no show yet, or the isolate didn't start: tried again in 20 s
     }
+  }
+
+  /// Stops the bridge and respawns it against the current workspace's
+  /// [showRoot] and [layoutFile].
+  Future<void> reloadWorkspace() async {
+    await stop();
+    _status = null;
+    _next = DateTime.utc(1);
+    if (!enabled) return;
+    step();
   }
 
   /// Asks the bridge to stop (lights off, the APC40 let go) and waits up
@@ -153,9 +182,12 @@ class Apc40Runner {
     _stateTimer = null;
     final b = _b;
     _b = null;
-    if (b == null || !b.alive) return;
-    b.commands.send('q');
-    await b.exited.timeout(const Duration(seconds: 4), onTimeout: () {});
+    if (b != null && b.alive) {
+      b.commands.send('q');
+      await b.exited.timeout(const Duration(seconds: 4), onTimeout: () {});
+    }
+    _gen++;
+    _starting = false;
   }
 }
 

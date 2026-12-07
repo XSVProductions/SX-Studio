@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import '../apc40/runner.dart';
+import '../audio/music_runner.dart';
 import '../player/player_links.dart';
 import '../sx/auto_player.dart';
+import '../tools/drop_control.dart';
 import 'engine.dart';
 
 /// How long the engine waits after the last request before it quits, the old
@@ -22,12 +24,18 @@ class Lifetime {
     _last = _clock();
   }
 
-  /// The engine's rule: work in the save queue, the Auto Show or the SX
-  /// Player playing, or the APC40 in use (`Test-Apc40Busy`). Live output does
-  /// not count, as before: the window that drove it stops it when it closes.
+  /// The engine's rule: work in the save queue (waiting or running), the Auto
+  /// Show, the SX Player, Music Detector, ShowXpress Drop, or the APC40 in use
+  /// (`Test-Apc40Busy`). Live output does not count, as before: the window that
+  /// drove it stops it when it closes.
   factory Lifetime.of(Engine e) => Lifetime(
     busy: () =>
-        !e.queue.isEmpty || (e.find<AutoShow>()?.running ?? false) || (e.find<PlayerControl>()?.running ?? false) || (e.find<Apc40Runner>()?.busy ?? false),
+        e.queue.hasWork ||
+        (e.find<AutoShow>()?.running ?? false) ||
+        (e.find<PlayerControl>()?.running ?? false) ||
+        (e.find<Apc40Runner>()?.busy ?? false) ||
+        (e.find<MusicRunner>()?.running ?? false) ||
+        (e.find<DropControl>()?.active ?? false),
   );
 
   /// True while something must keep the engine alive.

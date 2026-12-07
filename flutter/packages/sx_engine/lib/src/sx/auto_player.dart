@@ -48,10 +48,18 @@ class _PlayerSession implements ButtonSession {
 /// The Auto Show. One per engine. The Lab sees it as a [PlayerAutoShowLink]
 /// and it plays on the Lab's [PlayerControl] when the SX Player runs.
 class AutoShow implements PlayerAutoShowLink {
-  AutoShow({required this.show, required this.sxOpen, PlayerControl? Function()? player, double Function()? clock, Random? random, this.timer = true})
-    : player = player ?? (() => null),
-      clock = clock ?? _stopwatch(),
-      random = random ?? Random();
+  AutoShow({
+    required this.show,
+    required this.sxOpen,
+    bool Function()? studio,
+    PlayerControl? Function()? player,
+    double Function()? clock,
+    Random? random,
+    this.timer = true,
+  }) : studio = studio ?? (() => false),
+       player = player ?? (() => null),
+       clock = clock ?? _stopwatch(),
+       random = random ?? Random();
 
   static double Function() _stopwatch() {
     final sw = Stopwatch()..start();
@@ -60,6 +68,7 @@ class AutoShow implements PlayerAutoShowLink {
 
   final ShowEnv Function() show;
   final bool Function() sxOpen;
+  final bool Function() studio;
   final PlayerControl? Function() player;
 
   /// Milliseconds, only ever going up.
@@ -247,6 +256,7 @@ class AutoShow implements PlayerAutoShowLink {
       if (b.title.isNotEmpty && !_swapOf.containsKey(b.title)) _swapOf[b.title] = swapPg.contains(b.page) ? b.page : 0;
     }
 
+    if (!_usePl && studio()) return _refused('Start the SX Player first to run Auto Show.');
     if (!_usePl && !_setup.ready) return _refused('The ShowXpress remote is off - turn it on first.');
     if (_usePl) {
       final b = link?.status;

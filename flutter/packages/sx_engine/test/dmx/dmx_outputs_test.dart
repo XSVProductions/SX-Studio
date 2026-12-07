@@ -4,8 +4,10 @@ import 'dart:typed_data';
 
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/src/dmx/artnet.dart';
+import 'package:sx_engine/src/dmx/dmx_hub.dart';
 import 'package:sx_engine/src/dmx/dmx_output.dart';
 import 'package:sx_engine/src/dmx/enttec_pro.dart';
+import 'package:sx_engine/src/dmx/live_dmx.dart';
 import 'package:sx_engine/src/dmx/output_settings.dart';
 import 'package:sx_engine/src/dmx/sacn.dart';
 import 'package:test/test.dart';
@@ -68,8 +70,42 @@ void main() {
       expect(enttecPortToOpen('', ['COM3', 'COM5'], null), (port: null, gone: false)); // never found: search
     });
 
-    test('unplugged after it was found: wait for its port, no search', () {
+    test('unplugged after it was found: wait briefly for its port, then search on new COM port or after 2 retries', () {
       expect(enttecPortToOpen('', ['COM3'], 'COM5'), (port: null, gone: true));
+      expect(enttecPortToOpen('', ['COM3'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 1), (port: null, gone: true));
+      // Windows re-enumerated the Enttec Pro on COM5: search immediately.
+      expect(enttecPortToOpen('', ['COM3', 'COM5'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 0), (port: null, gone: false));
+      // Even without a new port name, after 2 failed retries fall back to probing.
+      expect(enttecPortToOpen('', ['COM3'], 'COM4', knownPorts: const {'COM3', 'COM4'}, goneTries: 2), (port: null, gone: false));
+    });
+
+    test('DmxHub.startLive retries busy Enttec COM port errors and stops immediately on permanent errors', () async {
+      var attempts = 0;
+      final hub = DmxHub(
+        const FakeDmxSpec(),
+        retryDelay: Duration.zero,
+        starter: (spec) async {
+          attempts++;
+          if (attempts < 3) throw DmxError('The Enttec DMX USB Pro on COM5 would not open: access denied');
+          return LiveDmx.start(spec);
+        },
+      );
+      final live = await hub.startLive();
+      expect(attempts, 3);
+      expect(live.running, isTrue);
+      await hub.stopLive();
+
+      var permanentAttempts = 0;
+      final failHub = DmxHub(
+        const FakeDmxSpec(),
+        retryDelay: Duration.zero,
+        starter: (_) async {
+          permanentAttempts++;
+          throw DmxError('The Enttec DMX USB Pro was not found.');
+        },
+      );
+      await expectLater(failHub.startLive(), throwsA(isA<DmxError>()));
+      expect(permanentAttempts, 1);
     });
   });
 
@@ -109,7 +145,7 @@ void main() {
       expect(got[0][18], 200);
       expect(got[1][14], 4);
       expect(got[1][18], 50);
-      expect(got[1][12], greaterThan(got[0][12])); // sequence counts up
+      expect((got[0][12], got[1][12]), (1, 1), reason: 'each universe keeps its own sequence counter');
       out.send(f);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(got, hasLength(2));
@@ -117,6 +153,19 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(got, hasLength(3));
       expect(got[2][14], 4);
+      expect(got[2][12], 2);
+
+      // Forced stop-dark frames bypass the 1 s deduplicator so all 3 rounds transmit.
+      final dark = Uint8List(dmxFrameSize);
+      for (var i = 0; i < 3; i++) {
+        out.send(dark, force: true);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(got, hasLength(9));
+      final darkPackets = got.skip(3).toList();
+      expect(darkPackets.where((p) => p[14] == 3).map((p) => p[12]).toList(), [2, 3, 4]);
+      expect(darkPackets.where((p) => p[14] == 4).map((p) => p[12]).toList(), [3, 4, 5]);
+      expect(darkPackets.every((p) => p[18] == 0), isTrue);
       await out.close();
       rx.close();
     });
@@ -200,14 +249,22 @@ void main() {
       out.send(frameWith({1: 200, 513: 51}));
       await arrived(3);
       expect((got.last.universe, got.last.data[0], seq.last), (4, 51, 1));
-      await out.close();
+      final dark = Uint8List(dmxFrameSize);
+      for (var i = 0; i < 3; i++) {
+        out.send(dark, force: true);
+      }
       await arrived(9);
+      final forcedDark = got.skip(3).take(6).toList();
+      expect(forcedDark, hasLength(6));
+      expect(forcedDark.every((p) => p.data[0] == 0 && !p.terminated), isTrue);
+      await out.close();
+      await arrived(15);
       // three each, as E1.31 asks; UDP can lose one, so each universe needs one to arrive
-      final stop = got.skip(3).toList();
+      final stop = got.skip(9).toList();
       expect(stop.length, inInclusiveRange(2, 6));
       expect(stop.every((p) => p.terminated), isTrue);
       expect({for (final p in stop) p.universe}, {3, 4});
-      expect(stop.where((p) => p.universe == 4).every((p) => p.data[0] == 51), isTrue, reason: 'the last look, marked stopped');
+      expect(stop.where((p) => p.universe == 4).every((p) => p.data[0] == 0), isTrue, reason: 'the last look, marked stopped');
       rx.close();
     });
 

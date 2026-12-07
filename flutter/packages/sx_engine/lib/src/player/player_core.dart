@@ -623,6 +623,27 @@ class PlayerCore {
 
   var _fxRig = const FxRig();
   var _fx = const <FxSlot>[];
+  var _xf16Pairs = const <(int, int)>[];
+  final _xf16Mask = Uint8List(dmxFrameSize);
+
+  void _rebuild16BitPairs() {
+    _xf16Mask.fillRange(0, _xf16Mask.length, 0);
+    final pairs = <(int, int)>[];
+    void addPair(int coarse, int fine) {
+      if (coarse < 0 || fine < 0 || coarse >= dmxFrameSize || fine >= dmxFrameSize || coarse == fine) return;
+      if (_xf16Mask[coarse] != 0 || _xf16Mask[fine] != 0) return;
+      _xf16Mask[coarse] = 1;
+      _xf16Mask[fine] = 1;
+      pairs.add((coarse, fine));
+    }
+
+    for (final h in _fxRig.heads) {
+      addPair(h.pan, h.upan);
+      addPair(h.tilt, h.utilt);
+      addPair(h.dim, h.udim);
+    }
+    _xf16Pairs = List.unmodifiable(pairs);
+  }
 
   /// The effect slots now. New in SX Studio.
   List<FxSlot> get effects => _fx;
@@ -780,7 +801,8 @@ class PlayerCore {
     _xf = secs > 0 ? _Xfade(Uint8List.fromList(_outF), now, secs * 1000) : null;
   }
 
-  /// Mixes the look before a cue into [f] while the cue fades in.
+  /// Mixes the look before a cue into [f] while the cue fades in, keeping
+  /// 16-bit pan/tilt/dimmer coarse+fine pairs interpolated as one 16-bit value.
   void _crossfade(Uint8List f, double now) {
     final xf = _xf;
     if (xf == null) return;
@@ -790,8 +812,26 @@ class PlayerCore {
       return;
     }
     final m = math.max(0.0, t);
+    if (_xf16Pairs.isEmpty) {
+      for (var k = 0; k < f.length; k++) {
+        if (!xf.snap[k]) f[k] = (xf.from[k] + (f[k] - xf.from[k]) * m).round();
+      }
+      return;
+    }
     for (var k = 0; k < f.length; k++) {
-      if (!xf.snap[k]) f[k] = (xf.from[k] + (f[k] - xf.from[k]) * m).round();
+      if (_xf16Mask[k] == 0 && !xf.snap[k]) f[k] = (xf.from[k] + (f[k] - xf.from[k]) * m).round();
+    }
+    for (final (coarse, fine) in _xf16Pairs) {
+      if (xf.snap[coarse] || xf.snap[fine]) {
+        if (!xf.snap[coarse]) f[coarse] = (xf.from[coarse] + (f[coarse] - xf.from[coarse]) * m).round();
+        if (!xf.snap[fine]) f[fine] = (xf.from[fine] + (f[fine] - xf.from[fine]) * m).round();
+        continue;
+      }
+      final a = (xf.from[coarse] << 8) | xf.from[fine];
+      final b = (f[coarse] << 8) | f[fine];
+      final v = (a + (b - a) * m).round().clamp(0, 65535);
+      f[coarse] = (v >> 8) & 0xFF;
+      f[fine] = v & 0xFF;
     }
   }
 
@@ -981,6 +1021,7 @@ class PlayerCore {
           _fx = List.unmodifiable(slots);
           if (rig != null) {
             _fxRig = rig;
+            _rebuild16BitPairs();
             // a dimmer master starts at the top, not in the middle like a speed fader
             for (final k in rig.masters.keys) {
               if (k >= 0 && k < fv.length && !_moved.contains(k)) fv[k] = 1;

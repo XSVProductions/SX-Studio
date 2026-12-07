@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../dmx/dmx_hub.dart';
 import '../dmx/dmx_output.dart';
 import '../dmx/efk_dmx.dart';
 import '../dmx/nova.dart';
@@ -140,8 +141,18 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// True when the engine runs on fake DMX, which is the old app's test mode.
   bool get test => e.dmx.spec is FakeDmxSpec;
 
+  /// True when ShowXpress is running and conflicts with this player's DMX
+  /// output (always in ShowXpress mode, or in Studio mode when using Chauvet's
+  /// USB interface).
+  bool get _sxConflict => e.sx.running && (!e.workspace.studio || efkPart(e.dmx.spec) != null);
+
   @override
   bool get running => _player?.running ?? false;
+
+  int _os2lPort = 0;
+
+  /// The OS2L port the running player is listening on, or 0 when stopped/off.
+  int get os2lPort => running ? _os2lPort : 0;
 
   @override
   PlayerStatus? get status {
@@ -182,7 +193,19 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     await stop();
     final spec = e.dmx.spec;
     final fake = spec is FakeDmxSpec;
-    final dev = fake ? const PlayerDevices() : PlayerDevices.read(root);
+    String legacyRoot() {
+      try {
+        return e.workspace.legacyRoot();
+      } on ToolError {
+        return '';
+      }
+    }
+
+    final dev = fake
+        ? const PlayerDevices()
+        : e.workspace.studio
+        ? PlayerDevices.readForWorkspace(e.workspace.preferences, legacyRoot: legacyRoot())
+        : PlayerDevices.read(root);
     // the test copy listens on 47350 and doesn't announce itself, so it never meets the real VirtualDJ
     // Settings > Show file: play from the .sxshow, made again first when a ShowXpress file changed
     String? sxPath;
@@ -205,6 +228,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       show: root,
       dmx: spec,
       midi: !fake,
+      midiIn: dev.midiIn,
+      midiOut: dev.midiOut,
       os2lPort: fake ? 47350 : dev.os2lPort,
       announce: !fake,
       sxShow: sxPath,
@@ -217,6 +242,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       try {
         final pl = await SxPlayer.start(config);
         _player = pl;
+        _os2lPort = config.os2lPort;
         _root = root;
         _snap = null;
         _seen = null;
@@ -239,7 +265,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         return {'ok': true, 'iface': pl.iface, 'out': '', 'error': ''};
       } on DmxError catch (err) {
         why = err.message;
-        if (why != dmxNotFound) break;
+        if (why != dmxNotFound && !isRetryableDmxOpenError(err)) break;
       }
     }
     return {'ok': false, 'error': why, 'out': ''};
@@ -249,6 +275,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   Future<void> stop() async {
     final pl = _player;
     _player = null;
+    _os2lPort = 0;
     _watch?.cancel();
     _watch = null;
     if (pl != null) await pl.stop();
@@ -310,7 +337,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   Future<void> _watchOnce() async {
     if (running) {
       // ShowXpress opened while the player plays: both would fight over the interface - hand over to it
-      if (e.sx.running) {
+      if (_sxConflict) {
         await handoff(launch: false, why: 'ShowXpress was opened, so the SX Player stopped and handed over to it.');
         return;
       }
@@ -350,10 +377,15 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     final snap = _snap;
     final now = DateTime.now();
     _tries.removeWhere((t) => now.difference(t).inSeconds >= 60);
-    if (e.sx.running || e.dmx.liveOn || _root.isEmpty) {
+    if (_sxConflict || e.dmx.liveOn || _root.isEmpty) {
       _watch?.cancel();
       _watch = null;
-      _setEvent('gone', 'The SX Player stopped and could not be started again. Start it again, or hand over to ShowXpress.');
+      _setEvent(
+        'gone',
+        e.workspace.studio
+            ? 'The SX Player stopped and could not be started again. Start it again.'
+            : 'The SX Player stopped and could not be started again. Start it again, or hand over to ShowXpress.',
+      );
       return;
     }
     if (_tries.length >= 3) {
@@ -484,7 +516,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     _carry = null;
     final auto = e.find<PlayerAutoShowLink>();
     final remote = e.find<PlayerShowXpressLink>();
-    if (e.sx.running && !(auto?.running ?? false) && remote != null) {
+    if (!e.workspace.studio && e.sx.running && !(auto?.running ?? false) && remote != null) {
       final pressed = await remote.pressed();
       if (pressed != null) {
         final titles = <String>[];
@@ -501,7 +533,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   /// Port of `/api/lab/start`.
   Future<Json> startFromScreen({required bool stopNova}) async {
     handOverAt(null);
-    if (e.sx.running) {
+    if (_sxConflict) {
       return {
         'ok': false,
         'sxopen': true,

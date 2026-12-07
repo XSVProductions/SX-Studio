@@ -81,11 +81,17 @@ void main() {
     final app = await pump(tester, engine, size: const Size(390, 844));
     expect(find.text('ShowXpress folder'), findsOneWidget);
     expect(find.text('Copy of a show'), findsOneWidget);
+    expect(find.text('SX off'), findsOneWidget);
     expect(app.allowsTab('aim'), isTrue);
     expect(app.allowsTab('lab'), isFalse);
     await tester.tap(find.text('SX Studio').first);
     await tester.pumpAndSettle();
-    expect(find.text('Switch workspace?'), findsOneWidget);
+    expect(find.text('Stop ShowXpress output?'), findsOneWidget);
+    expect(find.text('Stay here'), findsOneWidget);
+    expect(find.textContaining('Handoff'), findsNothing);
+    final confirmButton = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Stop output and switch'));
+    expect(confirmButton.style, isNotNull);
+    expect(confirmButton.style!.foregroundColor!.resolve({}), Sx.redText);
     expect(engine.postsTo('/api/workspace/switch'), isEmpty);
     await tester.tap(find.text('Stop output and switch'));
     await tester.pumpAndSettle();
@@ -95,6 +101,21 @@ void main() {
     expect(app.allowsTab('aim'), isFalse);
     expect(app.allowsTab('lab'), isTrue);
     expect(app.allowsTab('fixtures'), isTrue);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('switching out of Studio mode names SX Player in the title with a red stop confirm', (tester) async {
+    final engine = _Engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'one', name: 'Club Night', output: 'SX Player');
+    final app = await pump(tester, engine, size: const Size(960, 600));
+    await tester.tap(find.text('ShowXpress').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Stop SX Player output?'), findsOneWidget);
+    final confirmButton = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Stop output and switch'));
+    expect(confirmButton.style?.foregroundColor?.resolve({}), Sx.redText);
+    await tester.tap(find.text('Stay here'));
+    await tester.pumpAndSettle();
+    expect(engine.postsTo('/api/workspace/switch'), isEmpty);
     expect(tester.takeException(), isNull);
     await end(tester, app);
   });

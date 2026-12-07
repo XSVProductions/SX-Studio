@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:sx_api/sx_api.dart';
 
 import 'app_state.dart';
 import 'queue_bar.dart';
@@ -169,8 +170,9 @@ class _Header extends StatelessWidget {
                         child: Row(
                           children: [
                             Icon(open ? Icons.stop : Icons.play_arrow, color: stateText, size: 13),
+                            const SizedBox(width: 2),
                             Text(
-                              open ? 'SX open' : 'SX closed',
+                              open ? 'SX on' : 'SX off',
                               style: Sx.sub.copyWith(color: stateText, fontSize: 10.5, fontWeight: FontWeight.w600),
                             ),
                           ],
@@ -255,10 +257,9 @@ class _Header extends StatelessWidget {
           SizedBox(height: phone ? 6 : 10),
           if (phoneWorkspace)
             const Row(
-              spacing: 5,
               children: [
                 Expanded(child: _TabBar()),
-                UpdateButton(compact: true),
+                UpdateButton(compact: true, margin: EdgeInsets.only(left: 5)),
               ],
             )
           else

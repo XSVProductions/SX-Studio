@@ -14,18 +14,21 @@ import 'package:sx_studio/theme.dart';
 
 /// A pretend engine: answers each route, and keeps every POST body.
 class _Engine {
-  _Engine({this.phone = false, this.dmx = const DmxOutputSettings()});
+  _Engine({this.phone = false, this.dmx = const DmxOutputSettings(), this.workspace});
 
   final bool phone;
   final DmxOutputSettings dmx;
+  final WorkspaceInfo? workspace;
   var settings = const SxSettings().toJson();
   var pin = '';
+  final gets = <String>[];
   final posts = <String, List<Json>>{};
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
 
   Future<http.Response> _answer(http.Request r) async {
     Json body = r.method == 'POST' && r.body.isNotEmpty ? (jsonDecode(r.body) as Map).cast<String, Object?>() : {};
+    if (r.method == 'GET') gets.add(r.url.path);
     if (r.method == 'POST') posts.putIfAbsent(r.url.path, () => []).add(body);
     Json phoneInfo() => PhoneInfo(
       on: true,
@@ -41,6 +44,7 @@ class _Engine {
         'ok': true,
         'open': false,
         'q': {'items': <Object>[], 'reopen': true},
+        if (workspace != null) 'workspace': workspace!.toJson(),
       },
       '/api/settings' => {'ok': true, 'settings': settings, 'ver': '2.0.0', 'phone': phone},
       '/api/settings/set' => () {
@@ -50,6 +54,7 @@ class _Engine {
       '/api/update' => const UpdateInfo(ok: true, current: '2.0.0', latest: '2.1.0', newer: true, asset: 'https://github.com/x/setup.exe').toJson(),
       '/api/update/install' => {'ok': false, 'error': 'Download failed: no network', 'out': ''},
       '/api/gdrive' => const DriveInfo(show: '/shows/Awaaz Lightshow', here: true, found: false, target: '').toJson(),
+      '/api/compare' => {'ok': true, 'buttons': <Object>[], 'results': <Object>[]},
       '/api/phone' => phoneInfo(),
       '/api/dmx-output' => DmxOutputInfo(settings: dmx, ports: const ['COM3'], busy: false, test: false).toJson(),
       '/api/phone/pin' => () {
@@ -227,6 +232,38 @@ void main() {
     await tester.pumpAndSettle();
     final saved = (engine.posts['/api/dmx-output/save']!.single['settings']! as Map)['sacnHost'];
     expect(saved, '10.0.0.20');
+  });
+
+  _test('Compare shows in ShowXpress Settings and never polls in Studio Settings', (tester) async {
+    final sxEngine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'sx1', name: 'ShowXpress Show'),
+    );
+    await _pump(tester, sxEngine);
+    await tester.scrollUntilVisible(find.text('Compare with ShowXpress'), 250, scrollable: find.byType(Scrollable).first);
+    expect(find.text('Compare with ShowXpress'), findsOneWidget);
+    expect(sxEngine.gets, contains('/api/compare'));
+    await tester.pumpWidget(const SizedBox());
+    _apps.removeLast().dispose();
+
+    final studioEngine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'st1', name: 'Standalone'),
+    );
+    await _pump(tester, studioEngine);
+    expect(find.text('Compare with ShowXpress'), findsNothing);
+    expect(studioEngine.gets.where((p) => p == '/api/compare'), isEmpty);
+  });
+
+  _test('workspace default tab names are not treated as renames or saved when renaming another tab', (tester) async {
+    final engine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'sx2', name: 'ShowXpress Show'),
+    );
+    await _pump(tester, engine);
+    expect(find.byWidgetPredicate((w) => w is TextField && w.controller?.text == 'Preset scene links'), findsOneWidget);
+    expect(find.text('Presets'), findsNothing);
+    await tester.enterText(find.byWidgetPredicate((w) => w is TextField && w.controller?.text == 'Rig Test'), 'Hang check');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(engine.posts['/api/settings/set']!.last['tabNames'], {'rt': 'Hang check'});
   });
 
   group('pairing screen', () {

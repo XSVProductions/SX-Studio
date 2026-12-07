@@ -246,7 +246,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
           children: [
             TextSpan(
               text: '$w thing(s) to check',
-              style: TextStyle(color: Sx.amber, fontWeight: FontWeight.w700),
+              style: TextStyle(color: Sx.amberText, fontWeight: FontWeight.w700),
             ),
             const TextSpan(text: ', nothing broken'),
           ],

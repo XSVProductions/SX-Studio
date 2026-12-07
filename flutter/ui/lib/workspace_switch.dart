@@ -103,7 +103,7 @@ class WorkspaceSwitch extends StatelessWidget {
       mainAxisSize: phone ? MainAxisSize.max : MainAxisSize.min,
       children: [
         if (phone) Expanded(child: label) else label,
-        const SizedBox(width: 9),
+        SizedBox(width: phone ? 6 : 9),
         DecoratedBox(
           decoration: BoxDecoration(
             color: Sx.panel,
@@ -114,7 +114,7 @@ class WorkspaceSwitch extends StatelessWidget {
             padding: const EdgeInsets.all(3),
             child: phone
                 ? SizedBox(
-                    width: 152,
+                    width: 146,
                     child: Row(children: [for (final mode in WorkspaceMode.values) Expanded(child: segment(mode))]),
                   )
                 : Row(mainAxisSize: MainAxisSize.min, children: WorkspaceMode.values.map(segment).toList()),

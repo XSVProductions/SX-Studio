@@ -161,4 +161,31 @@ void main() {
     expect(c.gets.where((g) => g == '/api/pre'), hasLength(2));
     await end();
   });
+
+  testWidgets('Studio Pre-show hides ShowXpress, Rig Test, aim and Drive lines and skips health/gdrive calls', (t) async {
+    final studioPre = {
+      'ok': true,
+      'show': 'C:/Shows/Club.sxshow',
+      'items': [
+        _item('Standalone show is open', group: 'Show'),
+        _item('The SX Player sends to a test file', level: 'info', group: 'SX Player'),
+        _item('12 buttons ready to play', group: 'SX Player'),
+      ],
+    };
+    final c = Canned({
+      '/api/sx': {'ok': true, 'open': false, 'workspace': const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'st1', name: 'Club').toJson()},
+      '/api/pre': studioPre,
+      '/api/health': _health,
+      '/api/gdrive': _drive(),
+    });
+    final (_, end) = await pumpScreen(t, c, PreScreen.new, tab: 'pre');
+    expect(find.text('Standalone show is open'), findsOneWidget);
+    expect(find.text('12 buttons ready to play'), findsOneWidget);
+    expect(find.textContaining('ShowXpress'), findsNothing);
+    expect(find.textContaining('Rig Test'), findsNothing);
+    expect(find.textContaining('aim', findRichText: true), findsNothing);
+    expect(find.textContaining('Google Drive'), findsNothing);
+    expect(c.gets.where((g) => g == '/api/health' || g == '/api/gdrive'), isEmpty);
+    await end();
+  });
 }

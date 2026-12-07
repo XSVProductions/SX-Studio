@@ -391,7 +391,12 @@ class _LabScreenState extends State<LabScreen> {
                   hollow: true,
                 ))
         : (
-            text: "VirtualDJ link off${st.os2lErr.isNotEmpty ? ': ${st.os2lErr}.' : " (OS2L is turned off in ShowXpress's settings)."}",
+            text:
+                "VirtualDJ link off${st.os2lErr.isNotEmpty
+                    ? ': ${st.os2lErr}.'
+                    : _app.standalone
+                    ? '.'
+                    : " (OS2L is turned off in ShowXpress's settings)."}",
             dot: Tone.amber,
             hollow: false,
           );
@@ -1559,7 +1564,8 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ),
         ),
-        if (p.page.custom) const Tooltip(message: 'Only in the SX Player, not in ShowXpress', child: _Tag('SX PLAYER')),
+        if (p.page.custom)
+          Tooltip(message: _app.standalone ? 'Custom page in the SX Player' : 'Only in the SX Player, not in ShowXpress', child: const _Tag('SX PLAYER')),
         ValueListenableBuilder(
           valueListenable: _live.pageOn(id),
           builder: (context, n, _) => n == 0

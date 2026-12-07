@@ -125,8 +125,9 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = SettingsModel.of(AppScope.of(context));
-    return ListenableBuilder(listenable: m, builder: (context, _) => _body(m));
+    final app = AppScope.of(context);
+    final m = SettingsModel.of(app);
+    return ListenableBuilder(listenable: Listenable.merge([m, app]), builder: (context, _) => _body(m));
   }
 
   Widget _body(SettingsModel m) => ScreenBody(
@@ -181,12 +182,29 @@ class HomeScreen extends StatelessWidget {
 class _Hero extends StatelessWidget {
   const _Hero();
 
+  String _showLabel(WorkspaceInfo? ws) {
+    if (ws == null) return '';
+    if (ws.mode == WorkspaceMode.studio) {
+      final path = ws.path.trim();
+      if (path.isNotEmpty) {
+        final sep = path.lastIndexOf(RegExp(r'[/\\]'));
+        return sep >= 0 ? path.substring(sep + 1) : path;
+      }
+      return ws.name.trim().isEmpty ? 'No standalone show open' : ws.name.trim();
+    }
+    return ws.name.trim().isEmpty ? 'No show selected' : ws.name.trim();
+  }
+
   @override
   Widget build(BuildContext context) {
     final small = sxGutter(context) < 22;
     final app = AppScope.of(context);
+    final ws = app.workspace;
     final studio = app.standalone;
-    final brand = app.workspace != null && !studio ? Sx.bannerAmber : Sx.bannerAccent;
+    final brand = ws != null && !studio ? Sx.bannerAmber : Sx.bannerAccent;
+    final modeName = ws?.mode.label ?? (studio ? 'SX Studio' : 'ShowXpress');
+    final showLabel = _showLabel(ws);
+    final hasShow = ws != null && (ws.path.trim().isNotEmpty || ws.name.trim().isNotEmpty);
     const round = BorderRadius.all(Radius.circular(16));
     // Drawn once and kept: hovering a tile or any other change under the
     // banner doesn't draw its gradients and blend again. The gradients carry
@@ -236,12 +254,40 @@ class _Hero extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                decoration: Sx.tint(brand, radius: 999),
+                                child: Text(
+                                  modeName,
+                                  style: TextStyle(fontFamily: Sx.display, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: .8, color: brand),
+                                ),
+                              ),
+                              if (showLabel.isNotEmpty)
+                                Text(
+                                  showLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: Sx.display,
+                                    fontSize: small ? 14 : 17,
+                                    fontWeight: FontWeight.w600,
+                                    color: hasShow ? Sx.bannerText : Sx.bannerDim,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
                           Text(
                             studio ? 'STANDALONE LIGHTING CONTROL' : 'LIGHTING CONTROL FOR SHOWXPRESS',
                             style: TextStyle(fontSize: 12, letterSpacing: 3, fontWeight: FontWeight.w600, color: brand),
                           ),
                           const SizedBox(height: 6),
-                          const UpdateLine(color: Color(0xFF8B93A3)),
+                          UpdateLine(color: Sx.bannerDim),
                         ],
                       ),
                     ),

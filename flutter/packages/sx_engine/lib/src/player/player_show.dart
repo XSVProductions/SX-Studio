@@ -253,6 +253,38 @@ class PlayerDevices {
     return PlayerDevices(midiIn: inOff ? '' : midiIn, midiOut: outOff ? '' : midiOut, os2lPort: os2lOff ? 0 : os2l);
   }
 
+  /// Reads Studio-mode MIDI and OS2L device choices from [prefsDir], seeding
+  /// once from [legacyRoot]'s ShowXpress `param.ini` when present so APC mini
+  /// and OS2L keep working in standalone mode.
+  factory PlayerDevices.readForWorkspace(String prefsDir, {String legacyRoot = ''}) {
+    final file = File(p.join(prefsDir, 'player_devices.json'));
+    if (file.existsSync()) {
+      try {
+        final raw = jsonDecode(file.readAsStringSync());
+        if (raw is Map) {
+          final j = raw.cast<String, Object?>();
+          final port = j.integerOrNull('os2lPort') ?? 7350;
+          return PlayerDevices(midiIn: j.str('midiIn').trim(), midiOut: j.str('midiOut').trim(), os2lPort: port >= 0 && port <= 65535 ? port : 7350);
+        }
+      } on Object {
+        // Damaged file falls back to seeding/defaults below.
+      }
+    }
+    final seeded = legacyRoot.trim().isNotEmpty ? PlayerDevices.read(legacyRoot) : const PlayerDevices();
+    try {
+      seeded.write(prefsDir);
+    } on Object {
+      // Read-only settings folder still returns the seeded devices.
+    }
+    return seeded;
+  }
+
+  void write(String prefsDir) {
+    final file = File(p.join(prefsDir, 'player_devices.json'));
+    file.parent.createSync(recursive: true);
+    writeTextSafely(file.path, '${const JsonEncoder.withIndent('  ').convert({'midiIn': midiIn, 'midiOut': midiOut, 'os2lPort': os2lPort})}\n', bom: false);
+  }
+
   /// MIDI device names, '' for none.
   final String midiIn, midiOut;
 

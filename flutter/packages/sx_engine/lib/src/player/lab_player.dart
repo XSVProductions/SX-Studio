@@ -143,6 +143,11 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   @override
   bool get running => _player?.running ?? false;
 
+  int _os2lPort = 0;
+
+  /// The OS2L port the running player is listening on, or 0 when stopped/off.
+  int get os2lPort => running ? _os2lPort : 0;
+
   @override
   PlayerStatus? get status {
     final s = _player?.status;
@@ -182,7 +187,19 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
     await stop();
     final spec = e.dmx.spec;
     final fake = spec is FakeDmxSpec;
-    final dev = fake ? const PlayerDevices() : PlayerDevices.read(root);
+    String legacyRoot() {
+      try {
+        return e.workspace.legacyRoot();
+      } on ToolError {
+        return '';
+      }
+    }
+
+    final dev = fake
+        ? const PlayerDevices()
+        : e.workspace.studio
+        ? PlayerDevices.readForWorkspace(e.workspace.preferences, legacyRoot: legacyRoot())
+        : PlayerDevices.read(root);
     // the test copy listens on 47350 and doesn't announce itself, so it never meets the real VirtualDJ
     // Settings > Show file: play from the .sxshow, made again first when a ShowXpress file changed
     String? sxPath;
@@ -205,6 +222,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       show: root,
       dmx: spec,
       midi: !fake,
+      midiIn: dev.midiIn,
+      midiOut: dev.midiOut,
       os2lPort: fake ? 47350 : dev.os2lPort,
       announce: !fake,
       sxShow: sxPath,
@@ -217,6 +236,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       try {
         final pl = await SxPlayer.start(config);
         _player = pl;
+        _os2lPort = config.os2lPort;
         _root = root;
         _snap = null;
         _seen = null;
@@ -249,6 +269,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
   Future<void> stop() async {
     final pl = _player;
     _player = null;
+    _os2lPort = 0;
     _watch?.cancel();
     _watch = null;
     if (pl != null) await pl.stop();

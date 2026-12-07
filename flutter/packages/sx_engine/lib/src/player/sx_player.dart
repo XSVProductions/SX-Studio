@@ -23,7 +23,17 @@ import 'win32.dart' as win;
 
 /// How to start the player. A plain value, so it can go to the isolate.
 class PlayerConfig {
-  const PlayerConfig({required this.show, required this.dmx, this.midi = false, this.os2lPort = 0, this.announce = false, this.sxShow, this.artNetOriginRelay});
+  const PlayerConfig({
+    required this.show,
+    required this.dmx,
+    this.midi = false,
+    this.midiIn,
+    this.midiOut,
+    this.os2lPort = 0,
+    this.announce = false,
+    this.sxShow,
+    this.artNetOriginRelay,
+  });
 
   /// The show folder.
   final String show;
@@ -35,6 +45,9 @@ class PlayerConfig {
   /// Open the APC mini (ShowXpress's MIDI devices). Windows only: on a Mac
   /// the player is worked from the screen and from phones.
   final bool midi;
+
+  /// Explicit MIDI device names (when non-null, skips reading ShowXpress param.ini).
+  final String? midiIn, midiOut;
 
   /// Listen for VirtualDJ on this port. 0 = don't.
   final int os2lPort;
@@ -297,7 +310,9 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   WinMidi? midi;
   if (cfg.midi && isWindows) {
     try {
-      final dev = PlayerDevices.read(cfg.show);
+      final dev = cfg.midiIn != null || cfg.midiOut != null
+          ? PlayerDevices(midiIn: cfg.midiIn ?? '', midiOut: cfg.midiOut ?? '')
+          : PlayerDevices.read(cfg.show);
       midi = WinMidi.open(dev.midiIn, dev.midiOut, (m) {
         try {
           core.midi(m, now());

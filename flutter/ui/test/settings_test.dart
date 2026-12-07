@@ -355,7 +355,7 @@ void main() {
       playerRunning: false,
     );
     await _pump(tester, macEngine);
-    expect(find.text('MIDI controllers are Windows only for now. OS2L works on Mac and Windows.'), findsOneWidget);
+    expect(find.text('MIDI controllers are not available on this computer. OS2L still works here.'), findsOneWidget);
     expect(find.text('MIDI in'), findsNothing);
     expect(find.text('OS2L port'), findsOneWidget);
   });

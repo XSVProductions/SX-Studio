@@ -140,7 +140,7 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
                 ),
             ] else ...[
               GroupLabel('MIDI controller'),
-              Text('MIDI controllers are Windows only for now. OS2L works on Mac and Windows.', style: Sx.sub),
+              Text('MIDI controllers are not available on this computer. OS2L still works here.', style: Sx.sub),
             ],
             GroupLabel('OS2L (VirtualDJ and Music Detector)'),
             Wrap(

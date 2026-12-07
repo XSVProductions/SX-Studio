@@ -114,9 +114,11 @@ void main() {
         '/api/show-file/put-back/preview',
         '/api/show-file/undo-restore',
         '/api/show-file/undo-restore/preview',
-        // Show transfers inspect laptop paths and create local copies.
+        // Show transfers inspect laptop paths, write reviewed exports and manage recovery journals.
         '/api/workspace/transfer/review',
         '/api/workspace/transfer/apply',
+        '/api/workspace/transfer/journals',
+        '/api/workspace/transfer/revert',
         '/api/fixtures',
         '/api/fixtures/address',
         '/api/fixtures/add',

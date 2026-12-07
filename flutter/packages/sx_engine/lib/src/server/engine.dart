@@ -404,7 +404,8 @@ class Engine {
     }
     // ShowXpress open and the page asked to queue: done when ShowXpress
     // closes. Otherwise now, and the tool refuses while ShowXpress is open.
-    if (route.queue != null && psTruthy(body['queue']) && !workspace.studio && sx.running) {
+    // Transfer routes validate hashes and queue explicitly so they also work from Studio mode.
+    if (route.queue != null && !path.startsWith('/api/workspace/transfer/') && psTruthy(body['queue']) && !workspace.studio && sx.running) {
       try {
         return _json(queue.add(route, body, query: req.url.queryParameters, fromPhone: fromPhone));
       } on ToolError catch (error) {

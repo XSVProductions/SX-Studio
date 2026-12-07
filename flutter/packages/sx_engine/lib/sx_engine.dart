@@ -60,6 +60,7 @@ export 'src/apc40/runner.dart';
 export 'src/tools/health.dart';
 export 'src/tools/preshow.dart';
 export 'src/tools/player_check.dart';
+export 'src/tools/computer_check.dart';
 export 'src/tools/aim/aim.dart';
 export 'src/tools/aim/aim_math.dart';
 export 'src/tools/speed.dart';

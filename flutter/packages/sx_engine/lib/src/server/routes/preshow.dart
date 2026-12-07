@@ -1,8 +1,11 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
+import '../../audio/audio_input.dart';
 import '../../audio/music_runner.dart';
+import '../../dmx/dmx_output.dart';
 import '../../dmx/enttec_pro.dart';
 import '../../dmx/helper_dmx.dart';
 import '../../dmx/nova.dart';
@@ -11,6 +14,7 @@ import '../../show/show_env.dart';
 import '../../sx/desktop_sx_app.dart';
 import '../../sx/sx_app.dart';
 import '../../system/laptop.dart';
+import '../../tools/computer_check.dart';
 import '../../tools/player_check.dart';
 import '../../tools/preshow.dart';
 import '../engine.dart';
@@ -51,6 +55,7 @@ void registerPreshowRoutes(Engine e) {
       items: [
         ...r.items,
         ...playerCheck(env, facts, l.windows ? l.facts() : null, studio: studio),
+        ...computerCheck(e.find<ComputerFacts>() ?? _computerFacts(e)),
       ],
     );
   });
@@ -96,6 +101,33 @@ Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env, {required bool stud
     novaRunning: Platform.isWindows && await novaRunning(),
     music: e.find<MusicRunner>()?.status(),
     buttons: buttons,
+  );
+}
+
+/// What this computer can do, for the "This computer" lines.
+ComputerFacts _computerFacts(Engine e) {
+  List<String> ask(List<String> Function() names) {
+    try {
+      return names();
+    } on Object {
+      return const [];
+    }
+  }
+
+  bool chauvet(DmxSpec s) => switch (s) {
+    EfkDmxSpec(:final driverDir) => driverDir.isNotEmpty && File(p.join(driverDir, Platform.isMacOS ? 'efk_hardware.dylib' : 'efk_hardware.dll')).existsSync(),
+    MultiDmxSpec(:final parts) => parts.any(chauvet),
+    _ => false,
+  };
+
+  return ComputerFacts(
+    os: Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'mac' : 'other'),
+    dmx: e.dmx.spec,
+    audioInputs: ask(audioInputNames),
+    serialPorts: ask(serialPortNames),
+    // the controller runner reads MIDI through WinMM only for now
+    controllers: Platform.isWindows,
+    chauvetDriver: chauvet(e.dmx.spec),
   );
 }
 

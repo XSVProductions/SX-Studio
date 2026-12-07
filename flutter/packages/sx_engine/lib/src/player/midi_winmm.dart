@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:io';
 
 import 'player_midi.dart';
 import 'win32.dart';
@@ -34,6 +35,46 @@ bool midiNameIs(String? have, String want) {
   if (have == null || want.isEmpty) return false;
   final h = have.trim().toLowerCase(), w = want.trim().toLowerCase();
   return h == w || have.toLowerCase().contains(w);
+}
+
+/// Available WinMM MIDI input device names (empty on non-Windows).
+List<String> midiInputNames() {
+  if (!Platform.isWindows) return const [];
+  final out = <String>[];
+  final caps = winAlloc<Uint8>(_inCapsSize);
+  try {
+    final n = _inNum();
+    for (var i = 0; i < n; i++) {
+      if (_inCaps(i, caps, _inCapsSize) != 0) continue;
+      final name = fromWide(Pointer<Uint16>.fromAddress(caps.address + _nameAt), max: 32)?.trim() ?? '';
+      if (name.isNotEmpty && !out.contains(name)) out.add(name);
+    }
+  } on Object {
+    // WinMM unavailable
+  } finally {
+    winFree(caps);
+  }
+  return out;
+}
+
+/// Available WinMM MIDI output device names (empty on non-Windows).
+List<String> midiOutputNames() {
+  if (!Platform.isWindows) return const [];
+  final out = <String>[];
+  final caps = winAlloc<Uint8>(_outCapsSize);
+  try {
+    final n = _outNum();
+    for (var i = 0; i < n; i++) {
+      if (_outCaps(i, caps, _outCapsSize) != 0) continue;
+      final name = fromWide(Pointer<Uint16>.fromAddress(caps.address + _nameAt), max: 32)?.trim() ?? '';
+      if (name.isNotEmpty && !out.contains(name)) out.add(name);
+    }
+  } on Object {
+    // WinMM unavailable
+  } finally {
+    winFree(caps);
+  }
+  return out;
 }
 
 /// The APC mini (or whatever MIDI device ShowXpress uses) through winmm.

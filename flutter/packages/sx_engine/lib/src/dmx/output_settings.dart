@@ -31,8 +31,8 @@ void writeDmxOutput(File f, DmxOutputSettings s) {
 /// The output [s] asks for. [chauvet] is this computer's Chauvet driver
 /// (`defaultDmxSpec`), used as it always was.
 DmxSpec dmxSpecFor(DmxOutputSettings s, DmxSpec chauvet) {
-  final art = ArtNetSpec(host: s.artnetHost, first: s.artnetFirst, count: s.artnetCount);
-  final sacn = SacnSpec(host: s.sacnHost, first: s.sacnFirst, count: s.sacnCount);
+  final art = ArtNetSpec(host: s.artnetHost, first: s.artnetFirst, count: s.artnetCount, localAddress: s.netInterface);
+  final sacn = SacnSpec(host: s.sacnHost, first: s.sacnFirst, count: s.sacnCount, localAddress: s.netInterface);
   return switch (s.kind) {
     DmxOutputKind.chauvet => chauvet,
     DmxOutputKind.enttec => EnttecProSpec(s.enttecPort),

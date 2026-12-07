@@ -8,6 +8,7 @@ import 'package:sx_engine/src/dmx/dmx_hub.dart';
 import 'package:sx_engine/src/dmx/dmx_output.dart';
 import 'package:sx_engine/src/dmx/enttec_pro.dart';
 import 'package:sx_engine/src/dmx/live_dmx.dart';
+import 'package:sx_engine/src/dmx/net_adapters.dart';
 import 'package:sx_engine/src/dmx/output_settings.dart';
 import 'package:sx_engine/src/dmx/sacn.dart';
 import 'package:test/test.dart';
@@ -346,6 +347,81 @@ void main() {
       expect((sa.kind, sa.sacnFirst, sa.sacnCount), (DmxOutputKind.sacn, 1, 16));
       expect(DmxOutputSettings.fromJson({'kind': 'artnet'}).sacnFirst, 1, reason: 'an older file has no sACN keys');
       expect(DmxOutputSettings.fromJson({'kind': 'nonsense'}).kind, DmxOutputKind.chauvet);
+      final withNic = DmxOutputSettings.fromJson({'kind': 'artnet', 'netInterface': '192.168.10.5'});
+      expect(withNic.netInterface, '192.168.10.5');
+      expect((dmxSpecFor(withNic, chauvet) as ArtNetSpec).localAddress, '192.168.10.5');
+      final sacnNic = DmxOutputSettings.fromJson({'kind': 'sacn', 'netInterface': '10.0.0.5'});
+      expect((dmxSpecFor(sacnNic, chauvet) as SacnSpec).localAddress, '10.0.0.5');
+    });
+  });
+
+  group('network adapter selection', () {
+    test('subnetBroadcast computes directed broadcast for dotted and hex netmasks and falls back when unknown', () {
+      expect(subnetBroadcast(InternetAddress('192.168.10.25'), '255.255.255.0').address, '192.168.10.255');
+      expect(subnetBroadcast(InternetAddress('10.20.30.40'), '255.255.0.0').address, '10.20.255.255');
+      expect(subnetBroadcast(InternetAddress('2.0.0.15'), '0xff000000').address, '2.255.255.255');
+      expect(subnetBroadcast(InternetAddress('192.168.1.50'), '0xffffff00').address, '192.168.1.255');
+      expect(subnetBroadcast(InternetAddress('192.168.1.50'), '').address, '255.255.255.255');
+      expect(subnetBroadcast(InternetAddress('192.168.1.50'), 'invalid').address, '255.255.255.255');
+    });
+
+    test('parses Windows ipconfig and macOS/Linux ifconfig subnet masks', () {
+      const winOut = '''
+Ethernet adapter Ethernet:
+
+   IPv4 Address. . . . . . . . . . . : 192.168.50.10(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+
+Wireless LAN adapter Wi-Fi:
+
+   IPv4 Address. . . . . . . . . . . : 10.0.0.42
+   Subnet Mask . . . . . . . . . . . : 255.255.0.0
+''';
+      expect(parseIpconfigMasks(winOut), {'192.168.50.10': '255.255.255.0', '10.0.0.42': '255.255.0.0'});
+
+      const macOut = '''
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	inet 192.168.1.88 netmask 0xffffff00 broadcast 192.168.1.255
+en5: flags=8863<UP,BROADCAST,RUNNING> mtu 1500
+	inet 2.0.0.5 netmask 0xff000000 broadcast 2.255.255.255
+''';
+      expect(parseIfconfigMasks(macOut), {'192.168.1.88': '0xffffff00', '2.0.0.5': '0xff000000'});
+    });
+
+    test('Art-Net and sACN bind explicit local adapter, keep Automatic identical, and warn on missing adapter fallback', () async {
+      // Explicit loopback bind works cleanly with zero warning and directed broadcast on Art-Net.
+      final artBound = await ArtNetDmx.open(host: '', first: 0, count: 1, localAddress: '127.0.0.1');
+      expect(artBound.boundAddress.address, '127.0.0.1');
+      expect(artBound.targetAddress.address, '127.255.255.255');
+      expect(artBound.warning, isEmpty);
+      expect(dmxWarning(artBound), isEmpty);
+      await artBound.close();
+
+      // Missing saved adapter falls back to Automatic (0.0.0.0 / 255.255.255.255) with a clear one-line warning.
+      final artMissing = await ArtNetDmx.open(
+        host: '',
+        first: 0,
+        count: 1,
+        localAddress: '198.51.100.42',
+        listAdapters: () async => const [NetworkAdapter(name: 'Wi-Fi', address: '192.168.1.20', netmask: '255.255.255.0')],
+      );
+      expect(artMissing.boundAddress, InternetAddress.anyIPv4);
+      expect(artMissing.targetAddress.address, '255.255.255.255');
+      expect(artMissing.warning, 'Saved network adapter 198.51.100.42 was not found; using Automatic.');
+      expect(dmxWarning(artMissing), artMissing.warning);
+      await artMissing.close();
+
+      // sACN explicit loopback bind and missing adapter fallback.
+      final sacnBound = await SacnDmx.open(host: '', first: 1, count: 1, localAddress: '127.0.0.1');
+      expect(sacnBound.boundAddress.address, '127.0.0.1');
+      expect(sacnBound.warning, isEmpty);
+      await sacnBound.close();
+
+      final sacnMissing = await SacnDmx.open(host: '', first: 1, count: 1, localAddress: '198.51.100.42', listAdapters: () async => const []);
+      expect(sacnMissing.boundAddress, InternetAddress.anyIPv4);
+      expect(sacnMissing.warning, 'Saved network adapter 198.51.100.42 was not found; using Automatic.');
+      expect(dmxWarning(sacnMissing), sacnMissing.warning);
+      await sacnMissing.close();
     });
   });
 }

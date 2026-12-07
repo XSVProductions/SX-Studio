@@ -85,7 +85,7 @@ class PlayerFrameSample {
 ///
 /// Port of `player.ps1` (the running part) and `SxPlayer.Run`.
 class SxPlayer {
-  SxPlayer._(this.iface, this.patch, this._commands, this._events, this._exit, this._isolate);
+  SxPlayer._(this.iface, this.patch, this._commands, this._events, this._exit, this._isolate, this.dmxWarning);
 
   /// Opens the show and the interface and starts playing. Throws [DmxError]
   /// with the old player's `ERR` message when it can't.
@@ -100,7 +100,7 @@ class SxPlayer {
       exit.close();
       throw DmxError(first is String ? first : "The DMX output didn't start: $first");
     }
-    final player = SxPlayer._(first.iface, Map.unmodifiable(first.patch), first.commands, events, exit, isolate);
+    final player = SxPlayer._(first.iface, Map.unmodifiable(first.patch), first.commands, events, exit, isolate, first.dmxWarning);
     unawaited(player._listen(it));
     exit.listen((_) => player._ended());
     return player;
@@ -108,6 +108,9 @@ class SxPlayer {
 
   /// The interface's name, as the old player's `OK` line had it.
   final String iface;
+
+  /// Non-empty when a saved local network adapter was missing and fell back to Automatic.
+  final String dmxWarning;
 
   /// The actual fixture IDs and addresses used by this player run.
   final Map<String, int> patch;
@@ -227,10 +230,11 @@ class SxPlayer {
 }
 
 class _Ready {
-  const _Ready(this.iface, this.commands, this.patch);
+  const _Ready(this.iface, this.commands, this.patch, this.dmxWarning);
   final String iface;
   final SendPort commands;
   final Map<String, int> patch;
+  final String dmxWarning;
 }
 
 class _SampleFrame {
@@ -480,6 +484,6 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     timer = Timer(Duration(microseconds: (math.max(0.0, w) * 1000).round()), tick);
   }
 
-  owner.send(_Ready(out.name, commands.sendPort, core.files.patch));
+  owner.send(_Ready(out.name, commands.sendPort, core.files.patch, dmxWarning(out)));
   tick();
 }

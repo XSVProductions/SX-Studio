@@ -53,6 +53,27 @@ enum DmxOutputKind {
   static DmxOutputKind byId(String id) => DmxOutputKind.values.firstWhere((k) => k.id == id, orElse: () => DmxOutputKind.chauvet);
 }
 
+/// One IPv4 network interface on the laptop, for Art-Net / sACN adapter selection.
+class NetworkAdapter {
+  const NetworkAdapter({required this.name, required this.address, this.netmask = ''});
+
+  factory NetworkAdapter.fromJson(Json j) => NetworkAdapter(name: j.str('name').trim(), address: j.str('address').trim(), netmask: j.str('netmask').trim());
+
+  final String name;
+  final String address;
+  final String netmask;
+
+  String get label => name.isEmpty ? address : '$name ($address)';
+
+  Json toJson() => {'name': name, 'address': address, if (netmask.isNotEmpty) 'netmask': netmask};
+
+  @override
+  bool operator ==(Object other) => other is NetworkAdapter && name == other.name && address == other.address && netmask == other.netmask;
+
+  @override
+  int get hashCode => Object.hash(name, address, netmask);
+}
+
 class DmxOutputSettings {
   const DmxOutputSettings({
     this.kind = DmxOutputKind.chauvet,
@@ -63,6 +84,7 @@ class DmxOutputSettings {
     this.sacnHost = '',
     this.sacnFirst = 1,
     this.sacnCount = 1,
+    this.netInterface = '',
   });
 
   factory DmxOutputSettings.fromJson(Json j) => DmxOutputSettings(
@@ -74,6 +96,7 @@ class DmxOutputSettings {
     sacnHost: j.str('sacnHost').trim(),
     sacnFirst: j.containsKey('sacnFirst') ? j.integer('sacnFirst').clamp(1, 63999).toInt() : 1,
     sacnCount: j.containsKey('sacnCount') ? j.integer('sacnCount').clamp(1, 16).toInt() : 1,
+    netInterface: j.str('netInterface').trim(),
   );
 
   final DmxOutputKind kind;
@@ -100,6 +123,9 @@ class DmxOutputSettings {
   /// How many universes go out on sACN, from SX Studio's universe 1.
   final int sacnCount;
 
+  /// Local IPv4 interface address for Art-Net and sACN, or '' for Automatic.
+  final String netInterface;
+
   DmxOutputSettings copyWith({
     DmxOutputKind? kind,
     String? enttecPort,
@@ -109,6 +135,7 @@ class DmxOutputSettings {
     String? sacnHost,
     int? sacnFirst,
     int? sacnCount,
+    String? netInterface,
   }) => DmxOutputSettings(
     kind: kind ?? this.kind,
     enttecPort: enttecPort ?? this.enttecPort,
@@ -118,6 +145,7 @@ class DmxOutputSettings {
     sacnHost: sacnHost ?? this.sacnHost,
     sacnFirst: sacnFirst ?? this.sacnFirst,
     sacnCount: sacnCount ?? this.sacnCount,
+    netInterface: netInterface ?? this.netInterface,
   );
 
   Json toJson() => {
@@ -129,6 +157,7 @@ class DmxOutputSettings {
     'sacnHost': sacnHost,
     'sacnFirst': sacnFirst,
     'sacnCount': sacnCount,
+    if (netInterface.isNotEmpty) 'netInterface': netInterface,
   };
 
   @override
@@ -140,13 +169,24 @@ class DmxOutputSettings {
 
 /// What the DMX output card shows.
 class DmxOutputInfo {
-  const DmxOutputInfo({required this.settings, required this.ports, required this.busy, required this.test, this.message = '', this.found = ''});
+  const DmxOutputInfo({
+    required this.settings,
+    required this.ports,
+    required this.busy,
+    required this.test,
+    this.adapters = const [],
+    this.warning = '',
+    this.message = '',
+    this.found = '',
+  });
 
   factory DmxOutputInfo.fromJson(Json j) => DmxOutputInfo(
     settings: DmxOutputSettings.fromJson(j.obj('settings')),
     ports: j.strList('ports'),
     busy: j.boolean('busy'),
     test: j.boolean('test'),
+    adapters: j.list('adapters', NetworkAdapter.fromJson),
+    warning: j.str('warning'),
     message: j.str('message'),
     found: j.str('found'),
   );
@@ -156,11 +196,17 @@ class DmxOutputInfo {
   /// The serial ports on this computer, for the Enttec.
   final List<String> ports;
 
+  /// Active IPv4 network adapters on this computer, for Art-Net and sACN.
+  final List<NetworkAdapter> adapters;
+
   /// True while the SX Player or Live Aim sends DMX: a change applies the next time one starts.
   final bool busy;
 
   /// The engine runs with its test output, so the setting is saved but not used.
   final bool test;
+
+  /// Non-empty when the saved network adapter is missing or fell back to Automatic.
+  final String warning;
 
   /// The answer to the last action (a found port, a check), '' for none.
   final String message;
@@ -168,7 +214,17 @@ class DmxOutputInfo {
   /// The port "Find it" found an Enttec Pro on, '' for none.
   final String found;
 
-  Json toJson() => {'ok': true, 'settings': settings.toJson(), 'ports': ports, 'busy': busy, 'test': test, 'message': message, 'found': found};
+  Json toJson() => {
+    'ok': true,
+    'settings': settings.toJson(),
+    'ports': ports,
+    'adapters': [for (final a in adapters) a.toJson()],
+    'busy': busy,
+    'test': test,
+    'warning': warning,
+    'message': message,
+    'found': found,
+  };
 }
 
 extension DmxOutputApi on SxClient {

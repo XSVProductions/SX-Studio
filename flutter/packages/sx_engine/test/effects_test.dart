@@ -143,15 +143,18 @@ void main() {
   });
 
   group('the player', () {
-    test('runs the effects on what it plays, and blackout still wins', () {
-      final core = PlayerCore(PlayerFiles({}));
+    test('runs the effects on what it plays, and blackout zeroes dimmers while movement keeps running', () {
+      final core = PlayerCore(PlayerFiles({'m1': 1, 'p1': 11}));
       core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1, on: true)], _rig), 0);
       core.setBpm(120, 0, 'manual');
       // 120 BPM: one beat is 500 ms, a quarter of a 4 beat pan sweep
       final f = core.frame(500);
       expect(f[0], greaterThan(30));
       core.apply(const BlackoutCommand(true), 500);
-      expect(core.frame(520).every((v) => v == 0), isTrue);
+      final dark = core.frame(520);
+      expect(dark[0], greaterThan(30), reason: 'pan keeps running underneath during blackout');
+      expect(dark[4], 0, reason: 'dimmer is zeroed during blackout');
+      expect([dark[10], dark[11], dark[12]], [0, 0, 0], reason: 'dimmerless par goes dark');
       core.apply(const BlackoutCommand(false), 520);
       core.apply(const EffectsCommand([FxSlot(kind: 'pan', group: 'movers', rate: 4, size: 1)]), 520);
       expect(core.frame(540).every((v) => v == 0), isTrue, reason: 'off: nothing but the scenes, which are dark');

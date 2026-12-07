@@ -14,11 +14,29 @@ import 'package:sx_studio/theme.dart';
 
 /// A pretend engine: answers each route, and keeps every POST body.
 class _Engine {
-  _Engine({this.phone = false, this.dmx = const DmxOutputSettings(), this.workspace});
+  _Engine({
+    this.phone = false,
+    this.dmx = const DmxOutputSettings(),
+    this.adapters = const [],
+    this.dmxWarning = '',
+    this.workspace,
+    this.studioDevices = const StudioDevices(),
+    this.midiInputs = const ['APC mini mk2'],
+    this.midiOutputs = const ['APC mini mk2'],
+    this.canMidi = true,
+    this.playerRunning = false,
+  });
 
   final bool phone;
-  final DmxOutputSettings dmx;
+  DmxOutputSettings dmx;
+  final List<NetworkAdapter> adapters;
+  final String dmxWarning;
   final WorkspaceInfo? workspace;
+  StudioDevices studioDevices;
+  final List<String> midiInputs;
+  final List<String> midiOutputs;
+  final bool canMidi;
+  final bool playerRunning;
   var settings = const SxSettings().toJson();
   var pin = '';
   final gets = <String>[];
@@ -56,7 +74,37 @@ class _Engine {
       '/api/gdrive' => const DriveInfo(show: '/shows/Awaaz Lightshow', here: true, found: false, target: '').toJson(),
       '/api/compare' => {'ok': true, 'buttons': <Object>[], 'results': <Object>[]},
       '/api/phone' => phoneInfo(),
-      '/api/dmx-output' => DmxOutputInfo(settings: dmx, ports: const ['COM3'], busy: false, test: false).toJson(),
+      '/api/dmx-output' => DmxOutputInfo(settings: dmx, ports: const ['COM3'], adapters: adapters, warning: dmxWarning, busy: false, test: false).toJson(),
+      '/api/dmx-output/save' => () {
+        dmx = DmxOutputSettings.fromJson((body['settings'] as Map).cast<String, Object?>());
+        return DmxOutputInfo(
+          settings: dmx,
+          ports: const ['COM3'],
+          adapters: adapters,
+          warning: dmxWarning,
+          busy: false,
+          test: false,
+          message: 'Saved.',
+        ).toJson();
+      }(),
+      '/api/studio/devices' => StudioDevicesInfo(
+        settings: studioDevices,
+        midiInputs: midiInputs,
+        midiOutputs: midiOutputs,
+        canMidi: canMidi,
+        playerRunning: playerRunning,
+      ).toJson(),
+      '/api/studio/devices/save' => () {
+        studioDevices = StudioDevices.fromJson((body['settings'] as Map).cast<String, Object?>());
+        return StudioDevicesInfo(
+          settings: studioDevices,
+          midiInputs: midiInputs,
+          midiOutputs: midiOutputs,
+          canMidi: canMidi,
+          playerRunning: playerRunning,
+          message: playerRunning ? 'Saved. Changes apply the next time the SX Player starts.' : 'Saved for this project.',
+        ).toJson();
+      }(),
       '/api/phone/pin' => () {
         pin = '482913';
         return phoneInfo();
@@ -264,6 +312,78 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(engine.posts['/api/settings/set']!.last['tabNames'], {'rt': 'Hang check'});
+  });
+
+  _test('Studio MIDI and OS2L card is hidden and never polled in ShowXpress mode', (tester) async {
+    final sxEngine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'sx3', name: 'ShowXpress Show'),
+    );
+    await _pump(tester, sxEngine);
+    expect(find.text('MIDI and OS2L'), findsNothing);
+    expect(sxEngine.gets.where((p) => p == '/api/studio/devices'), isEmpty);
+  });
+
+  _test('Studio MIDI and OS2L card saves choices on Windows and notes next-start apply while playing', (tester) async {
+    final winEngine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'st3', name: 'Wedding'),
+      studioDevices: const StudioDevices(midiIn: '', midiOut: '', os2lPort: 7350),
+      midiInputs: const ['APC mini mk2', 'Virtual MIDI'],
+      midiOutputs: const ['APC mini mk2'],
+      canMidi: true,
+      playerRunning: true,
+    );
+    await _pump(tester, winEngine);
+    expect(find.text('MIDI and OS2L'), findsOneWidget);
+    expect(find.text('SX Player is running now. Changes apply on the next SX Player start.'), findsOneWidget);
+
+    await tester.enterText(find.byWidgetPredicate((w) => w is TextField && w.controller?.text == '7350'), '7388');
+    await tester.pumpAndSettle();
+    final saveButtons = find.widgetWithText(FilledButton, 'Save');
+    await tester.tap(saveButtons.last);
+    await tester.pumpAndSettle();
+    expect(winEngine.posts['/api/studio/devices/save']!.last['settings'], {'midiIn': '', 'midiOut': '', 'os2lPort': 7388});
+    expect(find.text('Saved. Changes apply the next time the SX Player starts.'), findsOneWidget);
+  });
+
+  _test('Studio MIDI and OS2L card shows Windows-only note on Mac while keeping OS2L editable', (tester) async {
+    final macEngine = _Engine(
+      workspace: const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'st4', name: 'Wedding'),
+      studioDevices: const StudioDevices(os2lPort: 7350),
+      midiInputs: const [],
+      midiOutputs: const [],
+      canMidi: false,
+      playerRunning: false,
+    );
+    await _pump(tester, macEngine);
+    expect(find.text('MIDI controllers are Windows only for now. OS2L works on Mac and Windows.'), findsOneWidget);
+    expect(find.text('MIDI in'), findsNothing);
+    expect(find.text('OS2L port'), findsOneWidget);
+  });
+
+  _test('DMX output card lists network adapters for Art-Net/sACN, saves choice, and shows missing-adapter warning', (tester) async {
+    final engine = _Engine(
+      dmx: const DmxOutputSettings(kind: DmxOutputKind.artnet, netInterface: '198.51.100.42'),
+      adapters: const [
+        NetworkAdapter(name: 'Ethernet', address: '192.168.50.10', netmask: '255.255.255.0'),
+        NetworkAdapter(name: 'Wi-Fi', address: '10.0.0.42', netmask: '255.255.0.0'),
+      ],
+      dmxWarning: 'Saved network adapter 198.51.100.42 was not found; using Automatic.',
+    );
+    await _pump(tester, engine);
+    await tester.scrollUntilVisible(find.text('198.51.100.42 (not found)'), 300, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('NETWORK ADAPTER'), findsOneWidget);
+    expect(find.text('Saved network adapter 198.51.100.42 was not found; using Automatic.'), findsOneWidget);
+    expect(find.text('198.51.100.42 (not found)'), findsOneWidget);
+
+    await tester.tap(find.text('198.51.100.42 (not found)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ethernet (192.168.50.10)').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Save'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect((engine.posts['/api/dmx-output/save']!.last['settings'] as Map)['netInterface'], '192.168.50.10');
   });
 
   group('pairing screen', () {

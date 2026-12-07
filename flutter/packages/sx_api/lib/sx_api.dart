@@ -34,6 +34,7 @@ export 'src/rig_test.dart';
 export 'src/skip_flash.dart';
 export 'src/config.dart';
 export 'src/dmx_output.dart';
+export 'src/studio_devices.dart';
 export 'src/compare.dart';
 export 'src/show_file.dart';
 export 'src/workspace.dart';

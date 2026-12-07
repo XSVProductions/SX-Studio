@@ -104,6 +104,8 @@ void main() {
         '/api/update/install', '/api/phone', '/api/phone/set', '/api/phone/pin', '/api/phone/unpair', '/api/open',
         // new in the Flutter app: which interface this computer sends DMX through
         '/api/dmx-output', '/api/dmx-output/save', '/api/dmx-output/find', '/api/dmx-output/check',
+        // Studio-mode laptop MIDI and OS2L controller selection
+        '/api/studio/devices', '/api/studio/devices/save',
         // and whether the SX Player plays from SX Studio's own show file
         '/api/show-file',
         '/api/show-file/save',

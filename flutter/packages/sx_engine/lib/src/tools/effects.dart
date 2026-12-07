@@ -52,6 +52,8 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
     List<int> all(String n) => [...?byName[n]];
     final head = FxHead(
       id: h.id,
+      firstChannel: h.addr - 1,
+      channelCount: caps.chans.length,
       pan: one(['pan']),
       upan: one(['upan', 'pan_fine', 'pan fine']),
       tilt: one(['tilt']),
@@ -60,16 +62,18 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
       focus: caps.focus < 0 ? -1 : h.addr - 1 + caps.focus,
       prism: caps.prisms.isEmpty ? -1 : h.addr - 1 + caps.prisms.first.ix,
       colourWheel: caps.wheel < 0 ? -1 : h.addr - 1 + caps.wheel,
-      shutter: caps.shut == null ? -1 : h.addr - 1 + caps.shut!.ix,
-      strobe: one(['strobe']),
+      shutter: caps.shut == null ? one(['shutter']) : h.addr - 1 + caps.shut!.ix,
+      strobe: one(['strobe', 'strobe_dimmer', 'strobe_effect']),
       dim: one(['dimmer', 'master_dimmer', 'intensity']),
       udim: one(['udimmer', 'dimmer_fine', 'dimmer fine']),
       red: all('red'),
       green: all('green'),
       blue: all('blue'),
       white: all('white'),
+      amber: all('amber'),
+      uv: all('uv'),
     );
-    if (!head.dims && !head.moves) continue;
+    if (!head.dims && !head.moves && head.shutter < 0) continue;
     models.putIfAbsent(h.model, () => []).add(heads.length);
     heads.add(head);
   }

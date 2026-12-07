@@ -10,6 +10,7 @@ enum TransferKind {
   final String label;
 }
 
+/// How a source item will be handled by the transfer.
 enum TransferDisposition {
   mapped('Mapped cleanly'),
   baked('Baked, editability lost'),
@@ -36,7 +37,14 @@ class TransferItem {
 
 /// A read-only conversion review tied to exact source bytes and destination.
 class TransferReview {
-  const TransferReview({required this.revision, required this.source, required this.destination, required this.items, this.previous = ''});
+  const TransferReview({
+    required this.revision,
+    required this.source,
+    required this.destination,
+    required this.items,
+    this.previous = '',
+    this.bakeMovements = false,
+  });
 
   factory TransferReview.fromJson(Json j) => TransferReview(
     revision: j.str('revision'),
@@ -44,25 +52,40 @@ class TransferReview {
     destination: j.str('destination'),
     previous: j.str('previous'),
     items: j.list('items', TransferItem.fromJson),
+    bakeMovements: j.boolean('bakeMovements'),
   );
 
   final String revision, source, destination, previous;
   final List<TransferItem> items;
+  final bool bakeMovements;
 
-  Json toJson() => {'revision': revision, 'source': source, 'destination': destination, 'previous': previous, 'items': items.map((e) => e.toJson()).toList()};
+  Json toJson() => {
+    'revision': revision,
+    'source': source,
+    'destination': destination,
+    'previous': previous,
+    'items': items.map((e) => e.toJson()).toList(),
+    if (bakeMovements) 'bakeMovements': true,
+  };
 }
 
+/// Review and apply a ShowXpress or standalone copy.
 extension ShowTransferApi on SxClient {
-  Future<TransferReview> reviewTransfer(TransferKind kind, String source, String destination, {String previous = ''}) =>
-      post('/api/workspace/transfer/review', _transferBody(kind, source, destination, previous), TransferReview.fromJson);
+  /// Previews files, mappings and losses before writing.
+  Future<TransferReview> reviewTransfer(TransferKind kind, String source, String destination, {String previous = '', bool bakeMovements = false}) =>
+      post('/api/workspace/transfer/review', _transferBody(kind, source, destination, previous, bakeMovements), TransferReview.fromJson);
 
-  Future<ToolResult> applyTransfer(TransferKind kind, TransferReview review) =>
-      run('/api/workspace/transfer/apply', {..._transferBody(kind, review.source, review.destination, review.previous), 'review': review.revision});
+  /// Creates the reviewed destination with the same options and revision.
+  Future<ToolResult> applyTransfer(TransferKind kind, TransferReview review) => run('/api/workspace/transfer/apply', {
+    ..._transferBody(kind, review.source, review.destination, review.previous, review.bakeMovements),
+    'review': review.revision,
+  });
 }
 
-Json _transferBody(TransferKind kind, String source, String destination, String previous) => {
+Json _transferBody(TransferKind kind, String source, String destination, String previous, bool bakeMovements) => {
   'kind': kind.name,
   'source': source,
   'destination': destination,
   'previous': previous,
+  if (bakeMovements) 'bakeMovements': true,
 };

@@ -7,13 +7,13 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import 'config_card.dart';
 import 'dmx_output_card.dart';
-import 'fixture_list_card.dart';
-import 'show_file_card.dart';
-import 'show_transfer_card.dart';
 import 'drive_card.dart';
+import 'fixture_list_card.dart';
 import 'phone_card.dart';
 import 'settings_bits.dart';
 import 'settings_model.dart';
+import 'show_file_card.dart';
+import 'show_transfer_card.dart';
 import 'update_card.dart';
 import 'workspace_card.dart';
 
@@ -74,6 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
+          if (m.loaded && app.workspace != null && !m.phone) const ShowTransferCard(),
           SxCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -91,7 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           if (m.loaded) ...[
-            if (app.workspace != null && !m.phone) ...[const WorkspaceCard(), const ShowTransferCard()],
+            if (app.workspace != null && !m.phone) const WorkspaceCard(),
             _tabsCard(m),
             if (!app.standalone) const DriveCard(),
             if (!m.phone) ...[

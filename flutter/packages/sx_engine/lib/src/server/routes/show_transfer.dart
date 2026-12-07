@@ -14,7 +14,14 @@ void registerShowTransferRoutes(Engine engine) {
     final folder = engine.workspace.info().showFolder;
     if (folder.isNotEmpty) paths.add(folder);
     if (engine.workspace.project case final project?) paths.add(project.root.path);
-    return reviewShowTransfer(kind, body.str('source'), body.str('destination'), previous: body.str('previous'), protected: paths);
+    return reviewShowTransfer(
+      kind,
+      body.str('source'),
+      body.str('destination'),
+      previous: body.str('previous'),
+      protected: paths,
+      bakeMovements: kind == TransferKind.importShow && body.boolean('bakeMovements'),
+    );
   }
 
   engine.api.post('/api/workspace/transfer/review', (req) => plan(req.body).report, phone: false);

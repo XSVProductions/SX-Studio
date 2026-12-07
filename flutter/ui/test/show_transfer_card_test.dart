@@ -11,6 +11,8 @@ import 'package:sx_studio/theme.dart';
 
 void main() {
   testWidgets('the transfer waits for explicit approval and shows skipped and conflicting items', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final calls = <(String, Json)>[];
     final client = SxClient(
       Uri.parse('http://engine'),
@@ -33,7 +35,7 @@ void main() {
       }),
     );
     final app = AppState(client, tab: 'settings')
-      ..useWorkspace(const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'mode', showFolder: '/shows/copy'));
+      ..useWorkspace(const WorkspaceInfo(mode: WorkspaceMode.showXpress, revision: 'mode', showFolder: '/shows/TheLightingController/LightShows/copy'));
     await tester.pumpWidget(
       AppScope(
         state: app,
@@ -46,6 +48,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Import from ShowXpress'));
     await tester.pumpAndSettle();
+    expect(find.text('/shows/copy.sxshow'), findsOneWidget);
     await tester.tap(find.text('Review transfer'));
     await tester.pumpAndSettle();
     expect(calls.single.$1, '/api/workspace/transfer/review');

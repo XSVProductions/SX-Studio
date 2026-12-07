@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
@@ -9,14 +10,24 @@ import 'package:sx_api/sx_api.dart';
 import '../dmx/dmx_output.dart';
 import '../player/player_files.dart';
 import '../player/sx_show.dart';
+import '../tools/looks.dart';
 import 'file_edits.dart';
+import 'find_show.dart';
 import 'live_ini.dart';
 import 'show_env.dart';
 import 'text_files.dart';
 import 'workspace_files.dart';
 
 const _manifest = 'sx_transfer.json';
+const _patch = 'fixtures.ini';
 const _limit = 128 * 1024 * 1024;
+
+class _TransferEnv extends ShowEnv {
+  _TransferEnv(super.root);
+
+  @override
+  String path(String relative) => super.path(relative == _patch ? 'fixture-patch.input' : relative);
+}
 
 /// Exact planned files and the report the operator approves before creating them.
 class ShowTransfer {
@@ -55,35 +66,55 @@ class ShowTransfer {
 
 /// Stages an import or copy export entirely off the source and destination.
 /// Re-running this plan at apply detects intervening changes and destinations.
-ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String pickedDestination, {String previous = '', List<String> protected = const []}) {
+ShowTransfer reviewShowTransfer(
+  TransferKind kind,
+  String pickedSource,
+  String pickedDestination, {
+  String previous = '',
+  List<String> protected = const [],
+  bool bakeMovements = false,
+}) {
   final incoming = kind == TransferKind.importShow;
   final source = _existing(pickedSource, folder: incoming);
   final compare = previous.isEmpty ? '' : _existing(previous, folder: !incoming);
-  final blocked = [...protected, if (incoming) source, if (!incoming && compare.isNotEmpty) compare];
+  final showHome = Directory(p.join(homeDir, 'TheLightingController'));
+  final blocked = [
+    ...protected,
+    if (showHome.existsSync()) showHome.resolveSymbolicLinksSync(),
+    if (incoming) source,
+    if (!incoming && compare.isNotEmpty) compare,
+  ];
   final destination = _newDestination(kind, pickedDestination, blocked);
   final items = <TransferItem>[];
-  final staged = Directory.systemTemp.createTempSync('sx_transfer_');
+  final temp = Directory.systemTemp.resolveSymbolicLinksSync();
+  final staged = Directory(temp).createTempSync('sx_transfer_');
   try {
     final archive = incoming ? null : _readArchive(source);
     final bytes = incoming ? snapshotWorkspace(source) : workspaceBytes(archive!);
     final sourceHashes = {for (final key in bytes.keys.toList()..sort()) key: fileDigest(bytes[key])};
-    final paths = incoming ? _inventory(source) : archive!.raw.keys.toSet();
+    final paths = incoming ? _inventory(source) : {...archive!.raw.keys, ...archive.sources.keys.where((key) => key.startsWith('@settings/'))};
     final copy = <String, List<int>>{};
     for (final rel in paths.toList()..sort()) {
       final payload = bytes[rel];
       if (payload != null && _maps(rel)) {
         copy[rel] = payload;
       } else {
-        items.add(TransferItem(rel, !incoming && _native(rel) ? TransferDisposition.native : TransferDisposition.skipped, _skipReason(rel)));
+        items.add(
+          TransferItem(rel, !incoming && !_protectedFile(rel) && _native(rel) ? TransferDisposition.native : TransferDisposition.skipped, _skipReason(rel)),
+        );
       }
     }
-    for (final rel in const ['fixtures.ini', 'Live/live.ini']) {
+    for (final rel in const [_patch, 'Live/live.ini']) {
       if (!copy.containsKey(rel)) throw ToolError('The source is missing $rel.');
     }
-    validateWorkspaceModels(copy['fixtures.ini']!);
-    writeWorkspaceFiles(staged.path, copy);
+    validateWorkspaceModels(copy[_patch]!);
+    final seen = <String>{};
+    for (final rel in copy.keys) {
+      if (!seen.add(rel.toLowerCase())) throw ToolError('The show contains two files with the same name.');
+    }
+    final env = _TransferEnv(staged.path);
+    writeWorkspaceFiles(staged.path, {for (final entry in copy.entries) p.relative(env.path(entry.key), from: staged.path): entry.value});
     Directory(p.join(staged.path, 'scenes')).createSync();
-    final env = ShowEnv(staged.path);
     // Filter unsupported references before asking the existing player parser
     // to resolve them from the temporary folder.
     final board = LiveInfo.read(env);
@@ -93,12 +124,12 @@ ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String p
     for (final b in board.buttons) {
       final name = b.name.trim();
       final ext = p.extension(name).toLowerCase();
-      final rel = switch (ext) {
-        '.scex' => 'scenes/$name',
-        '.gpj' => 'Editor/Generator/projects/$name',
-        _ => '',
+      final candidates = switch (ext) {
+        '.scex' => ['scenes/$name'],
+        '.gpj' => ['Editor/Generator/projects/$name', 'scenes/$name'],
+        _ => const <String>[],
       };
-      final found = workspaceName(name) ? names[rel.toLowerCase()] : null;
+      final found = workspaceName(name) ? candidates.map((rel) => names[rel.toLowerCase()]).nonNulls.firstOrNull : null;
       if (found == null) {
         unsupported.add(b.sec.toLowerCase());
         items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.skipped, 'Unsupported or missing scene or movement reference.'));
@@ -108,10 +139,32 @@ ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String p
     }
     _rewriteBoard(board, unsupported, {for (final entry in accepted.entries) entry.key: p.basename(entry.value)}, copy);
     final checked = importSxShow(env, now: DateTime.utc(2000));
-    final broken = {
-      for (final f in checked.files.values)
-        if (f.error != null) f.rel.toLowerCase(): f.error!,
-    };
+    final broken = <String, String>{};
+    final baked = <String, String>{};
+    for (final file in checked.files.values) {
+      if (file.error case final reason?) {
+        broken[file.rel.toLowerCase()] = reason;
+      } else if (file.move case final move?) {
+        try {
+          final playable = buildMove(file.rel, checked.builtAt, move, checked.patch);
+          final rel = names[file.rel.toLowerCase()];
+          if (incoming && bakeMovements && rel != null) {
+            final scene = _bakeMovement(env, rel, playable, checked.patch);
+            if (scene != null) {
+              final target = 'scenes/${scene.name}';
+              final bytes = utf8.encode(scene.text);
+              env.file(target).writeAsBytesSync(bytes);
+              copy.remove(rel);
+              env.file(rel).deleteSync();
+              copy[target] = bytes;
+              baked[rel] = target;
+            }
+          }
+        } on PlayerError catch (failure) {
+          broken[file.rel.toLowerCase()] = failure.message;
+        }
+      }
+    }
     for (final f in broken.entries) {
       final rel = names[f.key];
       if (rel != null) {
@@ -128,35 +181,51 @@ ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String p
         unsupported.add(b.sec.toLowerCase());
         items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.skipped, 'The referenced file could not be read.'));
       } else {
-        reflected[b.sec.toLowerCase()] = p.basename(found);
-        items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.mapped, found));
+        final target = baked[found] ?? found;
+        reflected[b.sec.toLowerCase()] = p.basename(target);
+        items.add(TransferItem('Live: ${b.pageName}, ${b.title}', TransferDisposition.mapped, target));
       }
     }
     _rewriteBoard(board, unsupported, reflected, copy);
     final patchNotes = _checkPatch(checked);
+    if (!incoming) {
+      copy.remove(_patch);
+      items.add(
+        TransferItem(
+          _patch,
+          TransferDisposition.skipped,
+          'Set up the matching fixture IDs and addresses in ShowXpress before using these files. ${patchNotes.join(' ')}'.trim(),
+        ),
+      );
+    }
+    final bakedSources = {for (final entry in baked.entries) entry.value: entry.key};
     final old = compare.isEmpty ? null : _comparison(compare, folder: !incoming);
     for (final entry in copy.entries) {
       final key = entry.key;
       final current = fileDigest(entry.value);
       final prior = old?.hashes[key], base = old?.base[key];
       final conflict = prior != null && prior != current && (base == null || prior != base && current != base);
+      final bakedSource = bakedSources[key];
       final detail = switch (key) {
-        'fixtures.ini' => 'Patch and fixture IDs. ${patchNotes.join(' ')}'.trim(),
+        _patch => 'Patch and fixture IDs in the standalone project. ${patchNotes.join(' ')}'.trim(),
         'Live/live.ini' => 'Supported Live buttons and page settings. Device triggers and remote access settings are omitted.',
+        _ when bakedSource != null => '$bakedSource sampled into 50 ms steps. The scene has no generator parameters.',
+        _ when incoming && bakeMovements && key.toLowerCase().endsWith('.gpj') =>
+          'Kept editable because a short complete cycle could not be baked with this patch.',
         _ when key.toLowerCase().endsWith('.gpj') => 'Supported movement, with its editable parameters.',
         _ => 'Copied byte for byte.',
       };
       items.add(
         TransferItem(
           key,
-          conflict ? TransferDisposition.conflict : TransferDisposition.mapped,
+          conflict ? TransferDisposition.conflict : (bakedSource != null ? TransferDisposition.baked : TransferDisposition.mapped),
           conflict ? 'The previous version stays at $compare. This transfer uses the current source. $detail' : detail,
         ),
       );
     }
     if (old != null) {
       for (final key in old.hashes.keys) {
-        if (_maps(key) && !sourceHashes.containsKey(key)) {
+        if (_maps(key) && (incoming || key != _patch) && !copy.containsKey(key) && !sourceHashes.containsKey(key)) {
           items.add(TransferItem(key, TransferDisposition.conflict, 'Only in the previous transfer, which keeps its copy.'));
         }
       }
@@ -197,10 +266,15 @@ ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String p
             ),
           };
     if (incoming && payload.values.single.length > _limit) throw ToolError('The converted show exceeds 128 MB.');
-    final rev = fileEditRevision(jsonEncode([kind.name, source, destination, compare, items, sourceHashes, old?.hashes, old?.base]), [
+    final rev = fileEditRevision(jsonEncode([kind.name, source, destination, compare, bakeMovements, items, sourceHashes, old?.hashes, old?.base]), [
       for (final e in payload.entries) FileEdit(e.key, null, e.value),
     ]);
-    return ShowTransfer._(kind, TransferReview(revision: rev, source: source, destination: destination, previous: compare, items: items), payload, blocked);
+    return ShowTransfer._(
+      kind,
+      TransferReview(revision: rev, source: source, destination: destination, previous: compare, items: items, bakeMovements: incoming && bakeMovements),
+      payload,
+      blocked,
+    );
   } on PlayerError catch (error) {
     throw ToolError(error.message);
   } on FormatException {
@@ -208,7 +282,65 @@ ShowTransfer reviewShowTransfer(TransferKind kind, String pickedSource, String p
   } on FileSystemException {
     throw ToolError('The source or the previous transfer could not be read.');
   } finally {
-    _deleteCreated(staged, Directory.systemTemp.resolveSymbolicLinksSync());
+    _deleteCreated(staged, temp);
+  }
+}
+
+PreparedLook? _bakeMovement(ShowEnv env, String path, Move move, Map<String, int> patch) {
+  const tick = 50;
+  const maxSteps = 256; // The existing .scex writer's limit.
+  if (move.unpatched > 0) return null;
+  final sections = [?move.pt, ...move.vals];
+  var period = tick;
+  for (final section in sections) {
+    final duration = section.dur;
+    if (!duration.isFinite || duration > tick * maxSteps || duration % tick != 0) return null;
+    final ms = duration.toInt();
+    period = period ~/ period.gcd(ms) * ms;
+    if (period > tick * maxSteps) return null;
+  }
+  final ids = {for (final entry in patch.entries) entry.value - 1: entry.key};
+  final names = [
+    if (move.pt != null) ...['pan', 'upan', 'tilt', 'utilt'],
+    for (final value in move.vals) value.name,
+  ];
+  final channels = <String, (int, Set<int>)>{};
+  final used = <int>{};
+  for (final head in move.heads) {
+    final indices = names.map((name) => head.ix[name]).nonNulls.toSet();
+    if (indices.isEmpty) continue;
+    if (indices.any((index) => head.a0 + index >= dmxFrameSize || !used.add(head.a0 + index))) return null;
+    channels[ids[head.a0]!] = (head.a0, indices);
+  }
+  if (channels.isEmpty || used.length * (period ~/ tick) > 65536) return null;
+  final stem = p.basenameWithoutExtension(path);
+  final frame = Uint8List(dmxFrameSize);
+  try {
+    return prepareLook(
+      env,
+      LookDraft(
+        name: '$stem baked.scex',
+        steps: [
+          for (var elapsed = 0; elapsed < period; elapsed += tick)
+            () {
+              evalMove(move, elapsed.toDouble(), frame);
+              return LookStep(
+                len: tick ~/ 10,
+                f: {
+                  for (final MapEntry(key: id, value: (address, indices)) in channels.entries)
+                    id: [
+                      for (final index in indices) [index, frame[address + index]],
+                    ],
+                },
+              );
+            }(),
+        ],
+      ),
+    );
+  } on ToolError {
+    return null;
+  } on UnsupportedError {
+    return null;
   }
 }
 
@@ -218,8 +350,11 @@ bool _maps(String key) =>
 
 bool _native(String key) => workspaceFile(key) || key.startsWith('@settings/') || key.toLowerCase().contains('gdtf') || key.toLowerCase().endsWith('.mvr');
 
+bool _protectedFile(String rel) => const {'param.ini', _patch}.contains(p.basename(rel).toLowerCase());
+
 String _skipReason(String path) => switch (p.basename(path).toLowerCase()) {
   'param.ini' => 'Application preferences and remote settings are outside the transfer.',
+  _patch => 'ShowXpress patch or placement settings stay with the source.',
   _ when _native(path) => 'Project-specific metadata stays in the source.',
   _ => 'Timeline, media, device mapping or another format outside the supported show files.',
 };
@@ -268,6 +403,7 @@ String _newDestination(TransferKind kind, String path, List<String> protected) {
   final parent = Directory(p.dirname(wanted));
   if (!parent.existsSync()) throw ToolError('Choose an existing parent folder and a new name.');
   final dest = p.join(parent.resolveSymbolicLinksSync(), name);
+  if (_protectedFile(name)) throw ToolError('Choose a different destination name.');
   if (FileSystemEntity.typeSync(dest, followLinks: false) != FileSystemEntityType.notFound) {
     throw ToolError('Choose a new destination. That file or folder already exists.');
   }

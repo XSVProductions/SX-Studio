@@ -95,7 +95,7 @@ void main() {
   }
 
   group('phone', () {
-    test("a phone is kept off exactly the old server's six routes, and the new DMX output and show file settings", () {
+    test('only the listed routes are restricted to the laptop', () {
       final never = {
         for (final r in engine.api.routes)
           if (!r.phone) r.path,
@@ -114,6 +114,9 @@ void main() {
         '/api/show-file/put-back/preview',
         '/api/show-file/undo-restore',
         '/api/show-file/undo-restore/preview',
+        // Show transfers inspect laptop paths and create local copies.
+        '/api/workspace/transfer/review',
+        '/api/workspace/transfer/apply',
         '/api/fixtures',
         '/api/fixtures/address',
         '/api/fixtures/add',

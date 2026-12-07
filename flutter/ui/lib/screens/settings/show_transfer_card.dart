@@ -51,7 +51,7 @@ class _TransferDialogState extends State<_TransferDialog> {
   late final _destination = TextEditingController(text: _suggest(widget.source));
   final _previous = TextEditingController();
   String _error = '', _filter = '';
-  bool _busy = false, _created = false;
+  bool _busy = false, _created = false, _bakeMovements = false;
   TransferReview? _review;
   bool get _import => widget.kind == TransferKind.importShow;
 
@@ -64,8 +64,13 @@ class _TransferDialogState extends State<_TransferDialog> {
   }
 
   String _suggest(String path) {
-    if (path.isEmpty) return '';
-    return _import ? '$path.sxshow' : '${path.replaceFirst(RegExp(r'\.sxshow$', caseSensitive: false), '')}_SX_Export';
+    final trimmed = path.replaceFirst(RegExp(r'[/\\]+$'), '');
+    if (trimmed.isEmpty) return '';
+    if (!_import) return '${trimmed.replaceFirst(RegExp(r'\.sxshow$', caseSensitive: false), '')}_SX_Export';
+    final collection = RegExp(r'[/\\]TheLightingController[/\\]', caseSensitive: false).firstMatch(trimmed);
+    if (collection == null) return '$trimmed.sxshow';
+    final name = trimmed.split(RegExp(r'[/\\]')).last;
+    return '${trimmed.substring(0, collection.start)}/$name.sxshow';
   }
 
   Future<void> _pick(TextEditingController field, {required bool folder, bool destination = false}) async {
@@ -88,7 +93,13 @@ class _TransferDialogState extends State<_TransferDialog> {
   }
 
   Future<void> _fetch() => _run(() async {
-    final report = await widget.client.reviewTransfer(widget.kind, _source.text.trim(), _destination.text.trim(), previous: _previous.text.trim());
+    final report = await widget.client.reviewTransfer(
+      widget.kind,
+      _source.text.trim(),
+      _destination.text.trim(),
+      previous: _previous.text.trim(),
+      bakeMovements: _bakeMovements,
+    );
     if (mounted) setState(() => _review = report);
   });
 
@@ -147,6 +158,14 @@ class _TransferDialogState extends State<_TransferDialog> {
       _field('Previous transfer for comparison', _previous, folder: !_import),
       const SizedBox(height: 6),
       Text('Optional. Any different versions stay in separate copies.', style: Sx.sub),
+      if (_import)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Bake compatible movements into scene steps'),
+          subtitle: const Text('Baked scenes lose their editable generator settings.'),
+          value: _bakeMovements,
+          onChanged: _busy ? null : (value) => setState(() => _bakeMovements = value ?? false),
+        ),
     ],
   );
 
@@ -163,12 +182,13 @@ class _TransferDialogState extends State<_TransferDialog> {
               const SizedBox(height: 7),
               Text('New destination', style: Sx.title),
               SelectableText(review.destination, style: Sx.sub),
+              if (!_import) ...[const SizedBox(height: 7), Text('Set up the matching fixture patch in ShowXpress to use this copy.', style: Sx.sub)],
               const SizedBox(height: 10),
               SxMenu<String>(
                 items: {
                   '': 'All items',
                   for (final kind in TransferDisposition.values)
-                    if (kinds.contains(kind)) kind.name: kind.label,
+                    if (kinds.contains(kind)) kind.name: '${kind.label} (${review.items.where((item) => item.disposition == kind).length})',
                 },
                 value: _filter,
                 onPick: (value) => setState(() => _filter = value),

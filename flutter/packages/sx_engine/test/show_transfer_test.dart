@@ -9,6 +9,16 @@ import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
 const _scene = '<Scene><Steps><Step length="100"><Fixture id="100"><Channel index="0" value="255"/></Fixture></Step></Steps></Scene>';
+const _movement = '''[Fixture_0]
+ID = 100
+Channels = dimmer,red
+[dimmer]
+Selected = 1
+Duration = 2
+Transition = 1
+Point_0 = 0,0
+Point_1 = 65535,65535
+''';
 
 void main() {
   late Directory scratch, source;
@@ -19,7 +29,7 @@ void main() {
   setUp(() {
     scratch = Directory.systemTemp.createTempSync('sx_transfer_test_');
     source = Directory(p.join(scratch.path, 'Legacy copy'));
-    put('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    put('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\ngroup = A\r\n');
     put('fixtures/PAR.txt', 'Channel = dimmer\r\n\r\nChannel = red\r\n');
     put('Editor/groups.ini', '[groups]\r\nA = Washes\r\n');
     put('scenes/RED.scex', _scene);
@@ -84,16 +94,50 @@ title = Outside
     final destination = p.join(scratch.path, 'New ShowXpress copy');
     final export = await client.reviewTransfer(TransferKind.exportShow, show, destination);
     expect(Directory(destination).existsSync(), isFalse);
+    expect(export.items.singleWhere((item) => item.path == 'fixtures.ini').disposition, TransferDisposition.skipped);
     expect(export.items.any((item) => item.disposition == TransferDisposition.native), isTrue);
     expect((await client.applyTransfer(TransferKind.exportShow, export)).ok, isTrue);
     final converted = hashes(Directory(destination));
-    expect(converted.keys, containsAll(['fixtures.ini', p.join('scenes', 'RED.scex'), 'sx_transfer.json']));
-    expect(converted['fixtures.ini'], before['fixtures.ini']);
+    expect(converted.keys, containsAll([p.join('scenes', 'RED.scex'), 'sx_transfer.json']));
+    expect(converted, isNot(contains('fixtures.ini')));
     expect(converted, isNot(contains('param.ini')));
     expect(hashes(source), before);
     final inside = p.join(source.path, 'Shadow copy');
     await expectLater(client.reviewTransfer(TransferKind.exportShow, show, inside), throwsA(isA<ApiException>()));
     expect(Directory(inside).existsSync(), isFalse);
+  });
+
+  test('keeps editable GPJ by default and can review the same loop baked into scene steps', () async {
+    put('scenes/FADE.gpj', _movement);
+    put('Editor/Generator/projects/UNPLAYABLE.gpj', '[Params]\nUnrecognised = 1\n');
+    put('Live/live.ini', '[page1]\nname = Main\nnb_buttons = 1\n[page1_button1]\nname = fade.gpj\ntitle = Fade\n');
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', showPath: source.path, dmx: const FakeDmxSpec()),
+      sx: const NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+    final editable = p.join(scratch.path, 'Editable.sxshow');
+    final mapped = await client.reviewTransfer(TransferKind.importShow, source.path, editable);
+    expect(mapped.items.singleWhere((item) => item.path == 'scenes/FADE.gpj').disposition, TransferDisposition.mapped);
+    expect(mapped.items.singleWhere((item) => item.path.endsWith('UNPLAYABLE.gpj')).disposition, TransferDisposition.skipped);
+    expect((await client.applyTransfer(TransferKind.importShow, mapped)).ok, isTrue);
+    expect(SxShow.read(editable).board.buttons.single.rel, 'scenes/FADE.gpj');
+
+    final output = p.join(scratch.path, 'Baked.sxshow');
+    final review = await client.reviewTransfer(TransferKind.importShow, source.path, output, bakeMovements: true);
+    expect(review.items.singleWhere((item) => item.path == 'scenes/FADE baked.scex').disposition, TransferDisposition.baked);
+    expect(File(output).existsSync(), isFalse);
+    expect((await client.applyTransfer(TransferKind.importShow, review)).ok, isTrue);
+    final baked = SxShow.read(output);
+    expect(baked.rig.groups.single.fixtures, ['100']);
+    expect(baked.board.buttons.single.rel, 'scenes/FADE baked.scex');
+    expect(baked.bytesOf('scenes/FADE.gpj'), isNull);
+    final steps = baked.files['scenes/fade baked.scex']!.scene!.steps;
+    expect(steps.map((step) => step.cs), [5, 5, 5, 5]);
+    expect(steps.map((step) => step.fixtures.single.$2.single.$2), [0, 64, 128, 191]);
   });
 
   test('a stale review writes nothing and a divergent previous project stays intact', () {

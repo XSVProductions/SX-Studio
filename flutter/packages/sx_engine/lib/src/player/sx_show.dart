@@ -256,7 +256,7 @@ class SxShow {
 /// Throws [PlayerError] when the show has no fixture list, as the player does.
 SxShow importSxShow(ShowEnv env, {DateTime? now, String? settings}) {
   final root = env.root;
-  final fixtures = p.join(root, 'fixtures.ini');
+  final fixtures = env.path('fixtures.ini');
   if (!File(fixtures).existsSync()) throw PlayerError("The show's fixture list (fixtures.ini) was not found.");
   final patch = readPlayerPatch(fixtures);
   if (patch.isEmpty) throw PlayerError("No fixtures found in the show's fixtures.ini.");
@@ -285,7 +285,7 @@ SxShow importSxShow(ShowEnv env, {DateTime? now, String? settings}) {
   final hashes = <String, String>{}, raw = <String, String>{};
   for (final rel in sources.keys) {
     if (rel == _apc40Key) continue;
-    final f = File('$root/$rel');
+    final f = env.file(rel);
     if (!f.existsSync()) {
       hashes[rel] = '-';
       continue;

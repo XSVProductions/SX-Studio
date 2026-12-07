@@ -27,7 +27,7 @@ bool workspaceFile(String rel) {
   if (!rel.split('/').every(workspaceName)) return false;
   if (_projectFiles.contains(rel)) return true;
   final ext = p.extension(rel).toLowerCase();
-  return rel.startsWith('scenes/') && ext == '.scex' ||
+  return rel.startsWith('scenes/') && (ext == '.scex' || ext == '.gpj') ||
       rel.startsWith('Editor/Generator/projects/') && ext == '.gpj' ||
       rel.startsWith('fixtures/') && ext == '.txt';
 }
@@ -122,6 +122,7 @@ void writeWorkspaceFiles(String root, Map<String, List<int>> files) {
   for (final entry in files.entries) {
     final file = File(p.join(root, entry.key));
     file.parent.createSync(recursive: true);
+    file.createSync(exclusive: true);
     file.writeAsBytesSync(entry.value, flush: true);
   }
 }

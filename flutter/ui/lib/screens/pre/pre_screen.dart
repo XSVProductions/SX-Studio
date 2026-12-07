@@ -182,7 +182,10 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SxHeader('Pre-show check', sub: 'One look before the guests arrive: the show, your gear and the laptop. Checking changes nothing.'),
+              const SxHeader(
+                'Pre-show check',
+                sub: 'One look before the guests arrive: the show, your gear, the laptop and what this computer can check. Checking changes nothing.',
+              ),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: _loading

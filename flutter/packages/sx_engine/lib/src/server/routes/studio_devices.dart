@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:sx_api/sx_api.dart';
 
+import '../../player/midi_mac.dart';
 import '../../player/midi_winmm.dart';
 import '../../player/player_links.dart';
 import '../../player/player_show.dart';
@@ -24,11 +25,17 @@ void registerStudioDevicesRoutes(Engine e) {
     final devices = saved != null
         ? PlayerDevices(midiIn: saved.midiIn, midiOut: saved.midiOut, os2lPort: saved.os2lPort)
         : PlayerDevices.readForWorkspace(e.workspace.preferences, legacyRoot: legacyRoot());
-    final canMidi = Platform.isWindows;
+    final canMidi = Platform.isWindows || macMidiAvailable;
+    List<String> names({required bool input}) {
+      if (!canMidi) return const [];
+      if (Platform.isWindows) return input ? midiInputNames() : midiOutputNames();
+      return macMidiNames(input: input);
+    }
+
     return StudioDevicesInfo(
       settings: StudioDevices(midiIn: devices.midiIn, midiOut: devices.midiOut, os2lPort: devices.os2lPort),
-      midiInputs: canMidi ? midiInputNames() : const [],
-      midiOutputs: canMidi ? midiOutputNames() : const [],
+      midiInputs: names(input: true),
+      midiOutputs: names(input: false),
       canMidi: canMidi,
       playerRunning: e.find<PlayerControl>()?.running ?? false,
       message: message,

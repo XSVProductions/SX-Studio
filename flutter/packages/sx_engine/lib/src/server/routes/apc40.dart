@@ -3,6 +3,7 @@ import 'dart:io';
 import '../../apc40/player_link.dart';
 import '../../apc40/runner.dart';
 import '../../player/lab_player.dart';
+import '../../player/midi_mac.dart' show macMidiAvailable;
 import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
 import '../../show/live_ini.dart';
@@ -31,8 +32,9 @@ void registerApc40Routes(Engine e) {
   e.provide<Apc40Runner>(runner);
   e.onStop(runner.stop);
 
-  // the old server said false on a Mac only. The bridge runs on Windows only.
-  final windows = Platform.isWindows;
+  // "the bridge can reach the APC40 here": the old server said false on a
+  // Mac. Winmm on Windows, and on a Mac the app's CoreMIDI calls.
+  final windows = Platform.isWindows || macMidiAvailable;
   File layout() => apc40LayoutFile(e.workspace.preferences);
 
   e.api.get('/api/apc40', (req) => apc40Info(e.show(), layout(), windows: windows, status: runner.status()));

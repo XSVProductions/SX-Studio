@@ -321,7 +321,7 @@ void main() {
     expect(remote.pending.single.$1, ['RED']);
   });
 
-  test('the Pre-show Check ends with the SX Player lines', () async {
+  test('the Pre-show Check ends with the SX Player lines, then what this computer can check', () async {
     engine.provide<Laptop>(const OtherLaptop());
     final r = PreReport.fromJson(await call('/api/pre'));
     final mine = [
@@ -331,7 +331,10 @@ void main() {
     expect(mine.first, 'warn ShowXpress not found', reason: 'the fake ShowXpress is no install');
     expect(mine, contains('info The SX Player sends to a test file'));
     expect(mine.where((t) => t.contains('buttons ready to play') || t.contains('no file')), isNotEmpty);
-    expect(r.items.last.group, 'SX Player');
+    final groups = [for (final i in r.items) i.group];
+    expect(groups.lastIndexOf('SX Player'), lessThan(groups.indexOf('This computer')));
+    expect(r.items.last.group, 'This computer');
+    expect(r.items.where((i) => i.group == 'This computer').map((i) => i.title), contains('DMX goes to a test file here'));
   });
 
   test('the Auto Show moves to the player and back', () async {

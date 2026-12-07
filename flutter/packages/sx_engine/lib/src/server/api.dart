@@ -27,7 +27,7 @@ typedef ApiHandler = FutureOr<Object?> Function(ApiRequest req);
 /// it is open would be lost. Those saves are queued and run once ShowXpress
 /// has closed. A later save with the same [key] replaces the earlier one.
 class Queueable {
-  const Queueable(this.label, {this.key, this.detail});
+  const Queueable(this.label, {this.key, this.detail, this.guard});
 
   /// What the queue list calls this save, for example "Speed faders".
   final String label;
@@ -37,6 +37,11 @@ class Queueable {
 
   /// Extra words added to [label] for a body, for example the scene's name.
   final String Function(Json body)? detail;
+
+  /// Checks a queued save again from its body alone, just before it runs:
+  /// why it must not run, or null. Used instead of the show capture, and it
+  /// works the same after a restart. Null means the queue's show capture.
+  final String? Function(Json body)? guard;
 }
 
 /// Sees every POST the engine runs, the queued ones too: [before] just

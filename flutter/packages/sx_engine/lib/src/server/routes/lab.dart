@@ -8,6 +8,7 @@ import '../../player/lab_player.dart';
 import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
 import '../../player/player_show.dart';
+import '../../ps_compat.dart';
 import '../../sx/auto_player.dart';
 import '../engine.dart';
 import '../ps_body.dart';
@@ -75,6 +76,31 @@ void registerLabRoutes(Engine e) {
   });
 
   e.api.post('/api/lab/start', (req) => lab.startFromScreen(stopNova: psTruthy(req.body['stopNova'])));
+
+  // Plays ({on: true}, the default) or stops one button by its title,
+  // starting the SX Player first when it isn't playing. Rig Test and Aim
+  // Movers use it for their check scenes (RIG ID, DF CHECK).
+  e.api.post('/api/lab/title', (req) async {
+    final asked = bodyText(req.body['title']).trim();
+    if (asked.isEmpty) return {'ok': false, 'error': 'Which button?'};
+    // the player knows a button by its title exactly as the show spells it
+    String? inShow() => lab.labMap.values.where((b) => psEq(b.title.trim(), asked)).firstOrNull?.title.trim();
+    if (req.body['on'] == false) {
+      if (lab.running) lab.titleOff(inShow() ?? asked);
+      return {'ok': true};
+    }
+    var started = false, noDmx = false;
+    if (!lab.running) {
+      final s = await lab.startFromScreen(stopNova: false);
+      if (s['ok'] != true) return s;
+      started = true;
+      noDmx = s['noDmx'] == true;
+    }
+    final title = inShow();
+    if (title == null) return {'ok': false, 'started': started, 'error': "$asked is not on the show's pages. Install it first."};
+    if (!lab.titleOn(title)) return {'ok': false, 'gone': true, 'error': 'The SX Player stopped.'};
+    return {'ok': true, 'started': started, 'noDmx': ?(noDmx ? true : null)};
+  });
 
   e.api.post('/api/lab/cmd', (req) {
     const gone = {'ok': false, 'gone': true, 'error': 'The SX Player stopped.'};

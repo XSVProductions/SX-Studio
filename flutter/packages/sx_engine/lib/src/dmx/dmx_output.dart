@@ -46,7 +46,8 @@ sealed class DmxSpec {
 
 /// No hardware. With [logPath], the latest frame is written there as
 /// `channel=value` lines for the channels above 0 (universe 1 only), which is
-/// what tests read.
+/// what tests read. A `_iface_missing` file in the same folder makes it fail
+/// to open, like an interface that isn't plugged in.
 class FakeDmxSpec extends DmxSpec {
   const FakeDmxSpec([this.logPath]);
 
@@ -127,6 +128,10 @@ bool isRealDmx(DmxSpec spec) => switch (spec) {
 
 /// Opens the output [spec] describes. Throws [DmxError] when it can't.
 Future<DmxOutput> openDmx(DmxSpec spec, {SendPort? artNetOriginRelay}) async => switch (spec) {
+  // tests: a `_iface_missing` file next to the log is an interface that isn't plugged in
+  FakeDmxSpec(:final logPath?) when File('${File(logPath).parent.path}${Platform.pathSeparator}_iface_missing').existsSync() => throw DmxError(
+    'The test interface is not plugged in.',
+  ),
   FakeDmxSpec(:final logPath) => FakeDmx(logPath),
   EfkDmxSpec(:final driverDir) when Platform.isWindows || Platform.isMacOS => await HelperDmx.open(helper: dmxHelperPath(), driverDir: driverDir),
   EfkDmxSpec() => throw DmxError("The DMX output didn't start: there is no interface driver for this computer."),
@@ -173,6 +178,24 @@ String? efkName(DmxOutput out) => switch (out) {
   MultiDmx(:final parts) => parts.map(efkName).nonNulls.firstOrNull,
   _ => null,
 };
+
+/// No interface: frames go nowhere. The SX Player plays on this to the 3D
+/// View until the real interface is plugged in.
+class NoDmx implements DmxOutput {
+  const NoDmx();
+
+  @override
+  String get name => noDmxName;
+
+  @override
+  void send(Uint8List frame, {bool force = false}) {}
+
+  @override
+  Future<void> close() async {}
+}
+
+/// [NoDmx]'s name, which the player reports as its interface.
+const noDmxName = 'No DMX interface, 3D View only';
 
 /// Every frame to each of [parts].
 class MultiDmx implements DmxOutput {

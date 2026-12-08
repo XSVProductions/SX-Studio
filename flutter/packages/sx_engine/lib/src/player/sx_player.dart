@@ -35,11 +35,17 @@ class PlayerConfig {
     this.announce = false,
     this.sxShow,
     this.artNetOriginRelay,
+    this.withoutDmx = false,
   });
 
   /// The show folder.
   final String show;
   final DmxSpec dmx;
+
+  /// Play even when the interface can't be opened: the frames then only go
+  /// to the 3D View, and the interface is tried again every few seconds
+  /// until it is plugged in. SX Studio projects use this.
+  final bool withoutDmx;
 
   /// The visualiser's registry for distinguishing the player's Art-Net output.
   final SendPort? artNetOriginRelay;
@@ -280,10 +286,14 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     startBpm = playerStartBpm(cfg.show);
   }
   DmxOutput out;
+  // no interface yet: the show plays to the 3D View only, see [PlayerConfig.withoutDmx]
+  var noDmx = false;
   try {
     out = await openDmx(cfg.dmx, artNetOriginRelay: cfg.artNetOriginRelay);
   } on DmxError catch (e) {
-    return owner.send(e.message);
+    if (!cfg.withoutDmx) return owner.send(e.message);
+    out = const NoDmx();
+    noDmx = true;
   }
   final clock = Stopwatch()..start();
   double now() => clock.elapsedMicroseconds / 1000.0;
@@ -294,7 +304,8 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   // Windows says whether the device is there. A Mac can't be asked, so there
   // the helper ending is the only sign. Opening again starts a new helper.
   // An Enttec Pro shows it by a write failing, Art-Net never goes away.
-  final device = efkPart(cfg.dmx) != null ? EfkDevice.find(efkName(out) ?? out.name) : null;
+  EfkDevice? findDevice() => !noDmx && efkPart(cfg.dmx) != null ? EfkDevice.find(efkName(out) ?? out.name) : null;
+  var device = findDevice();
   bool plugged() => switch (cfg.dmx) {
     FakeDmxSpec(:final logPath?) => !File(p.join(p.dirname(logPath), '_iface_unplugged')).existsSync(),
     _ => device?.present() ?? true,
@@ -391,10 +402,37 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
     reopening = false;
   }
 
+  // no interface at the start: try to open it now and then, and play on it once it is there
+  Future<void> connect() async {
+    reopening = true;
+    retryAt = now() + 5000;
+    try {
+      final real = await openDmx(cfg.dmx, artNetOriginRelay: cfg.artNetOriginRelay);
+      if (!run) {
+        await real.close();
+        return;
+      }
+      out = real;
+      noDmx = false;
+      core.noDmx = false;
+      device = findDevice();
+      lastDev = now();
+      core.reconnects++;
+    } on DmxError {
+      // still not there: the next try is in a few seconds
+    } finally {
+      reopening = false;
+    }
+  }
+
   Future<void> shutDown() async {
     run = false;
     timer?.cancel();
     commands.close();
+    // an interface being opened right now is closed below, not left open
+    for (var i = 0; i < 60 && reopening; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
     // lights out, then let ShowXpress have the interface again
     core.allOff();
     await os2l?.stop();
@@ -438,12 +476,16 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
   });
 
   if (isWindows) win.fineTimers(true);
+  core.noDmx = noDmx;
+  if (noDmx) retryAt = now() + 5000;
   var next = now();
   void tick() {
     if (!run) return;
     final t = now();
     final o = core.frame(t);
-    if (t - lastDev > 500) {
+    if (noDmx) {
+      if (!reopening && t >= retryAt) unawaited(connect());
+    } else if (t - lastDev > 500) {
       lastDev = t;
       final there = plugged();
       if (!there || helperEnded()) {
@@ -456,11 +498,12 @@ Future<void> _playerMain((PlayerConfig, SendPort) args) async {
         if (t - backAt > 1500 && t >= retryAt) unawaited(reopen());
       }
     }
-    final outputReady = !lost && !reopening;
+    final outputReady = !noDmx && !lost && !reopening;
     if (outputReady) out.send(o);
     if (sampleRequested) {
       sampleRequested = false;
-      owner.send(_FrameResult(t, outputReady ? TransferableTypedData.fromList([o]) : null));
+      // without an interface the 3D View still sees the show
+      owner.send(_FrameResult(t, outputReady || noDmx ? TransferableTypedData.fromList([o]) : null));
     }
     try {
       core.syncLeds(false, midi?.send);

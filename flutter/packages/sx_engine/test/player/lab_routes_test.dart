@@ -150,6 +150,22 @@ void main() {
     expect((await call('/api/sx'))['play'], isFalse);
   });
 
+  test('a check scene plays by its title and starts the player first', () async {
+    expect(await call('/api/lab/title', {'title': ' '}), {'ok': false, 'error': 'Which button?'});
+    final r = await call('/api/lab/title', {'title': 'red'});
+    expect(r['ok'], isTrue, reason: '${r['error']}');
+    expect(r['started'], isTrue);
+    expect(r.containsKey('noDmx'), isFalse, reason: 'the test interface is there');
+    await until(() => frameOf(log)[1] == 255, reason: 'RED, by title, any case');
+    final again = await call('/api/lab/title', {'title': 'RED'});
+    expect(again['started'], isFalse, reason: 'the player was already playing');
+    expect(await call('/api/lab/title', {'title': 'RED', 'on': false}), {'ok': true});
+    await until(() => frameOf(log).isEmpty, reason: 'RED off');
+    final none = await call('/api/lab/title', {'title': 'RIG ID'});
+    expect(none['ok'], isFalse);
+    expect(none['error'], "RIG ID is not on the show's pages. Install it first.");
+  });
+
   test('start refuses while ShowXpress or live output has the interface', () async {
     sx.running = true;
     final r = await call('/api/lab/start', {});

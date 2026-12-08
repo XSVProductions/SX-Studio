@@ -57,8 +57,8 @@ const _words = {
 /// The last how-to step in an SX Studio project, where there is no ShowXpress
 /// to close or reopen.
 const _studioThen = {
-  AimMode.floor: 'Save, press Refresh below, check the heads and Apply. Then play *DF CHECK 140* and *DF CHECK 251* in the SX Player to check.',
-  AimMode.room: 'Save, press Refresh below and Apply. Then play *ROOM CHECK* in the SX Player to check.',
+  AimMode.floor: 'Save, press Refresh below, check the heads and Apply. Then press *Play DF CHECK 140 + 251* to check, on the lights or in the 3D View.',
+  AimMode.room: 'Save, press Refresh below and Apply. Then press *Play ROOM CHECK* to check, on the lights or in the 3D View.',
 };
 
 /// The buttons the remote row turns on, per mode (the old `remSets`). The
@@ -209,8 +209,8 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         ? ''
         : studio
         ? _mode == AimMode.room
-              ? 'Play *ROOM CHECK* in the SX Player to check: the beams should trace the edge you aimed.'
-              : 'Play *DF CHECK 140* + *DF CHECK 251* in the SX Player to check: the beams should trace the floor corners.'
+              ? 'Press *Play ROOM CHECK* on this tab to check: the beams should trace the edge you aimed.'
+              : 'Press *Play DF CHECK 140 + 251* on this tab to check: the beams should trace the floor corners.'
         : _mode == AimMode.room
         ? 'When ShowXpress opens, *ROOM CHECK* comes on by itself (with the remote on). The beams should trace the edge you aimed.'
         : 'When ShowXpress opens, *DF CHECK 140* + *DF CHECK 251* come on by themselves (with the remote on). The beams should trace the floor corners.';

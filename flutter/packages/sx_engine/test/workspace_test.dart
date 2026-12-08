@@ -211,6 +211,44 @@ void main() {
     await client.run('/api/lab/stop');
   });
 
+  test('in a Studio project the SX Player starts without a DMX interface and plays to the 3D View', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_no_dmx_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'TheLightingController', 'LightShows', 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n');
+    final project = p.join(tmp.path, 'Project.sxshow');
+    importSxShow(show).write(project);
+    final dmx = Directory(p.join(tmp.path, 'dmx'))..createSync();
+    File(p.join(dmx.path, '_iface_missing')).writeAsStringSync('');
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', settingsDir: p.join(tmp.path, 'cfg'), showPath: show.root, dmx: FakeDmxSpec(p.join(dmx.path, '_dmx_frame.txt'))),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    final refused = await client.labStart();
+    expect(refused.ok, isFalse, reason: 'the ShowXpress side still needs the interface');
+    expect(refused.error, 'The test interface is not plugged in.');
+
+    final studio = await client.switchWorkspace(WorkspaceMode.studio, path: project);
+    client.workspaceRevision = studio.revision;
+    final started = await client.labStart();
+    expect(started.ok, isTrue, reason: started.error);
+    expect(started.noDmx, isTrue);
+    expect(started.iface, noDmxName);
+    final status = await client.labStatus();
+    expect(status.status?.noDmx, isTrue);
+    await client.labStop();
+  });
+
   test('Studio mode ignores ShowXpress preset scene links so presets are never deadlocked', () async {
     final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_preset_links_').resolveSymbolicLinksSync());
     addTearDown(() => tmp.deleteSync(recursive: true));

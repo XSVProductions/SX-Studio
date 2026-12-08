@@ -238,6 +238,8 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
       announce: !fake,
       sxShow: sxPath,
       artNetOriginRelay: e.dmx.artNetOrigins.relay,
+      // an SX Studio project plays to the 3D View when no interface is plugged in
+      withoutDmx: e.workspace.studio,
     );
     String why = '';
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -268,7 +270,14 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         e.find<PlayerCuesLink>()?.playerStarted();
         e.find<GigSafetyControl>()?.playerStarted();
         if (pl.dmxWarning.isNotEmpty) _setEvent('warn', pl.dmxWarning);
-        return {'ok': true, 'iface': pl.iface, if (pl.dmxWarning.isNotEmpty) 'warning': pl.dmxWarning, 'out': '', 'error': ''};
+        return {
+          'ok': true,
+          'iface': pl.iface,
+          if (pl.iface == noDmxName) 'noDmx': true,
+          if (pl.dmxWarning.isNotEmpty) 'warning': pl.dmxWarning,
+          'out': '',
+          'error': '',
+        };
       } on DmxError catch (err) {
         why = err.message;
         if (why != dmxNotFound && !isRetryableDmxOpenError(err)) break;
@@ -372,7 +381,14 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         if (s['iface'] == 'lost' && (o == null || o['iface'] != 'lost')) {
           _setEvent('lost', 'The DMX interface was unplugged. Plug it back in - the player carries on by itself.');
         }
-        if (o != null && psInt(s['reconn']) > psInt(o['reconn'])) _setEvent('back', 'The DMX interface is back - the lights are playing again.');
+        if (o != null && psInt(s['reconn']) > psInt(o['reconn'])) {
+          _setEvent(
+            'back',
+            o['iface'] == 'none'
+                ? 'The DMX interface is plugged in. The lights play the show now too.'
+                : 'The DMX interface is back - the lights are playing again.',
+          );
+        }
         _seen = s;
       }
       return;

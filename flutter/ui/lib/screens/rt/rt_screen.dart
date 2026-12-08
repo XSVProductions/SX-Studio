@@ -208,7 +208,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                       TextSpan(text: 'RIG ID', style: b),
                       TextSpan(
                         text: AppScope.of(context).standalone
-                            ? ' plays from the SETUP page in the SX Player. Every 140 lights in its own look (key below). '
+                            ? ': press Play RIG ID below. It plays on the lights, or in the 3D View when no DMX interface is plugged in. Every 140 lights in its own look (key below). '
                             : ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
                       ),
                       TextSpan(text: '2. ', style: b),

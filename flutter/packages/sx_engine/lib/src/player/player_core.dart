@@ -1070,6 +1070,9 @@ class PlayerCore {
   int os2lPort = 0;
   int os2lBeats = 0;
   bool lost = false;
+
+  /// No DMX interface yet: the show plays to the 3D View only.
+  bool noDmx = false;
   int reconnects = 0;
 
   /// What the player is doing, key for key the old status file. Port of `Status`.
@@ -1102,7 +1105,11 @@ class PlayerCore {
     'os2lPort': os2lPort,
     'os2lErr': os2lErr,
     'os2lBeats': os2lBeats,
-    'iface': lost ? 'lost' : 'ok',
+    'iface': noDmx
+        ? 'none'
+        : lost
+        ? 'lost'
+        : 'ok',
     'reconn': reconnects,
     'warn': [..._warns],
     'cue': ?_cueStatus(),

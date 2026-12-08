@@ -510,6 +510,7 @@ class _LabScreenState extends State<LabScreen> {
     if (playErr.isNotEmpty && playErr != _lastPlayErr) _toast((text: playErr, tone: Tone.red));
     _lastPlayErr = playErr;
     _live.lost.value = st?.lost ?? false;
+    _live.noDmx.value = st?.noDmx ?? false;
     _live.warn.value = (st?.warn ?? const []).join('\n');
     _live.msg.value = playErr.isNotEmpty ? (text: playErr, tone: Tone.red) : _err;
   }
@@ -839,6 +840,8 @@ class _LabScreenState extends State<LabScreen> {
     _pending.clear();
     var msg = r.test
         ? 'Test copy: no real interface. The output goes to _dmx_frame.txt.'
+        : r.noDmx
+        ? 'Playing to the 3D View. Tap a button to start or stop it.'
         : 'Playing on ${r.iface.isEmpty ? 'the DMX interface' : r.iface}. Tap a button to start or stop it.';
     if (r.list != null) {
       _board = r.list;
@@ -1598,6 +1601,18 @@ class _LabScreenState extends State<LabScreen> {
                     ],
                   ),
                   style: TextStyle(color: Sx.red, fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+      ),
+      ValueListenableBuilder(
+        valueListenable: _live.noDmx,
+        builder: (context, none, _) => !none
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  'No DMX interface is plugged in, so the show plays to the 3D View only. Plug the interface in and the lights join in by themselves.',
+                  style: TextStyle(color: Sx.amberText, fontWeight: FontWeight.w600, fontSize: 13),
                 ),
               ),
       ),

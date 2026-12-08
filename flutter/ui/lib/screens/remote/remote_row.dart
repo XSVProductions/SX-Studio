@@ -235,8 +235,8 @@ class _RemoteRowState extends State<RemoteRow> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    // An SX Studio project plays its own scenes: there is no ShowXpress remote.
-    if (app.standalone) return const SizedBox.shrink();
+    // An SX Studio project plays its own scenes on the SX Player: no ShowXpress remote
+    if (app.standalone) return PlayerSets(sets: widget.sets, margin: widget.margin);
     final r = _r, sets = widget.sets;
 
     var text = '';
@@ -338,4 +338,96 @@ class _RemoteRowState extends State<RemoteRow> {
       ),
     );
   }
+}
+
+/// In an SX Studio project: plays [sets] on the SX Player, starting it first
+/// when it isn't playing. Without a DMX interface it plays to the 3D View.
+class PlayerSets extends StatefulWidget {
+  const PlayerSets({super.key, required this.sets, this.margin = EdgeInsets.zero});
+
+  final List<RemoteSet> sets;
+  final EdgeInsets margin;
+
+  @override
+  State<PlayerSets> createState() => _PlayerSetsState();
+}
+
+class _PlayerSetsState extends State<PlayerSets> {
+  var _note = '';
+  var _error = false;
+  var _busy = false;
+
+  Future<void> _run(Future<String> Function(SxClient client) act) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final client = AppScope.read(context).client;
+    String note;
+    var error = false;
+    try {
+      note = await act(client);
+    } on ApiException catch (e) {
+      note = e.message;
+      error = true;
+    } on _Refused catch (e) {
+      note = e.message;
+      error = true;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _note = note;
+      _error = error;
+    });
+  }
+
+  Future<String> _play(SxClient client, RemoteSet set) async {
+    var started = false, noDmx = false;
+    for (final t in set.titles) {
+      final r = await client.labTitle(t);
+      if (!r.ok) throw _Refused(r.error.isNotEmpty ? r.error : 'Could not play $t.');
+      started = started || r.extra['started'] == true;
+      noDmx = noDmx || r.extra['noDmx'] == true;
+    }
+    final how = noDmx ? ' No DMX interface is plugged in, so it plays to the 3D View only.' : '';
+    return '${started ? 'Started the SX Player. ' : ''}Playing ${set.label}. Open the 3D View to watch it.$how';
+  }
+
+  Future<String> _stop(SxClient client) async {
+    for (final set in widget.sets) {
+      for (final t in set.titles) {
+        await client.labTitle(t, on: false);
+      }
+    }
+    return 'Stopped.';
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: widget.margin,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final set in widget.sets)
+              MiniButton('Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: _busy ? null : () => _run((c) => _play(c, set))),
+            MiniButton('Stop', icon: Icons.stop_rounded, onPressed: _busy ? null : () => _run(_stop)),
+          ],
+        ),
+        if (_note.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(_note, style: TextStyle(color: _error ? Sx.redText : Sx.text2, fontSize: 13)),
+          ),
+      ],
+    ),
+  );
+}
+
+class _Refused implements Exception {
+  const _Refused(this.message);
+  final String message;
 }

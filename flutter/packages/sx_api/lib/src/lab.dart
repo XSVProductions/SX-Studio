@@ -290,6 +290,10 @@ class LabPlayerStatus {
 
   bool get lost => iface == 'lost';
 
+  /// No DMX interface was found: the player plays to the 3D View only and
+  /// takes the interface by itself once it is plugged in. SX Studio projects only.
+  bool get noDmx => iface == 'none';
+
   Json toJson() => {
     'ok': true,
     'bo': bo,
@@ -404,6 +408,7 @@ class LabStart {
     this.nova = false,
     this.test = false,
     this.auto = false,
+    this.noDmx = false,
     this.carried = const [],
     this.list,
   });
@@ -417,6 +422,7 @@ class LabStart {
     nova: j.boolean('nova'),
     test: j.boolean('test'),
     auto: j.boolean('auto'),
+    noDmx: j.boolean('noDmx'),
     carried: j.strList('carried'),
     list: switch (j.objOrNull('list')) {
       final l? when l.boolean('ok') => LabBoard.fromJson(l),
@@ -439,6 +445,9 @@ class LabStart {
   /// An Auto Show that was waiting for ShowXpress moved over to the player.
   final bool auto;
 
+  /// No DMX interface was found: it plays to the 3D View only (SX Studio projects).
+  final bool noDmx;
+
   /// Titles the player carried on with from ShowXpress (see [LabApi.labSnap]).
   final List<String> carried;
 
@@ -454,6 +463,7 @@ class LabStart {
     if (nova) 'nova': true,
     'test': test,
     if (auto) 'auto': true,
+    if (noDmx) 'noDmx': true,
     'carried': carried,
     if (list != null) 'list': list!.toJson(),
   };
@@ -676,6 +686,10 @@ extension LabApi on SxClient {
 
   /// Starts the player. [stopNova] first pauses NovaLCT's USB scanner.
   Future<LabStart> labStart({bool stopNova = false}) async => LabStart.fromJson((await run('/api/lab/start', {if (stopNova) 'stopNova': true})).toJson());
+
+  /// Plays the button called [title] (or stops it with [on] false), starting
+  /// the SX Player first when it isn't playing. `/api/lab/title`.
+  Future<ToolResult> labTitle(String title, {bool on = true}) => run('/api/lab/title', {'title': title, if (!on) 'on': false});
 
   Future<LabCmdResult> labCmd(LabCmd c) async => LabCmdResult.fromJson((await run('/api/lab/cmd', c.toJson())).toJson());
 

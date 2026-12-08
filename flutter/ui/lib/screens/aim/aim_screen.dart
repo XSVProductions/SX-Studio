@@ -31,6 +31,10 @@ const _words = {
         "Aim every head at the center of tonight's dancefloor, or just *one head per T-bar*: the head next to it gets the same aim (unless you aim that one too).",
       ),
       ('STEP 2 · CORNER', 'Optional: aim a head at the same corner (front-left from the DJ) to set its size. A copied head gets this too.'),
+      (
+        'FOUR CORNERS',
+        'Optional, for heads that warn: in Aim live, turn on Four corners and aim the other three. The patterns then fit the floor even from a corner tower.',
+      ),
       ('THEN', 'Save, close ShowXpress, press Refresh below, check the heads and Apply. *DF CHECK* comes on by itself when ShowXpress opens again.'),
     ],
     depth: 'Depth',
@@ -850,7 +854,7 @@ class _HeadTile extends StatelessWidget {
               children: [
                 TextSpan(text: 'size ', style: l),
                 TextSpan(
-                  text: h.sized ? '${h.kp}% × ${h.kt}%' : 'normal',
+                  text: h.sized ? '${h.kp}% × ${h.kt}%${h.four ? ', 4 corners' : ''}' : 'normal',
                   style: h.sized ? v.copyWith(color: Sx.accent) : v,
                 ),
               ],

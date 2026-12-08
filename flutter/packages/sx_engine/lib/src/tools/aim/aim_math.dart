@@ -28,7 +28,7 @@ PanTilt defaultCorner(PanTilt home, PanTilt refHalf) => (home.$1 - refHalf.$1, h
 
 /// One head's correction. Port of the hashtable `Get-HeadFix` returns.
 class HeadFix {
-  const HeadFix({this.op = 0, this.ot = 0, this.zp = 0, this.zt = 0, this.kp = 1.0, this.kt = 1.0, this.sized = false, this.warn = ''});
+  const HeadFix({this.op = 0, this.ot = 0, this.zp = 0, this.zt = 0, this.kp = 1.0, this.kt = 1.0, this.sized = false, this.warn = '', this.four = false});
 
   /// OffsetPan / OffsetTilt.
   final int op;
@@ -43,6 +43,9 @@ class HeadFix {
   final double kt;
   final bool sized;
   final String warn;
+
+  /// Sized from four corners, see [headFix4].
+  final bool four;
 }
 
 /// Works out a head's offsets and zooms from its step 1 [c] and step 2 [k]
@@ -62,6 +65,42 @@ HeadFix headFix(PanTilt home, PanTilt refHalf, PanTilt c, PanTilt k, {bool reset
   if (kp0 < kMin || kp0 > kMax || kt0 < kMin || kt0 > kMax) warn = 'corner very close/far - size limited, check this head';
   final kp = math.max(kMin, math.min(kMax, kp0)), kt = math.max(kMin, math.min(kMax, kt0));
   return HeadFix(op: op, ot: ot, zp: psRound(100 * (math.sqrt(kp) - 1)), zt: psRound(100 * (math.sqrt(kt) - 1)), kp: kp, kt: kt, sized: true, warn: warn);
+}
+
+/// Four-corner mode: a head's offsets and zooms from its step 1 [c] aim and
+/// its four floor corners [ks] (front-left, front-right, back-right,
+/// back-left, in any order).
+///
+/// One corner fails from a corner tower: the corner lines up with the center
+/// in one direction, so that size comes out near zero and is only guessed.
+/// Here the movement is centered on the middle of the four corners and each
+/// size is how far the corners reach on average, so a floor seen at an angle
+/// or in perspective still gets a shape that touches its edges.
+HeadFix headFix4(PanTilt home, PanTilt refHalf, PanTilt c, List<PanTilt> ks) {
+  final mp = ks.map((k) => k.$1).sum / ks.length, mt = ks.map((k) => k.$2).sum / ks.length;
+  final hp = ks.map((k) => (k.$1 - mp).abs()).sum / ks.length, ht = ks.map((k) => (k.$2 - mt).abs()).sum / ks.length;
+  final dp = psRound(mp) - home.$1, dt = psRound(mt) - home.$2;
+  final op = dp.clamp(-32767, 32767), ot = dt.clamp(-32767, 32767);
+  var warn = '';
+  if (dp.abs() > 32767 || dt.abs() > 32767) warn = 'CORNERS TOO FAR from normal - check this head';
+  final kp0 = hp / refHalf.$1, kt0 = ht / refHalf.$2;
+  if (kp0 < kMin || kp0 > kMax || kt0 < kMin || kt0 > kMax) warn = 'corners very close/far - size limited, check this head';
+  // the floor's center outside the box the corners make: a corner was aimed wrong
+  final (p0, p1) = _minMax(ks.map((k) => k.$1.toDouble()));
+  final (t0, t1) = _minMax(ks.map((k) => k.$2.toDouble()));
+  if (c.$1 < p0 || c.$1 > p1 || c.$2 < t0 || c.$2 > t1) warn = 'center is outside the four corners - check this head';
+  final kp = math.max(kMin, math.min(kMax, kp0)), kt = math.max(kMin, math.min(kMax, kt0));
+  return HeadFix(
+    op: op,
+    ot: ot,
+    zp: psRound(100 * (math.sqrt(kp) - 1)),
+    zt: psRound(100 * (math.sqrt(kt) - 1)),
+    kp: kp,
+    kt: kt,
+    sized: true,
+    warn: warn,
+    four: true,
+  );
 }
 
 (double, double) _minMax(Iterable<double> v) => (v.reduce(math.min), v.reduce(math.max));

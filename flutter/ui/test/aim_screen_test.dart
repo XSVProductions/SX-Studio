@@ -337,6 +337,90 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
+
+  testWidgets('live aim: Four corners adds steps 3 to 5, starting on a guess', (tester) async {
+    tester.view
+      ..physicalSize = const Size(400, 2000)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final head = LiveHead(
+      id: '1',
+      label: 'H1',
+      is140: true,
+      addr: 16,
+      look: const [(5, 255)],
+      dimI: 5,
+      shutI: 6,
+      c: (30000, 50000),
+      k: (29800, 53400),
+      home: (22600, 49700),
+      dk: (19000, 53100),
+      kSet: true,
+      free: false,
+      partner: '',
+      tower: '',
+      side: '',
+      order: 1,
+      hung: true,
+      deg: (540, 270),
+      rp: false,
+      rt: false,
+    );
+    final client = SxClient(
+      Uri.parse('http://laptop'),
+      token: 't',
+      client: MockClient(
+        (req) async => http.Response(
+          jsonEncode(
+            req.method == 'POST'
+                ? {'ok': true, 'out': '', 'error': ''}
+                : {
+                    'ok': true,
+                    'open': false,
+                    'q': {'items': <Object>[], 'reopen': true},
+                  },
+          ),
+          200,
+        ),
+      ),
+    );
+    final app = AppState(client, tab: 'aim');
+    final prefs = _Prefs();
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: LiveAimScreen(
+            mode: AimMode.floor,
+            start: LiveStart(
+              ok: true,
+              test: true,
+              info: LiveAimInfo(show: 's', mode: 'Floor', aimTitle: 'DF AIM (ADJUST)', heads: [head]),
+            ),
+            reopen: true,
+            prefs: prefs,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('2 · CORNER'));
+    await tester.pump();
+    expect(find.textContaining('One corner is not enough for this head'), findsOneWidget);
+
+    await tester.tap(find.text('Four corners'));
+    await tester.pump();
+    expect(prefs.get('sxh_lv4'), '1');
+    await tester.tap(find.text('3'));
+    await tester.pump();
+    expect(find.textContaining('FRONT RIGHT'), findsOneWidget);
+    expect(find.textContaining('It starts on a guess'), findsOneWidget);
+    expect(find.text('30200  '), findsOneWidget, reason: 'front-right mirrors the front-left corner side to side');
+
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
 }
 
 /// This device's store, kept in memory.

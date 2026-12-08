@@ -281,10 +281,28 @@ class AimShow {
 
   // ---------------------------------------------------------------- corrections
 
-  /// Port of `Get-HeadFix` for every mover.
-  Map<String, HeadFix> headFixes(Aims a, {bool reset = false}) => {
-    for (final m in movers) m.id: headFix(home(m), refHalf[m.model]!, a.center[m.id]!, a.corner[m.id]!, reset: reset),
+  /// Port of `Get-HeadFix` for every mover. Heads in [four] are sized from
+  /// their four corners instead, see [headFix4].
+  Map<String, HeadFix> headFixes(Aims a, {bool reset = false, Map<String, List<PanTilt>> four = const {}}) => {
+    for (final m in movers)
+      m.id: !reset && four[m.id] != null
+          ? headFix4(home(m), refHalf[m.model]!, a.center[m.id]!, four[m.id]!)
+          : headFix(home(m), refHalf[m.model]!, a.center[m.id]!, a.corner[m.id]!, reset: reset),
   };
+
+  /// The four corners (front-left first) of every head in four-corner mode
+  /// whose step 2 still is the corner they were saved with. A head that got
+  /// its T-bar partner's corner ([copies]) gets the partner's four too.
+  Map<String, List<PanTilt>> fourOf(Aims a, [Map<String, PartnerCopy> copies = const {}]) {
+    final r = <String, List<PanTilt>>{};
+    for (final m in movers) {
+      final k = a.corner[m.id], own = st.four[m.id], cp = copies[m.id];
+      final from = cp != null && cp.corner ? st.four[cp.from] : null;
+      final f = own != null && own.k == k ? own : (from != null && from.k == k ? from : null);
+      if (f != null) r[m.id] = f.all;
+    }
+    return r;
+  }
 
   static bool _same(PanTilt? x, PanTilt? y) => x != null && y != null && x == y;
 

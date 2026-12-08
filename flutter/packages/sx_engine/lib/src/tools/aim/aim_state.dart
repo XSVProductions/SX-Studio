@@ -30,11 +30,25 @@ class CopiedAim {
   final String from;
 }
 
+/// Four-corner mode for one head: the step 2 aim they were set with (the
+/// front-left corner) and the other three. When step 2 no longer matches
+/// (aimed again at a new venue) the head is back on one corner.
+class FourCorners {
+  const FourCorners({required this.k, required this.more});
+
+  final PanTilt k;
+
+  /// Front-right, back-right, back-left.
+  final List<PanTilt> more;
+
+  List<PanTilt> get all => [k, ...more];
+}
+
 /// `df_aim_state.json` / `room_aim_state.json`: the overall size last
 /// applied, the original shapes (so resizing never stacks), and the partner
 /// copies. Port of `Load-State` and `Save-State`.
 class AimState {
-  AimState._(this.path, this.sx, this.sy, this._files, this.copied);
+  AimState._(this.path, this.sx, this.sy, this._files, this.copied, [Map<String, FourCorners>? four]) : four = four ?? {};
 
   factory AimState.load(String path) {
     final files = <String, (String, ShapeRecord)>{};
@@ -60,7 +74,15 @@ class AimState {
         files['$name'.toLowerCase()] = ('$name', ShapeRecord(base: s(r['base']), written: s(r['written']), sx: psDouble(r['sx']), sy: psDouble(r['sy'])));
       });
     }
-    return AimState._(path, psDouble(root['sx']), psDouble(root['sy']), files, copied);
+    final four = <String, FourCorners>{};
+    if (root['four'] is Map) {
+      (root['four'] as Map).forEach((id, v) {
+        final r = v is Map ? v : const {};
+        final k = xy(r['k']), more = [xy(r['fr']), xy(r['br']), xy(r['bl'])];
+        if (k != null && !more.contains(null)) four['$id'] = FourCorners(k: k, more: [for (final p in more) p!]);
+      });
+    }
+    return AimState._(path, psDouble(root['sx']), psDouble(root['sy']), files, copied, four);
   }
 
   final String path;
@@ -72,6 +94,10 @@ class AimState {
 
   /// By head id.
   Map<String, CopiedAim> copied;
+
+  /// Four-corner heads by head id. Not in the old tool's file, so only
+  /// written when there is one.
+  Map<String, FourCorners> four;
 
   /// The record for a movement, ignoring case like the old hashtable.
   ShapeRecord? shape(String file) => _files[file.toLowerCase()]?.$2;
@@ -101,10 +127,17 @@ class AimState {
             'from': copied[id]!.from,
           },
       },
+      if (four.isNotEmpty)
+        'four': {
+          for (final id in psSorted<String>(four.keys, [(k) => k]))
+            id: {'k': _xy(four[id]!.k), 'fr': _xy(four[id]!.more[0]), 'br': _xy(four[id]!.more[1]), 'bl': _xy(four[id]!.more[2])},
+        },
     };
     return const JsonEncoder.withIndent('  ').convert(o);
   }
 }
+
+String _xy(PanTilt p) => '${p.$1},${p.$2}';
 
 bool _truthy(Object? v) => switch (v) {
   null => false,

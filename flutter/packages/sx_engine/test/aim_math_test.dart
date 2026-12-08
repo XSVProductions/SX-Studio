@@ -152,4 +152,46 @@ void main() {
     addTearDown(() => psFlavor = PsFlavor.winPs51);
     expect([psNum(120.0), psNum(0.29 * 100), psNum(1.1 * 100)], ['120', '28.999999999999996', '110.00000000000001']);
   });
+
+  group('headFix4', () {
+    test('a floor straight ahead gives the same as one corner', () {
+      const c = (23000, 50000);
+      final ks = [(19400, 53400), (26600, 53400), (26600, 46600), (19400, 46600)];
+      final f = headFix4(home140, ref140, c, ks), one = headFix(home140, ref140, c, ks.first);
+      expect((f.op, f.ot, f.zp, f.zt, f.kp, f.kt, f.sized, f.warn, f.four), (one.op, one.ot, one.zp, one.zt, one.kp, one.kt, true, '', true));
+    });
+
+    test('a corner tower that warns with one corner fits with four', () {
+      // 140 #8 on Dec 5: the front-left corner almost level with the center
+      const c = (30000, 50000), fl = (30000 - 2578, 50000 - 165);
+      expect(headFix(home140, ref140, c, fl).warn, isNotEmpty);
+      // the floor seen turned: the other corners a quarter turn around the center
+      final ks = [fl, (30000 + 85, 50000 - 5145), (30000 + 2578, 50000 + 165), (30000 - 85, 50000 + 5145)];
+      final f = headFix4(home140, ref140, c, ks);
+      expect((f.op, f.ot, f.zp, f.zt, f.warn, f.four), (30000 - 22600, 300, -39, -12, '', true));
+      expect(f.kp, closeTo(1331.5 / 3600, 1e-9));
+      expect(f.kt, closeTo(2655 / 3400, 1e-9));
+    });
+
+    test('a floor in perspective is centered between its near and far edges', () {
+      // near edge wide and low, far edge narrow and high
+      const c = (22600, 50500);
+      final ks = [(18600, 47000), (26600, 47000), (24600, 53000), (20600, 53000)];
+      final f = headFix4(home140, ref140, c, ks);
+      expect((f.op, f.ot, f.warn), (0, 300, ''));
+      expect(f.kp, closeTo(3000 / 3600, 1e-9));
+      expect(f.kt, closeTo(3000 / 3400, 1e-9));
+    });
+
+    test('a center outside the corners warns', () {
+      final ks = [(19400, 53400), (26600, 53400), (26600, 46600), (19400, 46600)];
+      expect(headFix4(home140, ref140, (30000, 50000), ks).warn, 'center is outside the four corners - check this head');
+    });
+
+    test('corners all on one spot are size limited', () {
+      final ks = [(23000, 50000), (23010, 50000), (23010, 50010), (23000, 50010)];
+      final f = headFix4(home140, ref140, (23005, 50005), ks);
+      expect((f.kp, f.kt, f.warn), (kMin, kMin, 'corners very close/far - size limited, check this head'));
+    });
+  });
 }

@@ -13,7 +13,15 @@ const panStepsPerPixel = 10;
 /// The speed buttons: Fine, Normal, Fast.
 const aimSpeeds = [(0.4, 'Fine'), (1.0, 'Normal'), (3.0, 'Fast')];
 
-enum AimStep { center, corner }
+/// Step 1 is the center and step 2 the front-left corner. Steps 3 to 5 are
+/// the other corners, aimed only in four-corner mode.
+enum AimStep { center, corner, frontRight, backRight, backLeft }
+
+/// Steps 3 to 5, in the order of [HeadWork.more].
+const extraSteps = [AimStep.frontRight, AimStep.backRight, AimStep.backLeft];
+
+/// Smallest and largest size one corner may set, as in the engine.
+const _kMin = 0.3, _kMax = 3.0;
 
 double _cl(double v) => v.clamp(0, 65535).toDouble();
 
@@ -24,7 +32,8 @@ int jsRound(double v) => (v + .5).floor();
 
 /// One head's aims while aiming live. The old page's `LV.W[id]`.
 class HeadWork {
-  HeadWork({required this.c, this.k, this.tc = false, this.tk = false});
+  HeadWork({required this.c, this.k, this.tc = false, this.tk = false, List<Pos?>? more, this.tm = false, this.one = false})
+    : more = more ?? [null, null, null];
 
   /// Step 1 aim.
   Pos c;
@@ -36,9 +45,20 @@ class HeadWork {
   bool tc;
   bool tk;
 
-  HeadWork copy() => HeadWork(c: c, k: k, tc: tc, tk: tk);
+  /// Four-corner mode: front-right, back-right, back-left. Null follows
+  /// the guess from the center and the front-left corner.
+  List<Pos?> more;
 
-  bool same(HeadWork o) => c == o.c && k == o.k && tc == o.tc && tk == o.tk;
+  /// One of [more] was aimed here.
+  bool tm;
+
+  /// Back to one corner: forget the four corners saved before.
+  bool one;
+
+  HeadWork copy() => HeadWork(c: c, k: k, tc: tc, tk: tk, more: [...more], tm: tm, one: one);
+
+  bool same(HeadWork o) =>
+      c == o.c && k == o.k && tc == o.tc && tk == o.tk && tm == o.tm && one == o.one && [for (var i = 0; i < 3; i++) more[i] == o.more[i]].every((b) => b);
 }
 
 /// Everything on the live aim screen except the widgets: which head is
@@ -58,7 +78,7 @@ class LiveAimModel {
         for (final (_, h) in info.heads.indexed.toList()..sort((a, b) => a.$2.order != b.$2.order ? a.$2.order.compareTo(b.$2.order) : a.$1.compareTo(b.$1))) h,
       ] {
     for (final h in heads) {
-      work[h.id] = HeadWork(c: _pos(h.c), k: h.kSet ? _pos(h.k) : null);
+      work[h.id] = HeadWork(c: _pos(h.c), k: h.kSet ? _pos(h.k) : null, more: h.more.length == 3 ? [for (final p in h.more) _pos(p)] : null);
       initial[h.id] = work[h.id]!.copy();
     }
     final first = ordered.where((h) => !towers || h.order < 99);
@@ -80,6 +100,9 @@ class LiveAimModel {
 
   late LiveHead sel;
   var step = AimStep.center;
+
+  /// Four-corner mode: steps 3 to 5 are offered.
+  var four = false;
 
   /// Light every hung head, not just the picked one.
   var all = false;
@@ -110,7 +133,59 @@ class LiveAimModel {
   /// Where a head points for [st].
   Pos pos(LiveHead h, AimStep st) {
     if (copies(h)) return pos(partner(h)!, st);
-    return st == AimStep.corner ? corner(h) : w(h).c;
+    return switch (st) {
+      AimStep.center => w(h).c,
+      AimStep.corner => corner(h),
+      _ => _extra(h, extraSteps.indexOf(st)),
+    };
+  }
+
+  /// Corner [i] of steps 3 to 5: aimed, or guessed by mirroring the
+  /// front-left corner side to side (front-right) and through the center.
+  Pos _extra(LiveHead h, int i) {
+    final x = w(h), c = x.c, fl = corner(h);
+    Pos through(Pos p) => (_cl(2 * c.$1 - p.$1), _cl(2 * c.$2 - p.$2));
+    final fr = x.more[0] ?? (_cl(2 * c.$1 - fl.$1), fl.$2);
+    return switch (i) {
+      0 => fr,
+      1 => x.more[1] ?? through(fl),
+      _ => x.more[2] ?? (x.more[0] != null ? through(fr) : (fl.$1, _cl(2 * c.$2 - fl.$2))),
+    };
+  }
+
+  /// Sized from four corners when saved: one of them was aimed here, or
+  /// they were saved before and the head was not aimed again since.
+  bool hasFour(LiveHead h) {
+    if (copies(h)) return hasFour(partner(h)!);
+    final x = w(h);
+    return x.tm || (!x.one && x.more.every((p) => p != null));
+  }
+
+  /// The half size of the normal floor in 16-bit steps, from the default corner.
+  (double, double) _ref(LiveHead h) => ((h.home.$1 - h.dk.$1).abs().toDouble(), (h.dk.$2 - h.home.$2).abs().toDouble());
+
+  /// The corner is set, but one corner can't size this head: it lines up
+  /// with the center (or is very far) one way, so Apply would warn.
+  bool needsFour(LiveHead h) {
+    if (copies(h)) return false;
+    final x = w(h);
+    if (x.k == null) return false;
+    final r = _ref(h), c = x.c, k = x.k!;
+    if (r.$1 == 0 || r.$2 == 0) return false;
+    final kp = (k.$1 - c.$1).abs() / r.$1, kt = (k.$2 - c.$2).abs() / r.$2;
+    return kp < _kMin || kp > _kMax || kt < _kMin || kt > _kMax;
+  }
+
+  /// Steps 3 to 5 walk the heads that need four corners or have them.
+  bool _wantsFour(LiveHead h) => !copies(h) && (needsFour(h) || hasFour(h));
+
+  /// Goes back to one corner for the picked head.
+  void oneCorner() {
+    final h = sel, x = w(h);
+    x
+      ..more = [null, null, null]
+      ..tm = false
+      ..one = h.more.isNotEmpty;
   }
 
   bool lit(LiveHead h) => h == sel || (all && (!towers || h.order < 99 || h.hung));
@@ -122,6 +197,8 @@ class LiveAimModel {
     x
       ..c = pos(p, AimStep.center)
       ..k = w(p).k
+      ..more = [...w(p).more]
+      ..tm = w(p).tm
       ..tc = true;
   }
 
@@ -133,6 +210,17 @@ class LiveAimModel {
     final dp = dx * panStepsPerPixel * m * (flip.x ? -1 : 1), dt = -dy * panStepsPerPixel * m * ratio * (flip.y ? -1 : 1);
     if (dp == 0 && dt == 0) return false;
     _take(h);
+    final i = extraSteps.indexOf(step);
+    if (i >= 0) {
+      final p = _extra(h, i);
+      x
+        ..more[i] = (_cl(p.$1 + dp), _cl(p.$2 + dt))
+        ..tm = true
+        ..one = false;
+      return true;
+    }
+    // aimed again (a new venue): four corners from before no longer fit
+    if (!x.tm) x.more = [null, null, null];
     if (step == AimStep.corner) {
       final k = x.k ?? corner(h);
       x
@@ -151,24 +239,42 @@ class LiveAimModel {
   /// once Rig Test was done).
   List<LiveHead> nav() => [
     for (final h in ordered)
-      if (h == sel || !towers || h.order < 99) h,
+      if (h == sel || _walks(h, step)) h,
   ];
+
+  /// In [st]'s walk: on a truss spot (once Rig Test was done), and for steps
+  /// 3 to 5 needing four corners (every head when none does).
+  bool _walks(LiveHead h, AimStep st) {
+    if (towers && h.order >= 99) return false;
+    if (!extraSteps.contains(st)) return true;
+    return _wantsFour(h) || !heads.any(_wantsFour);
+  }
+
+  /// The steps Next walks through.
+  List<AimStep> get steps => four ? AimStep.values : const [AimStep.center, AimStep.corner];
 
   void select(LiveHead h) {
     sel = h;
     flip = flipOf(h.id);
   }
 
-  /// Next (+1) or previous (-1) head. After the last head in step 1, goes to
-  /// step 2 on the first head.
+  /// Next (+1) or previous (-1) head. After the last head of a step, goes
+  /// to the next step on its first head.
   void stepTo(int dir) {
     final n = nav(), j = n.indexOf(sel) + dir;
     if (j >= 0 && j < n.length) return select(n[j]);
-    if (dir > 0 && step == AimStep.center) {
-      step = AimStep.corner;
-      final m = ordered.where((h) => !towers || h.order < 99);
+    final si = steps.indexOf(step);
+    if (dir > 0 && si >= 0 && si < steps.length - 1) {
+      step = steps[si + 1];
+      final m = ordered.where((h) => _walks(h, step));
       select(m.isEmpty ? sel : m.first);
     }
+  }
+
+  /// The last head of the last step: Next has nowhere to go.
+  bool get atEnd {
+    final n = nav();
+    return n.indexOf(sel) >= n.length - 1 && step == steps.last;
   }
 
   bool get canUndo => !w(sel).same(initial[sel.id]!);
@@ -179,33 +285,50 @@ class LiveAimModel {
   /// session's edits.
   void backToNormal() {
     final h = sel;
-    work[h.id] = h.free && !h.kSet ? initial[h.id]!.copy() : HeadWork(c: _pos(h.home), tc: true, tk: true);
+    work[h.id] = h.free && !h.kSet && h.more.isEmpty ? initial[h.id]!.copy() : HeadWork(c: _pos(h.home), tc: true, tk: true, one: h.more.isNotEmpty);
   }
 
   /// Gives the picked head its T-bar partner's aims.
   void sameAsPartner() {
     final p = partner(sel);
     if (p == null) return;
-    final pk = w(p).k;
-    work[sel.id] = HeadWork(c: pos(p, AimStep.center), k: pk, tc: true, tk: pk != null);
+    final pk = w(p).k, f = hasFour(p);
+    work[sel.id] = HeadWork(
+      c: pos(p, AimStep.center),
+      k: pk,
+      tc: true,
+      tk: pk != null,
+      more: f ? [for (final st in extraSteps) pos(p, st)] : null,
+      tm: f,
+      one: !f && sel.more.isNotEmpty,
+    );
   }
 
   bool get edited => heads.any((h) => !w(h).same(initial[h.id]!));
 
   /// What Save sends: heads aimed here only. A corner touched but not set
-  /// (Back to normal) saves the default corner.
-  Map<String, LiveAim> aimsToSave() => {
-    for (final h in heads)
-      if (w(h).tc || w(h).tk)
-        h.id: LiveAim(
-          c: (jsRound(w(h).c.$1), jsRound(w(h).c.$2)),
-          k: !w(h).tk
-              ? null
-              : w(h).k == null
-              ? h.dk
-              : (jsRound(w(h).k!.$1), jsRound(w(h).k!.$2)),
-        ),
-  };
+  /// (Back to normal) saves the default corner. Four corners go with the
+  /// front-left corner they were aimed with.
+  Map<String, LiveAim> aimsToSave() {
+    PanTilt r(Pos p) => (jsRound(p.$1), jsRound(p.$2));
+    return {
+      for (final h in heads)
+        if (w(h).tc || w(h).tk || w(h).tm || w(h).one)
+          h.id: () {
+            final x = w(h), f = x.tm || (!x.one && x.more.every((p) => p != null));
+            return LiveAim(
+              c: r(x.c),
+              k: x.tk
+                  ? (x.k == null ? h.dk : r(x.k!))
+                  : f
+                  ? r(corner(h))
+                  : null,
+              more: f ? [for (var i = 0; i < 3; i++) r(_extra(h, i))] : null,
+              oneCorner: x.one && !f,
+            );
+          }(),
+    };
+  }
 
   /// Degrees from the normal center, the readout and the minimap's unit.
   double degrees(LiveHead h, double v, int axis) => axis == 0 ? (v - h.home.$1) * h.deg.$1 / 65536 : (v - h.home.$2) * h.deg.$2 / 65536;

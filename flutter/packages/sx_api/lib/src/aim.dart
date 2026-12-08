@@ -33,6 +33,7 @@ class AimHeadFix {
     required this.zp,
     required this.zt,
     required this.warn,
+    this.four = false,
   });
 
   factory AimHeadFix.fromJson(Json j) => AimHeadFix(
@@ -47,6 +48,7 @@ class AimHeadFix {
     zp: j.integer('zp'),
     zt: j.integer('zt'),
     warn: j.str('warn'),
+    four: j.boolean('four'),
   );
 
   /// "140 #3".
@@ -74,6 +76,9 @@ class AimHeadFix {
   /// Why this head's aim looks wrong, or ''.
   final String warn;
 
+  /// Sized from four corners instead of one.
+  final bool four;
+
   bool get moved => op != 0 || ot != 0;
 
   Json toJson() => {
@@ -88,6 +93,7 @@ class AimHeadFix {
     'zp': zp,
     'zt': zt,
     'warn': warn,
+    if (four) 'four': true,
   };
 }
 

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import '../../apc40/player_link.dart';
 import '../../apc40/runner.dart';
+import '../../player/gig_safety_control.dart';
 import '../../player/lab_player.dart';
 import '../../player/midi_mac.dart' show macMidiAvailable;
 import '../../player/player_commands.dart';
@@ -109,7 +110,19 @@ void _onPlayer(Engine e, Apc40PlayerAction a) {
         pl?.titleOff(title);
       }
     case Apc40PlayerFader(:final k, :final v):
-      if (pl is LabPlayer) pl.send(FaderCommand(k, double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4))));
+      final clamped = double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4));
+      if (pl is LabPlayer) {
+        final usedFaders = <int>{};
+        try {
+          for (final f in LiveInfo.read(e.show()).faders) {
+            usedFaders.add(f.k);
+          }
+        } on Object {
+          // If live.ini cannot be read, treat as regular speed/master fader.
+        }
+        final handled = usedFaders.isNotEmpty && (e.find<GigSafetyControl>()?.apc40Fader(k, clamped, usedFaders) ?? false);
+        if (!handled) pl.send(FaderCommand(k, clamped));
+      }
     case Apc40FxToggle(:final slot):
       fx?.change(slot, (s) => s.copyWith(on: !s.on));
     case Apc40FxKnob(:final slot, :final what, :final v):

@@ -57,8 +57,14 @@ void writeMusicSettings(File f, MusicSettings s) {
 
 /// Starts and stops the listener, passes it new settings, and keeps its last status.
 class MusicRunner {
-  MusicRunner({required this.settingsFile, required this.os2lPort, required this.playerRunning, String Function()? recordingsFolder, this.onEvent})
-    : recordingsFolder = recordingsFolder ?? defaultRecordingsFolder;
+  MusicRunner({
+    required this.settingsFile,
+    required this.os2lPort,
+    required this.playerRunning,
+    String Function()? recordingsFolder,
+    this.onEvent,
+    this.onLevel,
+  }) : recordingsFolder = recordingsFolder ?? defaultRecordingsFolder;
 
   final File Function() settingsFile;
 
@@ -68,6 +74,7 @@ class MusicRunner {
   /// True while the SX Player plays: then it, not ShowXpress, gets the messages.
   final bool Function() playerRunning;
   final void Function(MusicEvent)? onEvent;
+  final void Function(double levelDb)? onLevel;
 
   /// Where recordings of what it hears go.
   final String Function() recordingsFolder;
@@ -100,7 +107,10 @@ class MusicRunner {
     try {
       final s = readMusicSettings(settingsFile());
       _device = s.device;
-      _l = await _Listener.spawn((settings: s.toJson(), port: os2lPort()), (s) => _status = s, onEvent);
+      _l = await _Listener.spawn((settings: s.toJson(), port: os2lPort()), (s) {
+        _status = s;
+        if (s.running) onLevel?.call(s.level);
+      }, onEvent);
       // give it a moment to open the input, so the answer says whether it worked
       await Future<void>.delayed(const Duration(milliseconds: 400));
     } on Object catch (e) {

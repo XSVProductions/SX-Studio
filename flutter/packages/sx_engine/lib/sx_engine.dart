@@ -8,6 +8,8 @@ export 'src/dmx/dmx_output.dart';
 export 'src/dmx/efk_dmx.dart' show dmxNotFound;
 export 'src/dmx/live_dmx.dart';
 export 'src/player/lab_player.dart' show LabPlayer, PlayEvent;
+export 'src/player/gig_safety.dart';
+export 'src/player/gig_safety_control.dart';
 export 'src/player/player_commands.dart';
 export 'src/player/effects.dart';
 export 'src/player/player_links.dart';

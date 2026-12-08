@@ -24,7 +24,9 @@ class FxHead {
     this.focus = -1,
     this.prism = -1,
     this.colourWheel = -1,
+    this.colourWheelOpen = 0,
     this.shutter = -1,
+    this.shutterOpen = 255,
     this.shutterClosed = 0,
     this.strobe = -1,
     this.dim = -1,
@@ -44,7 +46,7 @@ class FxHead {
   /// -1 / 0 when only individual channels are known.
   final int firstChannel, channelCount;
   final int pan, upan, tilt, utilt, dim, udim;
-  final int zoom, focus, prism, colourWheel, shutter, shutterClosed, strobe;
+  final int zoom, focus, prism, colourWheel, colourWheelOpen, shutter, shutterOpen, shutterClosed, strobe;
   final List<int> red, green, blue, white, amber, uv;
 
   bool get moves => pan >= 0 && tilt >= 0;
@@ -91,14 +93,16 @@ void applyMasters(Uint8List f, Map<int, List<int>> masters, double Function(int 
 const fxSwing = 34.0;
 
 /// Runs every slot that is on over frame [f] at beat [beat], in slot order.
-void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots, {Set<int> protectedColours = const {}}) {
+/// Heads in [parkedIds] are excluded before phase spread and mirror math so
+/// the remaining unparked heads stay evenly balanced.
+void applyEffects(Uint8List f, double beat, FxRig rig, List<FxSlot> slots, {Set<int> protectedColours = const {}, Set<String> parkedIds = const {}}) {
   for (final s in slots) {
     if (!s.on || s.size <= 0) continue;
     final ix = (s.spreadOrder == 'around' ? rig.aroundGroups[s.group] : null) ?? rig.groups[s.group];
     if (ix == null) continue;
     final heads = [
       for (final i in ix)
-        if (i >= 0 && i < rig.heads.length && _fits(s.kind, rig.heads[i])) rig.heads[i],
+        if (i >= 0 && i < rig.heads.length && !parkedIds.contains(rig.heads[i].id) && _fits(s.kind, rig.heads[i])) rig.heads[i],
     ];
     final n = heads.length;
     for (var k = 0; k < n; k++) {

@@ -274,3 +274,24 @@ class StackCommand extends PlayerCommand {
   final double fade;
   final bool only;
 }
+
+/// Updates F1 Gig Safety settings and live output layers on the player isolate.
+class GigSafetyCommand extends PlayerCommand {
+  const GigSafetyCommand({this.settings, this.mcDuck, this.photoLock, this.flashMode, this.speedMaster, this.groupDimmers, this.mcDuckPositionChannels});
+
+  final GigSafetySettings? settings;
+  final bool? mcDuck;
+  final bool? photoLock;
+  final String? flashMode;
+  final double? speedMaster;
+  final Map<String, double>? groupDimmers;
+  final Map<int, int>? mcDuckPositionChannels;
+}
+
+/// Live audio input level (dBFS) from the music detector for MC duck mic gate
+/// and Breakdown auto-hold silence detection.
+class AudioLevelCommand extends PlayerCommand {
+  const AudioLevelCommand(this.levelDb);
+
+  final double levelDb;
+}

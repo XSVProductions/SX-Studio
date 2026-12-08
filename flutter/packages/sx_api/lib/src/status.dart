@@ -47,6 +47,9 @@ class SxStatus {
     this.live = false,
     this.play = false,
     this.pend = false,
+    this.photoLock = false,
+    this.mcDuck = false,
+    this.parkedCount = 0,
     this.auto,
     this.rem,
     this.workspace,
@@ -58,6 +61,9 @@ class SxStatus {
     live: j.boolean('live'),
     play: j.boolean('play'),
     pend: j.boolean('pend'),
+    photoLock: j.boolean('photoLock'),
+    mcDuck: j.boolean('mcDuck'),
+    parkedCount: j.integer('parkedCount'),
     auto: switch (j.objOrNull('auto')) {
       final a? => AutoStatus.fromJson(a),
       null => null,
@@ -85,6 +91,15 @@ class SxStatus {
   /// Button presses are waiting for ShowXpress to open.
   final bool pend;
 
+  /// Photographer-safe lock is active on SX Player.
+  final bool photoLock;
+
+  /// MC duck speech wash is active on SX Player.
+  final bool mcDuck;
+
+  /// Number of fixtures currently parked.
+  final int parkedCount;
+
   /// Auto Show status, or null when it never ran since the engine started.
   final AutoStatus? auto;
 
@@ -98,6 +113,9 @@ class SxStatus {
     'live': live,
     'play': play,
     'pend': pend,
+    'photoLock': photoLock,
+    'mcDuck': mcDuck,
+    'parkedCount': parkedCount,
     'auto': auto?.toJson(),
     'rem': rem?.toJson(),
     'workspace': ?workspace?.toJson(),

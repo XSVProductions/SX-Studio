@@ -1,6 +1,9 @@
 import 'dart:io';
 
+import 'package:sx_api/sx_api.dart';
+
 import '../../player/cs_compat.dart';
+import '../../player/gig_safety_control.dart';
 import '../../player/lab_player.dart';
 import '../../player/player_commands.dart';
 import '../../player/player_links.dart';
@@ -16,7 +19,10 @@ import '../ps_body.dart';
 /// the Auto Show and `e.find<LabPlayerHooks>()` for settings.
 void registerLabRoutes(Engine e) {
   final lab = LabPlayer(e);
+  final safety = GigSafetyControl(show: e.show, settingsFolder: () => e.workspace.preferences, lab: () => lab);
   e.provide(lab);
+  e.provide(safety);
+  e.provide<GigSafetyLink>(safety);
   e.provide<PlayerControl>(lab);
   e.provide<LabPlayerHooks>(lab);
 
@@ -151,5 +157,96 @@ void registerLabRoutes(Engine e) {
       }
     }
     return {'ok': true};
+  });
+
+  // ---- F1 Gig Safety and Busking Strip routes (all phone-allowed)
+
+  e.api.get('/api/lab/safety', (_) => safety.snapshot());
+
+  e.api.post('/api/lab/safety/settings', (req) {
+    final next = safety.updateSettings(req.body);
+    return {'ok': true, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/park', (req) {
+    final body = req.body;
+    final clearAll = psTruthy(body['clearAll']);
+    final parkedIds = body['parkedIds'] is List ? body.strList('parkedIds') : null;
+    final headId = body.strOrNull('headId');
+    final parked = body.containsKey('parked') ? psTruthy(body['parked']) : null;
+    final next = safety.park(headId: headId, parked: parked, clearAll: clearAll, parkedIds: parkedIds);
+    return {'ok': true, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/mc-duck', (req) {
+    final body = req.body;
+    final on = body.containsKey('on') ? psTruthy(body['on']) : null;
+    final groups = body['groups'] is List ? body.strList('groups') : null;
+    final positionPresetId = body.containsKey('positionPresetId') ? body.str('positionPresetId') : null;
+    final next = safety.setMcDuck(on: on, groups: groups, positionPresetId: positionPresetId);
+    return {'ok': true, 'on': next.mcDuck, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/photo-lock', (req) {
+    final body = req.body;
+    final on = body.containsKey('on') ? psTruthy(body['on']) : null;
+    final groups = body['groups'] is List ? body.strList('groups') : null;
+    final next = safety.setPhotoLock(on: on, groups: groups);
+    return {'ok': true, 'on': next.photoLock, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/flash', (req) {
+    final body = req.body;
+    String mode = body.str('mode').trim().toLowerCase();
+    if (mode.isEmpty) {
+      mode = psTruthy(body['on']) ? 'flash' : 'off';
+    } else if (body.containsKey('on') && !psTruthy(body['on'])) {
+      mode = 'off';
+    }
+    final next = safety.setFlash(mode);
+    return {'ok': true, 'mode': next.flash, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/group-dimmer', (req) {
+    final body = req.body;
+    if (psTruthy(body['reset']) || body['levels'] is Map) {
+      final raw = body.objOrNull('levels');
+      final levels = <String, double>{};
+      if (raw != null) {
+        for (final MapEntry(:key, :value) in raw.entries) {
+          final v = value is num ? value.toDouble() : csDouble(bodyText(value));
+          if (v != null && v.isFinite) levels[key] = v;
+        }
+      }
+      final next = safety.setGroupDimmers(levels: levels, reset: psTruthy(body['reset']));
+      return {'ok': true, 'safety': next.toJson()};
+    }
+    final group = bodyText(body['group']).trim();
+    final level = body['level'] is num ? (body['level']! as num).toDouble() : csDouble(bodyText(body['level']));
+    if (level == null || !level.isFinite) return {'ok': false, 'error': 'Bad group dimmer value.'};
+    final next = safety.setGroupDimmer(group, level);
+    return {'ok': true, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/speed', (req) {
+    final body = req.body;
+    double? speed;
+    if (body.containsKey('paused')) {
+      speed = psTruthy(body['paused']) ? 0.0 : 1.0;
+    } else {
+      speed = body['speed'] is num ? (body['speed']! as num).toDouble() : csDouble(bodyText(body['speed']));
+    }
+    if (speed == null || !speed.isFinite) return {'ok': false, 'error': 'Bad speed value.'};
+    final next = safety.setSpeed(speed);
+    return {'ok': true, 'speed': next.speed, 'safety': next.toJson()};
+  });
+
+  e.api.post('/api/lab/safety/breakdown-hold', (req) {
+    final body = req.body;
+    final enabled = body.containsKey('enabled') ? psTruthy(body['enabled']) : !safety.state().settings.breakdownHoldEnabled;
+    final staleMs = body['staleMs'] is num ? (body['staleMs']! as num).round() : null;
+    final thresholdDb = body['thresholdDb'] is num ? (body['thresholdDb']! as num).toDouble() : null;
+    final next = safety.setBreakdownHold(enabled: enabled, staleMs: staleMs, thresholdDb: thresholdDb);
+    return {'ok': true, 'safety': next.toJson()};
   });
 }

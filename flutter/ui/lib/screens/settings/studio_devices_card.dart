@@ -7,6 +7,7 @@ import '../../widgets/sx_widgets.dart';
 
 /// Settings > MIDI and OS2L (SX Studio mode, laptop only): picks the project's
 /// APC mini MIDI input/output devices and OS2L port in `player_devices.json`.
+/// The APC40 needs no setting (it is found by its name); its state shows here.
 class StudioDevicesCard extends StatefulWidget {
   const StudioDevicesCard({super.key});
 
@@ -21,6 +22,9 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
   var _busy = false;
   var _workspaceRev = '';
   final _port = TextEditingController();
+
+  /// The APC40 bridge's last state, or null before it was asked or when it isn't running.
+  Apc40Status? _apc40;
 
   @override
   void initState() {
@@ -73,6 +77,12 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
         _error = '';
         _fill(i.settings);
       });
+      try {
+        final a = await AppScope.read(context).client.apc40Status();
+        if (mounted) setState(() => _apc40 = a);
+      } on ApiException {
+        // the APC40 line just says it is found by itself
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
@@ -93,7 +103,10 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SxHeader('MIDI and OS2L', sub: 'APC mini MIDI devices and OS2L port for this SX Studio project. ShowXpress settings are never changed.'),
+          const SxHeader(
+            'MIDI and OS2L',
+            sub: 'APC mini and APC40 MIDI controllers and the OS2L port for this SX Studio project. ShowXpress settings are never changed.',
+          ),
           ErrorBox(_error),
           if (i == null && _error.isEmpty)
             Padding(
@@ -102,7 +115,7 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
             ),
           if (i != null) ...[
             if (i.canMidi) ...[
-              GroupLabel('MIDI controller (APC mini)'),
+              GroupLabel('APC mini'),
               Wrap(
                 spacing: 14,
                 runSpacing: 10,
@@ -138,6 +151,12 @@ class _StudioDevicesCardState extends State<StudioDevicesCard> {
                   padding: const EdgeInsets.only(top: 8),
                   child: Text('No MIDI devices found right now. Plug in your controller and press Refresh.', style: Sx.sub),
                 ),
+              GroupLabel('APC40'),
+              Text(switch (_apc40?.apc) {
+                'ok' => 'Connected. Nothing to pick, SX Studio finds the APC40 by its name.',
+                'busy' => 'Plugged in, but another program is using it. Close that program and it connects by itself.',
+                _ => 'Nothing to pick: plug the APC40 in and SX Studio finds it by its name and connects by itself.',
+              }, style: Sx.sub),
             ] else ...[
               GroupLabel('MIDI controller'),
               Text('MIDI controllers are not available on this computer. OS2L still works here.', style: Sx.sub),

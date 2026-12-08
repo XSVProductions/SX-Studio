@@ -78,7 +78,7 @@ class _LoadInCardState extends State<LoadInCard> {
         initial: initial,
         load: (scenes, allMovers, _) => review(scenes, allMovers),
         client: app.client,
-        sxOpen: app.sxOpen,
+        sxOpen: app.sxBlocks,
         rig: true,
       );
       if (!mounted || scope == null) return;
@@ -107,7 +107,7 @@ class _LoadInCardState extends State<LoadInCard> {
             'Load-in walk',
             sub: walking
                 ? 'Head ${info.at + 1} of ${info.heads.length}'
-                : 'Each head lights white in turn, with its address here. Start SX Player and close ShowXpress first.',
+                : 'Each head lights white in turn, with its address here. Start SX Player${AppScope.of(context).standalone ? '' : ' and close ShowXpress'} first.',
           ),
           const SizedBox(height: 10),
           if (walking) ...[

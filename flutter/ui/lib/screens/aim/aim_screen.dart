@@ -54,6 +54,13 @@ const _words = {
   ),
 };
 
+/// The last how-to step in an SX Studio project, where there is no ShowXpress
+/// to close or reopen.
+const _studioThen = {
+  AimMode.floor: 'Save, press Refresh below, check the heads and Apply. Then play *DF CHECK 140* and *DF CHECK 251* in the SX Player to check.',
+  AimMode.room: 'Save, press Refresh below and Apply. Then play *ROOM CHECK* in the SX Player to check.',
+};
+
 /// The buttons the remote row turns on, per mode (the old `remSets`). The
 /// first one goes on by itself when the tab opens.
 const _remoteSets = {
@@ -197,8 +204,13 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       for (final l in lines)
         if (l.contains('WARNING')) l.replaceFirst(RegExp(r'^\s*WARNING:\s*'), ''),
     ];
+    final studio = AppScope.read(context).standalone;
     final check = home
         ? ''
+        : studio
+        ? _mode == AimMode.room
+              ? 'Play *ROOM CHECK* in the SX Player to check: the beams should trace the edge you aimed.'
+              : 'Play *DF CHECK 140* + *DF CHECK 251* in the SX Player to check: the beams should trace the floor corners.'
         : _mode == AimMode.room
         ? 'When ShowXpress opens, *ROOM CHECK* comes on by itself (with the remote on). The beams should trace the edge you aimed.'
         : 'When ShowXpress opens, *DF CHECK 140* + *DF CHECK 251* come on by themselves (with the remote on). The beams should trace the floor corners.';
@@ -224,7 +236,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       ResultTone.ok,
       same ? 'Nothing needed changing' : 'ROOM buttons added to the SETUP page',
       items: items,
-      text: const ['Open ShowXpress to use it.'],
+      text: [AppScope.read(context).standalone ? 'They are on the SETUP page in the SX Player.' : 'Open ShowXpress to use it.'],
       log: r.out,
     );
   }
@@ -274,7 +286,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         initial: initial,
         load: (scenes, _, extra) => load(scenes, extra),
         client: _client,
-        sxOpen: AppScope.read(context).sxOpen,
+        sxOpen: AppScope.read(context).sxBlocks,
         home: home,
       );
     } on ApiException catch (error) {
@@ -317,7 +329,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   Future<bool?> _closeSx() async {
     final app = AppScope.read(context);
     await app.refresh();
-    if (!mounted || !app.sxOpen) return false;
+    if (!mounted || !app.sxBlocks) return false;
     final go = await askUser(
       context,
       'Close ShowXpress to aim live?',
@@ -448,7 +460,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     final words = _words[_mode]!;
     final hint = !ok
         ? ''
-        : app.sxOpen
+        : app.sxBlocks
         ? "ShowXpress is open. This is queued and done as soon as you save and close ShowXpress."
         : '${_mode == AimMode.room ? 'Writes to ${p.targets.where((t) => !t.contains('CHECK')).join(', ').ifEmpty('AROUND ROOM')}' : 'Writes to all dancefloor movement scenes'}'
               ' + CENTER SPOT (step 1 aims). Nothing is changed until you press Apply.';
@@ -497,7 +509,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   Widget _aimsCard(_Words words, AimPreview? p) {
     final phone = sxPhone(context);
     final how = [
-      for (final (head, text) in words.how)
+      for (final (head, text) in words.how.map((step) => AppScope.of(context).standalone && step.$1 == 'THEN' ? (step.$1, _studioThen[_mode]!) : step))
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
@@ -524,7 +536,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         children: [
           Text(words.title, style: Sx.title),
           const SizedBox(height: 4),
-          boldText('Read from the scene *${_mode.aimTitle}* in ShowXpress.', style: Sx.sub),
+          boldText('Read from the scene *${_mode.aimTitle}* in ${AppScope.of(context).standalone ? 'this project' : 'ShowXpress'}.', style: Sx.sub),
           const SizedBox(height: 14),
           if (phone)
             for (final h in how) Padding(padding: const EdgeInsets.only(bottom: 10), child: h)
@@ -570,9 +582,10 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
             text: 'Aim live. ',
             style: TextStyle(color: Sx.text, fontWeight: FontWeight.w600),
           ),
-          const TextSpan(
-            text:
-                'Aim from here instead of ShowXpress: slow, fine mouse control, and the real head follows as you drag. ShowXpress closes while you aim and opens again when you finish.',
+          TextSpan(
+            text: AppScope.of(context).standalone
+                ? 'Aim from here: slow, fine mouse control, and the real head follows as you drag. Stop the SX Player first, only one program can use the DMX interface.'
+                : 'Aim from here instead of ShowXpress: slow, fine mouse control, and the real head follows as you drag. ShowXpress closes while you aim and opens again when you finish.',
           ),
         ],
       ),

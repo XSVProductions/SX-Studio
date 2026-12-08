@@ -41,7 +41,7 @@ void registerAimRoutes(Engine e) {
 
   e.api.get('/api/preview', (req) {
     final env = e.show(), mode = aimModeOf(req.query['mode'] ?? '');
-    return aimPreview(env, mode, extra: savedAimExtras(env, e.settingsFolder, mode));
+    return aimPreview(env, mode, extra: savedAimExtras(env, e.workspace.preferences, mode));
   });
 
   AimReview plan(Json body, {required bool home}) {
@@ -49,7 +49,7 @@ void registerAimRoutes(Engine e) {
     if (!home && (w < 20 || w > 300 || d < 20 || d > 300)) throw ToolError('Size must be 20-300%.');
     return reviewAim(
       e.show(),
-      e.settingsFolder,
+      e.workspace.preferences,
       aimModeOf(bodyText(body['mode'])),
       home: home,
       size: '$w $d',
@@ -63,16 +63,18 @@ void registerAimRoutes(Engine e) {
 
   e.api.post('/api/aim/review', (req) {
     final home = req.body['home'] == true;
-    if (!req.body.containsKey('scenes')) return aimSelection(e.show(), e.settingsFolder, aimModeOf(bodyText(req.body['mode'])), home: home);
+    if (!req.body.containsKey('scenes')) return aimSelection(e.show(), e.workspace.preferences, aimModeOf(bodyText(req.body['mode'])), home: home);
     return plan(req.body, home: home).toJson();
   });
 
   e.api.post('/api/apply', queue: aimQueue, (req) {
     final review = req.body.strOrNull('review');
-    final out = review == null ? applyAims(e.show(), req.body, e.settingsFolder) : plan(req.body, home: false).apply(review);
-    // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`)
+    final out = review == null ? applyAims(e.show(), req.body, e.workspace.preferences) : plan(req.body, home: false).apply(review);
+    // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`).
+    // An SX Studio project has no ShowXpress to press them in.
     final room = aimModeOf(bodyText(req.body['mode'])) == AimMode.room;
-    e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
+    if (!e.workspace.studio)
+      e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
     return out;
   });
 
@@ -83,9 +85,9 @@ void registerAimRoutes(Engine e) {
     return aimHome(
       env,
       mode,
-      scenes: savedAimScenes(env, e.settingsFolder, mode, home: true),
+      scenes: savedAimScenes(env, e.workspace.preferences, mode, home: true),
       clearOthers: true,
-      extra: savedAimExtras(env, e.settingsFolder, mode),
+      extra: savedAimExtras(env, e.workspace.preferences, mode),
     );
   });
 

@@ -144,7 +144,7 @@ void registerLiveRoutes(Engine e) {
       }
       await e.queue.run(reopen: false);
     }
-    if (psTruthy(req.body['reopen'])) {
+    if (psTruthy(req.body['reopen']) && !e.workspace.studio) {
       try {
         final r = await e.sx.launch();
         res['reopened'] = r.ok;

@@ -71,7 +71,7 @@ class WorkspaceHub {
     if (!studio) return ShowEnv(legacyRoot(), sxRunning: () => engine.sx.running);
     final project = _active;
     if (project == null) throw ToolError(_error.isEmpty ? 'Open a standalone show in Settings.' : _error);
-    return ShowEnv(project.root.path);
+    return ShowEnv(project.root.path, scopeKey: 'project');
   }
 
   String documentIdentity(ShowEnv env) => _active?.root.path == env.root ? _active!.path : env.root;

@@ -19,6 +19,8 @@ const _projectFiles = {
   'tonights_color.json',
   'rig_test.json',
   'flip_state.json',
+  'df_aim_state.json',
+  'room_aim_state.json',
 };
 
 /// Relative show files the standalone reader can materialize. Native runtime

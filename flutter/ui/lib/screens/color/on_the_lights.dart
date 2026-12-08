@@ -142,7 +142,7 @@ class OnTheLights extends ChangeNotifier {
   /// Port of `sxCloseLive`.
   Future<({bool go, bool reo})> _closeSx(BuildContext context, String title, String again) async {
     await _app.refresh();
-    if (!_app.sxOpen) return (go: true, reo: false);
+    if (!_app.sxBlocks) return (go: true, reo: false);
     if (!context.mounted) return (go: false, reo: false);
     final yes = await _ask(context, title, [
       const TextSpan(text: 'Only one program can use the DMX interface, so ShowXpress closes while you preview. '),

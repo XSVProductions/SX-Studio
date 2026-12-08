@@ -60,7 +60,7 @@ class AimReview {
   Set<String>? extra,
 }) {
   final canonical = Directory(show.root).resolveSymbolicLinksSync();
-  final scopePath = p.join(settings, 'aim-scope', '${fileEditRevision(canonical, const [])}-${mode.name}.json');
+  final scopePath = p.join(settings, 'aim-scope', '${show.scopeKey ?? fileEditRevision(canonical, const [])}-${mode.name}.json');
   if (p.isWithin(canonical, p.absolute(scopePath))) throw ToolError('Store aim preferences outside the show folder.');
   final scopeBefore = fileBytes(scopePath);
   final found = scopeBefore == null ? null : jsonDecode(utf8.decode(scopeBefore)) as Json;

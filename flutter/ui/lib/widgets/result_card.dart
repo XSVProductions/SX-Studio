@@ -180,7 +180,7 @@ Future<ToolResult> runSave(
   bool quiet = false,
 }) async {
   final app = AppScope.read(context);
-  if (busy.isNotEmpty) app.setBusy(app.sxOpen ? 'Queueing.' : busy);
+  if (busy.isNotEmpty) app.setBusy(app.sxBlocks ? 'Queueing.' : busy);
   ToolResult r;
   try {
     r = await save();

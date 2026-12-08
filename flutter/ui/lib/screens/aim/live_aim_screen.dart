@@ -350,7 +350,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
           ),
           Text('${_m.mode == AimMode.room ? 'Room' : 'Dance floor'} · ${_m.aimTitle}', style: Sx.sub),
           Tag(s.test ? 'TEST - no real output' : 'Output: ${s.iface}', color: s.test ? Sx.red : Sx.blue),
-          CheckRow('Open ShowXpress again after', value: _reopen, onChanged: (v) => setState(() => _reopen = v)),
+          if (!AppScope.of(context).standalone) CheckRow('Open ShowXpress again after', value: _reopen, onChanged: (v) => setState(() => _reopen = v)),
           OutlinedButton(onPressed: _cancel, child: const Text('Cancel')),
           FilledButton(
             onPressed: _save,

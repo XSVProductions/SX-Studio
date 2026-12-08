@@ -75,9 +75,8 @@ const tabs = [
 /// the active project's own scenes in Studio mode.
 bool workspaceTab(String id, WorkspaceMode? mode) =>
     mode == null ||
-    const {'home', 'settings', 'pre', 'viz', 'fixtures', 'auto', 'apc40', 'scene', 'presets'}.contains(id) ||
-    (mode == WorkspaceMode.studio ? const {'lab', 'fx', 'cues'} : const {'rt', 'aim', 'color', 'rig', 'skip', 'apc', 'speed', 'move', 'look', 'health'})
-        .contains(id);
+    const {'home', 'settings', 'pre', 'viz', 'fixtures', 'auto', 'apc40', 'scene', 'presets', 'rt', 'aim', 'color', 'rig'}.contains(id) ||
+    (mode == WorkspaceMode.studio ? const {'lab', 'fx', 'cues'} : const {'skip', 'apc', 'speed', 'move', 'look', 'health'}).contains(id);
 
 /// True for a tab the app has: one of [tabs], `home` or `settings`.
 bool knownTab(String id) => id == 'home' || id == 'settings' || tabs.any((t) => t.id == id);

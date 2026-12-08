@@ -22,7 +22,7 @@ class RigSceneChoices {
       ?skipSceneFile(env),
     };
     final root = Directory(env.root).resolveSymbolicLinksSync();
-    _path = p.join(settings, 'rig-scope', '${fileEditRevision(root, const [])}.json');
+    _path = p.join(settings, 'rig-scope', '${env.scopeKey ?? fileEditRevision(root, const [])}.json');
     if (p.isWithin(root, p.absolute(_path))) throw ToolError('Store rig scene preferences outside the show folder.');
     _before = fileBytes(_path);
     final saved = _before == null ? null : jsonDecode(utf8.decode(_before)) as Json;

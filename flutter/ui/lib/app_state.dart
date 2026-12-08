@@ -84,6 +84,10 @@ class AppState extends ChangeNotifier {
 
   bool get sxOpen => status?.open ?? false;
 
+  /// ShowXpress is open and this workspace's saves wait for it. An SX Studio
+  /// project never waits for ShowXpress.
+  bool get sxBlocks => sxOpen && !standalone;
+
   /// Goes up each time the queue finished its saves. The show files changed,
   /// so every screen's copy is stale (the old page's `reloadAll`). Screens
   /// follow it with [ShowWatcher].

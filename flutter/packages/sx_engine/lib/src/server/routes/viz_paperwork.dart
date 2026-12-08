@@ -14,8 +14,9 @@ void registerVizPaperworkRoutes(Engine engine) {
       final stream = engine.find<VizStream>()!;
       final scene = stream.scene((venueId: req.body.strOrNull('venueId'), rigId: req.body.strOrNull('rigId')));
       final ratings = vizPaperRatings(req.body.obj('ratings'));
+      final power = vizPaperPower(req.body.objOrNull('power'));
       final name = (scene.venue?.name ?? 'Sample room').replaceAll(RegExp(r'[^A-Za-z0-9 _-]'), '_');
-      return {'ok': true, 'filename': '$name - 3D paperwork.pdf', 'data': base64Encode(vizPaperwork(scene, ratings))};
+      return {'ok': true, 'filename': '$name - 3D paperwork.pdf', 'data': base64Encode(vizPaperwork(scene, ratings, power: power))};
     } on FormatException catch (error) {
       throw ToolError(error.message);
     }

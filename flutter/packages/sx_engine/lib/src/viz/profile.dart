@@ -5,6 +5,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../dmx/dmx_output.dart' show dmxFrameSize;
 import '../library/ofl_library.dart';
+import '../tools/pixel_map.dart';
 import 'frame.dart';
 import 'gdtf.dart';
 
@@ -61,6 +62,8 @@ class VizProfile {
       for (final name in [...primaries, 'white', 'amber', 'uv']) _offsets[name] ?? const [],
     ];
     pixelCount = math.max(1, _mix.map((indexes) => indexes.length).reduce(math.max));
+    pixelCellCount = math.min(_mix[0].length, math.min(_mix[1].length, _mix[2].length));
+    pixelShape = pixelCellCount >= 2 ? inferPixelShape(name, name, pixelCellCount) : null;
   }
 
   /// Reads channel occurrences in order. Duplicate names retain their offsets.
@@ -158,6 +161,8 @@ class VizProfile {
   late final int? _pan, _panFine, _tilt, _tiltFine, _dim, _dimFine, _zoom, _shutter;
   late final String mixer;
   late final int pixelCount;
+  late final int pixelCellCount;
+  late final String? pixelShape;
   late final List<List<int>> _mix;
 
   /// True for a profiled pan and tilt fixture with positive ranges.
@@ -223,6 +228,7 @@ class VizProfile {
     'castsShadow': category == 'moving_head' || category == 'wash',
     'throwsLight': channels.isNotEmpty,
     'pixelCount': pixelCount,
+    if (pixelShape != null) 'pixelShape': pixelShape,
     'mixer': mixer,
     'source': _gdtf != null
         ? 'gdtf'
@@ -272,6 +278,7 @@ class VizProfile {
       prism = channel.at(get);
       if (prism != null) break;
     }
+    final pixels = pixelCellCount >= 2 ? _decodePixels(get) : const <int>[];
     return FixtureState(
       flags: flags,
       panDeg: axis(_pan, _panFine, panRange),
@@ -293,7 +300,42 @@ class VizProfile {
       prismLinear: prism?.linear ?? false,
       prismSpreadDeg: prism?.spread ?? 0,
       prismSpinRpm: prism?.rpm ?? 0,
+      pixels: pixels,
     );
+  }
+
+  List<int> _decodePixels(int Function(int i) get) {
+    final count = math.min(pixelCellCount, vizMaxPixelsPerFixture);
+    final out = Uint8List(count * 3);
+    final c0 = _mix[0], c1 = _mix[1], c2 = _mix[2];
+    final white = _mix[3], amber = _mix[4], uv = _mix[5];
+    final hasW = white.length >= count;
+    final hasA = amber.length >= count;
+    final hasU = uv.length >= count;
+    final isCmy = mixer == 'cmy';
+    for (var i = 0; i < count; i++) {
+      final v0 = get(c0[i]) / 255.0;
+      final v1 = get(c1[i]) / 255.0;
+      final v2 = get(c2[i]) / 255.0;
+      final w = hasW ? get(white[i]) / 255.0 : 0.0;
+      final a = hasA ? get(amber[i]) / 255.0 : 0.0;
+      final u = hasU ? get(uv[i]) / 255.0 : 0.0;
+      final double r, g, b;
+      if (isCmy) {
+        r = ((1.0 - v0) + w * 0.35 + a * 0.45).clamp(0.0, 1.0);
+        g = ((1.0 - v1) + w * 0.35 + a * 0.20).clamp(0.0, 1.0);
+        b = ((1.0 - v2) + w * 0.35 + u * 0.45).clamp(0.0, 1.0);
+      } else {
+        r = (v0 + w * 0.92 + a * 1.00 + u * 0.35).clamp(0.0, 1.0);
+        g = (v1 + w * 0.92 + a * 0.55 + u * 0.05).clamp(0.0, 1.0);
+        b = (v2 + w * 0.92 + u * 0.95).clamp(0.0, 1.0);
+      }
+      final base = i * 3;
+      out[base] = (r * 255).round();
+      out[base + 1] = (g * 255).round();
+      out[base + 2] = (b * 255).round();
+    }
+    return out;
   }
 }
 

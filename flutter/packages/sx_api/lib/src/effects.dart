@@ -11,13 +11,34 @@ const fxKinds = {
   'tilt': 'Tilt wave',
   'eight': 'Figure 8',
   'rainbow': 'Rainbow',
+  'palette': '2-colour chase',
+  'zoom': 'Zoom wave',
+  'prism': 'Prism wave',
+  'px_wipe': 'Pixel wipe',
+  'px_chase': 'Pixel chase',
+  'px_audio': 'Pixel audio pulse',
 };
 
 /// True for an effect that moves heads (pan and tilt).
 bool fxMoves(String kind) => const ['circle', 'pan', 'tilt', 'eight'].contains(kind);
 
+/// True for a 2D pixel-mapped multi-cell effect.
+bool fxIsPixel(String kind) => const ['px_wipe', 'px_chase', 'px_audio'].contains(kind);
+
+/// True for an effect that modulates fixture colour channels.
+bool fxIsColor(String kind) => kind == 'rainbow' || kind == 'palette' || fxIsPixel(kind);
+
 /// Orders available for a spread across the selected fixtures.
 const fxSpreadOrders = {'rig': 'Rig order', 'around': 'Around the room'};
+
+/// Grouping patterns for fixture selection and phase spread.
+const fxGroupings = {'none': 'All heads', 'odd': 'Odd heads', 'even': 'Even heads', 'wings': 'Wings', 'blocks': 'Blocks'};
+
+/// Supported block sizes when [FxSlot.grouping] is `blocks`.
+const fxBlockSizes = [2, 3, 4, 6, 8];
+
+/// Traversal directions for 2D pixel-mapped effects.
+const fxPixelDirections = {'lr': 'Left to right', 'rl': 'Right to left', 'bt': 'Bottom to top', 'tb': 'Top to bottom', 'radial': 'Centre out'};
 
 /// The speeds an effect can run at, in beats for one cycle. The APC40's knob
 /// steps through them.
@@ -47,19 +68,28 @@ class FxSlot {
     this.on = false,
     this.mirror = false,
     this.spreadOrder = 'rig',
+    this.grouping = 'none',
+    this.blockSize = 2,
+    this.pixelDirection = 'lr',
   });
 
-  factory FxSlot.fromJson(Json j) => FxSlot(
-    id: j.str('id'),
-    kind: fxKinds.containsKey(j.str('kind')) ? j.str('kind') : 'pulse',
-    group: j.str('group').isEmpty ? 'all' : j.str('group'),
-    rate: fxRates.contains(j.number('rate')) ? j.number('rate') : 4,
-    size: j.number('size').clamp(0, 1).toDouble(),
-    spread: j.number('spread').clamp(0, 1).toDouble(),
-    on: j.boolean('on'),
-    mirror: j.boolean('mirror'),
-    spreadOrder: fxSpreadOrders.containsKey(j.str('spreadOrder')) ? j.str('spreadOrder') : 'rig',
-  );
+  factory FxSlot.fromJson(Json j) {
+    final rawBlock = j.integer('blockSize');
+    return FxSlot(
+      id: j.str('id'),
+      kind: fxKinds.containsKey(j.str('kind')) ? j.str('kind') : 'pulse',
+      group: j.str('group').isEmpty ? 'all' : j.str('group'),
+      rate: fxRates.contains(j.number('rate')) ? j.number('rate') : 4,
+      size: j.number('size').clamp(0, 1).toDouble(),
+      spread: j.number('spread').clamp(0, 1).toDouble(),
+      on: j.boolean('on'),
+      mirror: j.boolean('mirror'),
+      spreadOrder: fxSpreadOrders.containsKey(j.str('spreadOrder')) ? j.str('spreadOrder') : 'rig',
+      grouping: fxGroupings.containsKey(j.str('grouping')) ? j.str('grouping') : 'none',
+      blockSize: rawBlock >= 2 && rawBlock <= 8 ? rawBlock : 2,
+      pixelDirection: fxPixelDirections.containsKey(j.str('pixelDirection')) ? j.str('pixelDirection') : 'lr',
+    );
+  }
 
   final String id;
 
@@ -87,7 +117,29 @@ class FxSlot {
   /// How phase spread traverses the selected group.
   final String spreadOrder;
 
-  FxSlot copyWith({String? id, String? kind, String? group, double? rate, double? size, double? spread, bool? on, bool? mirror, String? spreadOrder}) => FxSlot(
+  /// Grouping pattern: none, odd, even, wings, or blocks.
+  final String grouping;
+
+  /// Number of consecutive heads per block when [grouping] is `blocks`.
+  final int blockSize;
+
+  /// Sweep direction for 2D pixel effects: lr, rl, bt, tb, or radial.
+  final String pixelDirection;
+
+  FxSlot copyWith({
+    String? id,
+    String? kind,
+    String? group,
+    double? rate,
+    double? size,
+    double? spread,
+    bool? on,
+    bool? mirror,
+    String? spreadOrder,
+    String? grouping,
+    int? blockSize,
+    String? pixelDirection,
+  }) => FxSlot(
     id: id ?? this.id,
     kind: kind ?? this.kind,
     group: group ?? this.group,
@@ -97,6 +149,9 @@ class FxSlot {
     on: on ?? this.on,
     mirror: mirror ?? this.mirror,
     spreadOrder: spreadOrder ?? this.spreadOrder,
+    grouping: grouping ?? this.grouping,
+    blockSize: blockSize ?? this.blockSize,
+    pixelDirection: pixelDirection ?? this.pixelDirection,
   );
 
   Json toJson() => {
@@ -109,6 +164,9 @@ class FxSlot {
     'on': on,
     'mirror': mirror,
     'spreadOrder': spreadOrder,
+    'grouping': grouping,
+    'blockSize': blockSize,
+    'pixelDirection': pixelDirection,
   };
 
   @override
@@ -122,18 +180,40 @@ class FxSlot {
       other.spread == spread &&
       other.on == on &&
       other.mirror == mirror &&
-      other.spreadOrder == spreadOrder;
+      other.spreadOrder == spreadOrder &&
+      other.grouping == grouping &&
+      other.blockSize == blockSize &&
+      other.pixelDirection == pixelDirection;
 
   @override
-  int get hashCode => Object.hash(id, kind, group, rate, size, spread, on, mirror, spreadOrder);
+  int get hashCode => Object.hash(id, kind, group, rate, size, spread, on, mirror, spreadOrder, grouping, blockSize, pixelDirection);
 }
 
 /// A set of heads an effect can run on.
 class FxGroup {
-  const FxGroup({required this.key, required this.name, this.heads = 0, this.moves = false, this.color = false});
+  const FxGroup({
+    required this.key,
+    required this.name,
+    this.heads = 0,
+    this.moves = false,
+    this.color = false,
+    this.wheel = false,
+    this.zoom = false,
+    this.prism = false,
+    this.pixels = false,
+  });
 
-  factory FxGroup.fromJson(Json j) =>
-      FxGroup(key: j.str('key'), name: j.str('name'), heads: j.integer('heads'), moves: j.boolean('moves'), color: j.boolean('color'));
+  factory FxGroup.fromJson(Json j) => FxGroup(
+    key: j.str('key'),
+    name: j.str('name'),
+    heads: j.integer('heads'),
+    moves: j.boolean('moves'),
+    color: j.boolean('color'),
+    wheel: j.boolean('wheel'),
+    zoom: j.boolean('zoom'),
+    prism: j.boolean('prism'),
+    pixels: j.boolean('pixels'),
+  );
 
   final String key, name;
 
@@ -146,7 +226,19 @@ class FxGroup {
   /// Some of them mix colour (red, green, blue).
   final bool color;
 
-  Json toJson() => {'key': key, 'name': name, 'heads': heads, 'moves': moves, 'color': color};
+  /// Some of them have a colour wheel.
+  final bool wheel;
+
+  /// Some of them have a zoom channel.
+  final bool zoom;
+
+  /// Some of them have a prism channel.
+  final bool prism;
+
+  /// Some of them have multiple RGB colour cells.
+  final bool pixels;
+
+  Json toJson() => {'key': key, 'name': name, 'heads': heads, 'moves': moves, 'color': color, 'wheel': wheel, 'zoom': zoom, 'prism': prism, 'pixels': pixels};
 }
 
 /// The Effects tab: the slots, the groups of heads, and whether the SX

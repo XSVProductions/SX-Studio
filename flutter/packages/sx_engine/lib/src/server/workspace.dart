@@ -20,6 +20,7 @@ import '../sx/pending_presses.dart';
 import '../tools/cues.dart';
 import '../tools/drop_control.dart';
 import '../tools/effects.dart';
+import '../tools/load_in.dart';
 import '../tools/night.dart';
 import '../viz/stream.dart';
 import 'engine.dart';
@@ -181,6 +182,7 @@ class WorkspaceHub {
     if (engine.config.dmx == null) engine.dmx.spec = dmxSpecFor(readDmxOutput(dmxOutputFile(preferences)), defaultDmxSpec());
     engine.find<CueControl>()?.reloadWorkspace();
     engine.find<NightControl>()?.reloadWorkspace();
+    await engine.find<LoadInWalk>()?.end();
     engine.find<EffectsControl>()?.reloadWorkspace();
     engine.find<GigSafetyControl>()?.reloadWorkspace();
     await engine.find<Apc40Runner>()?.reloadWorkspace();

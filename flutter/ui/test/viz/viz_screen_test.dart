@@ -461,6 +461,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Weight kg'), '12,5');
     await tester.enterText(find.widgetWithText(TextFormField, 'Power W'), '350');
+    final floor = find.widgetWithText(TextFormField, 'Fixtures on no truss');
+    await tester.scrollUntilVisible(
+      floor,
+      80,
+      scrollable: find.descendant(of: find.byType(AlertDialog), matching: find.byType(Scrollable)).first,
+    );
+    await tester.tap(find.text('230 V'));
+    await tester.tap(find.text('16 A'));
+    await tester.enterText(floor, ' Wall ');
+    await tester.pumpAndSettle();
     await tap(tester, 'Save PDF');
     final saved = find.text('Saved ${target.path}');
     for (var i = 0; i < 50 && saved.evaluate().isEmpty; i++) {
@@ -471,6 +481,11 @@ void main() {
     final request = engine.posts.singleWhere((entry) => entry.$1 == '/api/viz/paperwork').$2;
     expect(request.obj('ratings'), {
       'hybrid': {'weightKg': 12.5, 'powerWatts': 350.0},
+    });
+    expect(request.obj('power'), {
+      'volts': 230,
+      'breakerAmps': 16,
+      'circuits': {'': 'Wall'},
     });
     expect(target.readAsStringSync(), '%PDF-1.4');
     await end(tester, app);

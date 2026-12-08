@@ -7,12 +7,16 @@ import 'package:sx_api/sx_api.dart';
 
 import '../player/effects.dart';
 import '../player/player_links.dart';
+import '../ps_compat.dart';
 import '../server/edit_revision.dart';
 import '../show/live_ini.dart';
+import '../show/movers.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import 'beam_layout.dart';
+import 'color.dart';
 import 'looks.dart';
+import 'pixel_map.dart';
 
 // THE EFFECTS TAB: effect slots the SX Player runs on top of the scenes
 // (see `player/effects.dart`). The slots are kept in the settings folder,
@@ -25,11 +29,64 @@ final _effectId = RegExp(r'^fx_\d{2,12}$');
 /// The effects file in the settings folder.
 File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.json'));
 
+const _fxSlotHex = [
+  ('uv', '5a00ff'),
+  ('cto', 'ffc27a'),
+  ('warm', 'ffc27a'),
+  ('lavender', 'b48cff'),
+  ('magenta', 'ff00ff'),
+  ('purple', '8a2be2'),
+  ('violet', '8a2be2'),
+  ('pink', 'ff3fa4'),
+  ('cyan', '00ffff'),
+  ('light blue', '7fd4ff'),
+  ('sky', '7fd4ff'),
+  ('blue', '0030ff'),
+  ('light green', '90ff90'),
+  ('green', '00ff00'),
+  ('amber', 'ffb000'),
+  ('orange', 'ff7a00'),
+  ('yellow', 'ffee00'),
+  ('red', 'ff0000'),
+  ('white', 'ffffff'),
+  ('open', 'ffffff'),
+];
+
+String _tonightsHex(ShowEnv env) {
+  final f = env.file('tonights_color.json');
+  if (!f.existsSync()) return '';
+  try {
+    final j = jsonDecode(readText(f.path));
+    final hex = j is Map ? '${j['hex'] ?? ''}'.trim().replaceFirst(RegExp(r'^#+'), '').toLowerCase() : '';
+    return RegExp(r'^[0-9a-f]{6}$').hasMatch(hex) ? hex : '';
+  } on Object {
+    return '';
+  }
+}
+
+int _tonightsWheelSlot(String model, ModelCaps caps, String hex) {
+  final target = hex.isEmpty ? 'ffaa55' : hex;
+  final List<WheelColor> wheel;
+  if (psEq(model, model140)) {
+    wheel = wheel140;
+  } else if (psEq(model, model251)) {
+    wheel = wheel251;
+  } else {
+    wheel = [
+      for (final s in caps.slots)
+        if (_fxSlotHex.where((e) => s.n.toLowerCase().contains(e.$1)).firstOrNull case final e?) WheelColor(name: s.n, value: s.v, hex: e.$2),
+    ];
+  }
+  return nearestWheel(wheel, target)?.value ?? -1;
+}
+
 /// The show's heads as the effects see them, and the groups offered: all of
-/// them, the moving heads, the colour mixing ones, and each model. A group
-/// of several fixtures with no ids of their own is left out, as Looks does.
+/// them, the moving heads, the colour mixing ones, multi-cell pixel fixtures,
+/// and each model. A group of several fixtures with no ids of their own is
+/// left out, as Looks does.
 (FxRig, List<FxGroup>) effectsRig(ShowEnv env, {String? settingsFolder}) {
   final rig = looksRig(env);
+  final tonight = _tonightsHex(env);
   ModelCaps? capsOf(String model) => rig.models[model] ?? rig.models.entries.where((e) => e.key.toLowerCase() == model.toLowerCase()).firstOrNull?.value;
   final heads = <FxHead>[];
   final models = <String, List<int>>{};
@@ -58,6 +115,7 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
     }
 
     List<int> all(String n) => [...?byName[n]];
+    final firstPrism = caps.prisms.isEmpty ? null : caps.prisms.first;
     final head = FxHead(
       id: h.id,
       firstChannel: h.addr - 1,
@@ -68,9 +126,12 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
       utilt: one(['utilt', 'tilt_fine', 'tilt fine']),
       zoom: caps.zoom < 0 ? -1 : h.addr - 1 + caps.zoom,
       focus: caps.focus < 0 ? -1 : h.addr - 1 + caps.focus,
-      prism: caps.prisms.isEmpty ? -1 : h.addr - 1 + caps.prisms.first.ix,
+      prism: firstPrism == null ? -1 : h.addr - 1 + firstPrism.ix,
+      prismOn: firstPrism?.on ?? 128,
+      prismOff: 0,
       colourWheel: caps.wheel < 0 ? -1 : h.addr - 1 + caps.wheel,
       colourWheelOpen: openWheelSlot(),
+      colourWheelTonight: caps.wheel < 0 ? -1 : _tonightsWheelSlot(h.model, caps, tonight),
       shutter: caps.shut == null ? one(['shutter']) : h.addr - 1 + caps.shut!.ix,
       shutterOpen: caps.shut?.open ?? 255,
       shutterClosed: caps.shut?.closed ?? 0,
@@ -93,7 +154,19 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
   void add(String key, String name, List<int> ix) {
     if (ix.isEmpty) return;
     groups[key] = ix;
-    out.add(FxGroup(key: key, name: name, heads: ix.length, moves: ix.any((i) => heads[i].moves), color: ix.any((i) => heads[i].color)));
+    out.add(
+      FxGroup(
+        key: key,
+        name: name,
+        heads: ix.length,
+        moves: ix.any((i) => heads[i].moves),
+        color: ix.any((i) => heads[i].color),
+        wheel: ix.any((i) => heads[i].hasWheel),
+        zoom: ix.any((i) => heads[i].hasZoom),
+        prism: ix.any((i) => heads[i].hasPrism),
+        pixels: ix.any((i) => heads[i].hasPixels),
+      ),
+    );
   }
 
   final every = [for (var i = 0; i < heads.length; i++) i];
@@ -114,6 +187,10 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
     for (final i in every)
       if (heads[i].color) i,
   ]);
+  add('pixels', 'Multi-cell pixels', [
+    for (final i in every)
+      if (heads[i].hasPixels) i,
+  ]);
   for (final MapEntry(:key, :value) in models.entries) {
     add('model:$key', key, value);
   }
@@ -128,7 +205,19 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
         if (!ordered.contains(i)) i,
     ];
   }
-  return (FxRig(heads: heads, groups: groups, masters: _masters(env, rig, capsOf), rightSide: layout.rightSide, aroundGroups: aroundGroups), out);
+  final pixelCells = settingsFolder == null ? const <String, List<({double x, double y})>>{} : resolvePixelCells(env, settingsFolder);
+  return (
+    FxRig(
+      heads: heads,
+      groups: groups,
+      masters: _masters(env, rig, capsOf),
+      rightSide: layout.rightSide,
+      aroundGroups: aroundGroups,
+      tonightsHex: tonight,
+      pixelCells: pixelCells,
+    ),
+    out,
+  );
 }
 
 /// The show's dimmer master faders (type 0 in live.ini): fader to the
@@ -261,8 +350,9 @@ class EffectsControl implements PlayerEffectsLink {
         if (live.existsSync()) live.lastModifiedSync().microsecondsSinceEpoch,
         if (dir.existsSync())
           for (final f in dir.listSync().whereType<File>()) f.lastModifiedSync().microsecondsSinceEpoch,
-        for (final rel in ['Editor/2DView/fixtures.ini', 'rig_state.json', 'rig_test.json', 'rig_layout.json'])
+        for (final rel in ['Editor/2DView/fixtures.ini', 'rig_state.json', 'rig_test.json', 'rig_layout.json', 'tonights_color.json'])
           if (env.file(rel).existsSync()) env.file(rel).lastModifiedSync().microsecondsSinceEpoch,
+        if (pixelMapFile(settingsFolder).existsSync()) pixelMapFile(settingsFolder).lastModifiedSync().microsecondsSinceEpoch,
         if (venues.existsSync())
           for (final file in venues.listSync(followLinks: false).whereType<File>()) file.lastModifiedSync().microsecondsSinceEpoch,
       ];
@@ -287,6 +377,13 @@ class EffectsControl implements PlayerEffectsLink {
     }
     _rigKey = key;
     return true;
+  }
+
+  /// Forces a rig reload (e.g. after Tonight's Color or 2D pixel map edits)
+  /// and pushes the updated rig to the running SX Player.
+  void refreshRig() {
+    _rigKey = '';
+    if (_loadRig()) _push(withRig: true);
   }
 
   /// What the Effects tab shows.

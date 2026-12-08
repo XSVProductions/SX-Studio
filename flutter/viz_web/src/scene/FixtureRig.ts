@@ -753,7 +753,8 @@ export class FixtureRig {
       if (fx.pixelMaterials.length > 0) {
         for (let i = 0; i < fx.pixelMaterials.length; i++) {
           const px = cur.pixels?.[i] ?? cur.colorA;
-          if (effDim > 0.005) {
+          const pxPeak = Math.max(px[0], px[1], px[2]);
+          if (effDim > 0.005 && pxPeak > 0.005) {
             const boost = 0.14 + effDim * 2.8;
             this.tmpColor.setRGB(
               px[0] * boost,
@@ -1725,8 +1726,37 @@ export class FixtureRig {
             }
             return mergeParts(bracketParts);
           },
-        },
-        {
+        }
+      );
+
+      const multiCells = spec.pixelCount && spec.pixelCount > 1 ? Math.min(64, spec.pixelCount) : 0;
+      if (multiCells >= 2) {
+        const ringCellR = Math.min(cellR, (Math.PI * ringR) / Math.max(multiCells, 6) * 0.85);
+        for (let i = 0; i < multiCells; i++) {
+          const idx = spec.pixelReverse ? multiCells - 1 - i : i;
+          const pm = new THREE.MeshBasicMaterial({
+            color: 0x0e1420,
+            toneMapped: false,
+          });
+          pixelMaterials.push(pm);
+          const a = -Math.PI * 0.5 + (idx / multiCells) * Math.PI * 2;
+          const localMat = new THREE.Matrix4().makeTranslation(
+            Math.cos(a) * ringR,
+            faceY,
+            Math.sin(a) * ringR
+          );
+          pendingParts.push({
+            batchKey: `${dimsKey}:ringCell_${multiCells}`,
+            node: headGroup,
+            material: this.instancedPixelMat,
+            localMatrix: localMat,
+            colorKind: 'pixel',
+            pixelIndex: i,
+            buildGeo: () => new THREE.CylinderGeometry(ringCellR, ringCellR * 0.9, 0.008, 10),
+          });
+        }
+      } else {
+        pendingParts.push({
           batchKey: `${dimsKey}:lens`,
           node: headGroup,
           material: this.instancedLensMat,
@@ -1743,8 +1773,8 @@ export class FixtureRig {
             }
             return mergeParts(ledParts);
           },
-        }
-      );
+        });
+      }
 
       beamAnchor.position.set(0, faceY - 0.008, 0);
       beamAnchor.rotation.x = Math.PI * 0.5;
@@ -1835,77 +1865,231 @@ export class FixtureRig {
       bbMinZ = -(d * 0.5 + 0.03);
       bbMaxZ = d * 0.5 + 0.03;
     } else {
-      const cellCount = spec.pixelCount ?? 8;
-      const barLen = phys?.widthM ?? 1.08;
-      const barThick = phys?.depthM ?? 0.1;
-      const barDepth = phys?.heightM ?? 0.1;
-      const cellW = (barLen - 0.06) / cellCount;
-      const dimsKey = `pixelbar_${cellCount}_${barLen.toFixed(3)}_${barThick.toFixed(3)}_${barDepth.toFixed(3)}`;
+      const cellCount = Math.max(1, Math.min(64, spec.pixelCount ?? 8));
+      const shape = spec.pixelShape ?? 'bar';
+      if (shape === 'tube') {
+        // 360-degree vertical LED tube (e.g. Astera Titan) with glowing cylinder segments
+        const tubeLen = Math.max(0.5, phys?.heightM ?? phys?.widthM ?? 1.04);
+        const tubeRadius = Math.max(0.018, Math.min(0.045, (phys?.depthM ?? 0.044) * 0.5));
+        const usableLen = tubeLen - 0.08;
+        const segLen = usableLen / cellCount;
+        const dimsKey = `pixeltube_${cellCount}_${tubeLen.toFixed(3)}_${tubeRadius.toFixed(3)}`;
 
-      pendingParts.push(
-        {
-          batchKey: `${dimsKey}:chassis`,
+        pendingParts.push({
+          batchKey: `${dimsKey}:caps`,
           node: headGroup,
           material: this.chassisMat,
           buildGeo: () =>
             mergeParts([
-              transformed(new THREE.BoxGeometry(barLen, barThick * 0.88, barDepth), 0, -(barThick * 0.44 + 0.012), 0),
+              transformed(new THREE.CylinderGeometry(tubeRadius * 1.12, tubeRadius * 1.12, 0.04, 12), 0, -0.02, 0),
+              transformed(new THREE.CylinderGeometry(tubeRadius * 1.12, tubeRadius * 1.12, 0.04, 12), 0, -(tubeLen - 0.02), 0),
             ]),
-        },
-        {
-          batchKey: `${dimsKey}:accent`,
-          node: headGroup,
-          material: this.accentMat,
-          buildGeo: () => {
-            const accentParts: THREE.BufferGeometry[] = [];
-            for (const side of [-1, 1]) {
-              accentParts.push(
-                transformed(new THREE.BoxGeometry(0.024, barThick * 1.04, barDepth * 1.06), side * (barLen * 0.5), -(barThick * 0.5 + 0.012), 0),
-                transformed(new THREE.BoxGeometry(0.04, 0.016, barDepth * 1.25), side * (barLen * 0.36), -0.008, 0)
-              );
-            }
-            for (let i = 0; i <= cellCount; i++) {
-              const bx = -barLen * 0.5 + 0.03 + i * cellW;
-              accentParts.push(
-                transformed(new THREE.BoxGeometry(0.01, 0.016, barDepth * 0.88), bx, -(barThick + 0.006), 0)
-              );
-            }
-            return mergeParts(accentParts);
-          },
+        });
+
+        for (let i = 0; i < cellCount; i++) {
+          const idx = spec.pixelReverse ? cellCount - 1 - i : i;
+          const pm = new THREE.MeshBasicMaterial({
+            color: 0x0e1420,
+            toneMapped: false,
+          });
+          pixelMaterials.push(pm);
+          const cy = -(0.04 + (idx + 0.5) * segLen);
+          const localMat = new THREE.Matrix4().makeTranslation(0, cy, 0);
+          pendingParts.push({
+            batchKey: `${dimsKey}:tubeCell`,
+            node: headGroup,
+            material: this.instancedPixelMat,
+            localMatrix: localMat,
+            colorKind: 'pixel',
+            pixelIndex: i,
+            buildGeo: () => new THREE.CylinderGeometry(tubeRadius, tubeRadius, segLen * 0.94, 12),
+          });
         }
-      );
 
-      for (let i = 0; i < cellCount; i++) {
-        const pm = new THREE.MeshBasicMaterial({
-          color: 0x0e1420,
-          toneMapped: false,
-        });
-        pixelMaterials.push(pm);
-        const cx = -barLen * 0.5 + 0.03 + (i + 0.5) * cellW;
-        const localMat = new THREE.Matrix4().makeRotationX(Math.PI * 0.5);
-        localMat.setPosition(cx, -(barThick + 0.012), 0);
+        lensRadiusM = tubeRadius * 1.4;
+        beamAnchor.position.set(0, -tubeLen * 0.5, 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+        bbMinX = -(tubeRadius + 0.03);
+        bbMaxX = tubeRadius + 0.03;
+        bbMinY = -(tubeLen + 0.02);
+        bbMaxY = 0.02;
+        bbMinZ = -(tubeRadius + 0.03);
+        bbMaxZ = tubeRadius + 0.03;
+      } else if (shape === 'ring') {
+        // Multi-cell halo / uplight ring
+        const outerR = Math.max(0.10, (phys?.widthM ?? 0.24) * 0.5);
+        const bodyH = Math.max(0.06, phys?.depthM ?? 0.11);
+        const ringR = outerR * 0.72;
+        const cellR = Math.max(0.012, Math.min(outerR * 0.22, (Math.PI * ringR) / Math.max(cellCount, 6) * 0.8));
+        const dimsKey = `pixelring_${cellCount}_${outerR.toFixed(3)}_${bodyH.toFixed(3)}`;
+
         pendingParts.push({
-          batchKey: `${dimsKey}:pixelCell`,
+          batchKey: `${dimsKey}:chassis`,
           node: headGroup,
-          material: this.instancedPixelMat,
-          localMatrix: localMat,
-          colorKind: 'pixel',
-          pixelIndex: i,
+          material: this.chassisMat,
           buildGeo: () =>
-            new THREE.PlaneGeometry(cellW * 0.82, barDepth * 0.72),
+            transformed(new THREE.CylinderGeometry(outerR, outerR * 0.94, bodyH, 16), 0, -(bodyH * 0.5 + 0.01), 0),
         });
+
+        for (let i = 0; i < cellCount; i++) {
+          const idx = spec.pixelReverse ? cellCount - 1 - i : i;
+          const pm = new THREE.MeshBasicMaterial({
+            color: 0x0e1420,
+            toneMapped: false,
+          });
+          pixelMaterials.push(pm);
+          const a = -Math.PI * 0.5 + (idx / cellCount) * Math.PI * 2;
+          const localMat = new THREE.Matrix4().makeTranslation(
+            Math.cos(a) * ringR,
+            -(bodyH + 0.014),
+            Math.sin(a) * ringR
+          );
+          pendingParts.push({
+            batchKey: `${dimsKey}:ringCell`,
+            node: headGroup,
+            material: this.instancedPixelMat,
+            localMatrix: localMat,
+            colorKind: 'pixel',
+            pixelIndex: i,
+            buildGeo: () => new THREE.CylinderGeometry(cellR, cellR * 0.9, 0.008, 10),
+          });
+        }
+
+        lensRadiusM = outerR * 0.85;
+        beamAnchor.position.set(0, -(bodyH + 0.02), 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+        bbMinX = -(outerR + 0.03);
+        bbMaxX = outerR + 0.03;
+        bbMinY = -(bodyH + 0.03);
+        bbMaxY = 0.02;
+        bbMinZ = -(outerR + 0.03);
+        bbMaxZ = outerR + 0.03;
+      } else if (shape === 'grid') {
+        // 2D LED matrix panel (cols x rows)
+        const cols = spec.pixelCols && spec.pixelCols > 0 ? spec.pixelCols : Math.ceil(Math.sqrt(cellCount));
+        const rows = spec.pixelRows && spec.pixelRows > 0 ? spec.pixelRows : Math.ceil(cellCount / cols);
+        const panelW = Math.max(0.24, phys?.widthM ?? 0.52);
+        const panelD = Math.max(0.24, phys?.heightM ?? 0.52);
+        const panelThick = Math.max(0.06, phys?.depthM ?? 0.09);
+        const cellW = (panelW - 0.06) / cols;
+        const cellD = (panelD - 0.06) / rows;
+        const dimsKey = `pixelgrid_${cols}x${rows}_${panelW.toFixed(3)}_${panelD.toFixed(3)}`;
+
+        pendingParts.push({
+          batchKey: `${dimsKey}:chassis`,
+          node: headGroup,
+          material: this.chassisMat,
+          buildGeo: () =>
+            transformed(new THREE.BoxGeometry(panelW, panelThick, panelD), 0, -(panelThick * 0.5 + 0.012), 0),
+        });
+
+        for (let i = 0; i < cellCount; i++) {
+          const idx = spec.pixelReverse ? cellCount - 1 - i : i;
+          const row = Math.floor(idx / cols);
+          let col = idx % cols;
+          if (spec.pixelSerpentine && row % 2 === 1) col = cols - 1 - col;
+          const pm = new THREE.MeshBasicMaterial({
+            color: 0x0e1420,
+            toneMapped: false,
+          });
+          pixelMaterials.push(pm);
+          const cx = -panelW * 0.5 + 0.03 + (col + 0.5) * cellW;
+          const cz = -panelD * 0.5 + 0.03 + (row + 0.5) * cellD;
+          const localMat = new THREE.Matrix4().makeRotationX(Math.PI * 0.5);
+          localMat.setPosition(cx, -(panelThick + 0.014), cz);
+          pendingParts.push({
+            batchKey: `${dimsKey}:gridCell`,
+            node: headGroup,
+            material: this.instancedPixelMat,
+            localMatrix: localMat,
+            colorKind: 'pixel',
+            pixelIndex: i,
+            buildGeo: () => new THREE.PlaneGeometry(cellW * 0.82, cellD * 0.82),
+          });
+        }
+
+        lensRadiusM = Math.max(panelW, panelD) * 0.45;
+        beamAnchor.position.set(0, -(panelThick + 0.02), 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+        bbMinX = -(panelW * 0.5 + 0.03);
+        bbMaxX = panelW * 0.5 + 0.03;
+        bbMinY = -(panelThick + 0.03);
+        bbMaxY = 0.02;
+        bbMinZ = -(panelD * 0.5 + 0.03);
+        bbMaxZ = panelD * 0.5 + 0.03;
+      } else {
+        const barLen = phys?.widthM ?? 1.08;
+        const barThick = phys?.depthM ?? 0.1;
+        const barDepth = phys?.heightM ?? 0.1;
+        const cellW = (barLen - 0.06) / cellCount;
+        const dimsKey = `pixelbar_${cellCount}_${barLen.toFixed(3)}_${barThick.toFixed(3)}_${barDepth.toFixed(3)}`;
+
+        pendingParts.push(
+          {
+            batchKey: `${dimsKey}:chassis`,
+            node: headGroup,
+            material: this.chassisMat,
+            buildGeo: () =>
+              mergeParts([
+                transformed(new THREE.BoxGeometry(barLen, barThick * 0.88, barDepth), 0, -(barThick * 0.44 + 0.012), 0),
+              ]),
+          },
+          {
+            batchKey: `${dimsKey}:accent`,
+            node: headGroup,
+            material: this.accentMat,
+            buildGeo: () => {
+              const accentParts: THREE.BufferGeometry[] = [];
+              for (const side of [-1, 1]) {
+                accentParts.push(
+                  transformed(new THREE.BoxGeometry(0.024, barThick * 1.04, barDepth * 1.06), side * (barLen * 0.5), -(barThick * 0.5 + 0.012), 0),
+                  transformed(new THREE.BoxGeometry(0.04, 0.016, barDepth * 1.25), side * (barLen * 0.36), -0.008, 0)
+                );
+              }
+              for (let i = 0; i <= cellCount; i++) {
+                const bx = -barLen * 0.5 + 0.03 + i * cellW;
+                accentParts.push(
+                  transformed(new THREE.BoxGeometry(0.01, 0.016, barDepth * 0.88), bx, -(barThick + 0.006), 0)
+                );
+              }
+              return mergeParts(accentParts);
+            },
+          }
+        );
+
+        for (let i = 0; i < cellCount; i++) {
+          const idx = spec.pixelReverse ? cellCount - 1 - i : i;
+          const pm = new THREE.MeshBasicMaterial({
+            color: 0x0e1420,
+            toneMapped: false,
+          });
+          pixelMaterials.push(pm);
+          const cx = -barLen * 0.5 + 0.03 + (idx + 0.5) * cellW;
+          const localMat = new THREE.Matrix4().makeRotationX(Math.PI * 0.5);
+          localMat.setPosition(cx, -(barThick + 0.012), 0);
+          pendingParts.push({
+            batchKey: `${dimsKey}:pixelCell`,
+            node: headGroup,
+            material: this.instancedPixelMat,
+            localMatrix: localMat,
+            colorKind: 'pixel',
+            pixelIndex: i,
+            buildGeo: () =>
+              new THREE.PlaneGeometry(cellW * 0.82, barDepth * 0.72),
+          });
+        }
+
+        lensRadiusM = Math.max(barThick, barDepth) * 0.6;
+        beamAnchor.position.set(0, -(barThick + 0.018), 0);
+        beamAnchor.rotation.x = Math.PI * 0.5;
+
+        bbMinX = -(barLen * 0.5 + 0.03);
+        bbMaxX = barLen * 0.5 + 0.03;
+        bbMinY = -(barThick + 0.03);
+        bbMaxY = 0.02;
+        bbMinZ = -(barDepth * 0.5 + 0.03);
+        bbMaxZ = barDepth * 0.5 + 0.03;
       }
-
-      lensRadiusM = Math.max(barThick, barDepth) * 0.6;
-      beamAnchor.position.set(0, -(barThick + 0.018), 0);
-      beamAnchor.rotation.x = Math.PI * 0.5;
-
-      bbMinX = -(barLen * 0.5 + 0.03);
-      bbMaxX = barLen * 0.5 + 0.03;
-      bbMinY = -(barThick + 0.03);
-      bbMaxY = 0.02;
-      bbMinZ = -(barDepth * 0.5 + 0.03);
-      bbMaxZ = barDepth * 0.5 + 0.03;
     }
 
     // Crisp front arrow indicator along local +Z (shown in Setup mode)

@@ -39,6 +39,7 @@ class VizStream {
     this.gdtf,
     this.network,
     this.parkedIds,
+    this.pixelLayouts,
     VizInputSettings input = const VizInputSettings(),
   }) : _show = show,
        _player = player,
@@ -56,6 +57,7 @@ class VizStream {
   final VizGdtfStore? gdtf;
   final VizNetworkInput? network;
   final Set<String> Function()? parkedIds;
+  final Map<String, PixelFixtureLayout> Function()? pixelLayouts;
   final ShowEnv Function() _show;
   final SxPlayer? Function() _player;
   final void Function() _touch;
@@ -78,6 +80,9 @@ class VizStream {
   VizInputSettings _input;
   VizInputMode? _networkMode;
   bool _inputChanged = false;
+
+  /// The pixel map was saved: send viewers a fresh scene with the new cell layout.
+  bool _pixelsChanged = false;
   double? _clockOffset;
   int _nextPatchCheck = 0, _generation = 0, _sequence = 0, _storeGeneration = -1;
   bool _sampling = false;
@@ -138,6 +143,9 @@ class VizStream {
     _blindDecoder = null;
   }
 
+  /// Resends the scene on the next tick, after the pixel map was saved or reset.
+  void pixelMapChanged() => _pixelsChanged = true;
+
   /// Applies input settings without opening an output or touching a show.
   Future<void> setInput(VizInputSettings settings) async {
     _input = settings;
@@ -157,7 +165,7 @@ class VizStream {
         ? venue?.rigs.where((rig) => rig.patchBinding == patch.binding).firstOrNull ?? venue?.rigs.firstOrNull
         : venue?.rigs.where((rig) => rig.id == selection.rigId).firstOrNull;
     if (selection.rigId != null && rig == null) throw ToolError('Rig not found in this venue.');
-    return VizScene(patch, venue, rig, _generation);
+    return VizScene(patch, venue, rig, _generation, pixelLayouts: pixelLayouts?.call() ?? const {});
   }
 
   VizPatch _readPatch() {
@@ -373,7 +381,8 @@ class VizStream {
       }
     }
     final sourceChanged = _networkMode != networkMode || _inputChanged;
-    if (!playerChanged && !patchChanged && !sourceChanged && _storeGeneration == venues.generation) return;
+    if (!playerChanged && !patchChanged && !sourceChanged && !_pixelsChanged && _storeGeneration == venues.generation) return;
+    _pixelsChanged = false;
     if (playerChanged || sourceChanged) _clockOffset = null;
     if (patchReplaced) clearBlind();
     _networkMode = networkMode;

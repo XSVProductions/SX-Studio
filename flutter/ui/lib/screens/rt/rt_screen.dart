@@ -7,6 +7,7 @@ import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
 import '../rig/rig_widgets.dart';
 import '../rig/room_grid.dart';
+import 'load_in_card.dart';
 
 /// Rig Test: which 140 hangs where tonight. RIG ID lights every 140 in its
 /// own look, the user taps each truss spot and picks the look seen there, or
@@ -263,6 +264,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
             ],
           ),
         ),
+        const LoadInCard(),
       ],
     );
   }

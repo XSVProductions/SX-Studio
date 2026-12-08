@@ -60,6 +60,7 @@ export type FixtureCategory =
   | 'uplight'
   | 'strobe'
   | 'pixel_bar';
+export type PixelShapeKind = 'bar' | 'tube' | 'ring' | 'grid';
 export type ColorMixerKind = 'none' | 'rgb' | 'cmy';
 export type OpticsSourceKind = 'verified' | 'ofl' | 'fallback';
 
@@ -133,6 +134,9 @@ export interface ProtocolFixtureModel {
   castsShadow: boolean;
   throwsLight: boolean;
   pixelCount: number;
+  pixelShape?: PixelShapeKind;
+  pixelCols?: number;
+  pixelRows?: number;
   mixer: ColorMixerKind;
   source: OpticsSourceKind;
   wheel1: WheelAppearance[];
@@ -160,6 +164,11 @@ export interface ProtocolFixturePlacement {
   rotation: Quaternion;
   placement: 'placed' | 'approximate' | 'needsReview';
   visible: boolean;
+  pixelShape?: PixelShapeKind;
+  pixelCols?: number;
+  pixelRows?: number;
+  pixelSerpentine?: boolean;
+  pixelReverse?: boolean;
 }
 
 export interface ProtocolCameraSpec {
@@ -777,6 +786,11 @@ export interface FixtureSpec {
   hiddenByRig?: boolean;
   locked?: boolean;
   pixelCount?: number;
+  pixelShape?: PixelShapeKind;
+  pixelCols?: number;
+  pixelRows?: number;
+  pixelSerpentine?: boolean;
+  pixelReverse?: boolean;
   physical?: FixturePhysicalSpec;
   gdtfGeometry?: ProtocolGdtfGeometryNode | null;
 }
@@ -977,6 +991,11 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       throwsLight: model?.throwsLight ?? true,
       hiddenByRig: f.visible === false,
       pixelCount: model?.pixelCount ?? 1,
+      pixelShape: f.pixelShape ?? model?.pixelShape,
+      pixelCols: f.pixelCols ?? model?.pixelCols,
+      pixelRows: f.pixelRows ?? model?.pixelRows,
+      pixelSerpentine: f.pixelSerpentine,
+      pixelReverse: f.pixelReverse,
       physical:
         model && Array.isArray(model.size) && model.size.length >= 3
           ? {
@@ -1125,6 +1144,8 @@ export const BINARY_PROTOCOL_VERSION = 1;
 export const BINARY_HEADER_BYTES = 32;
 export const BINARY_FIXTURE_BYTES = 64;
 export const BINARY_MAX_FIXTURES = 8192;
+export const BINARY_MAX_PIXELS_PER_FIXTURE = 256;
+export const HEADER_FLAG_PIXELS = 1;
 export const WHEEL_NONE_ID = 65535;
 
 export const FLAG_USABLE_DMX = 1 << 0;
@@ -1179,6 +1200,7 @@ export interface BinaryFixtureRecord {
   iris?: number;
   frost?: number;
   beamEdge?: number;
+  pixels?: Vec3[];
 }
 
 export interface DecodedBinarySnapshot {
@@ -1209,10 +1231,13 @@ export function parseBinaryFrameHeader(
   const patchRevision = view.getUint32(26, true);
   const stride = view.getUint16(30, true);
 
+  const baseBytes = BINARY_HEADER_BYTES + fixtureCount * stride;
+  const hasPixels = (flags & HEADER_FLAG_PIXELS) !== 0;
   if (
     stride !== BINARY_FIXTURE_BYTES ||
     fixtureCount > BINARY_MAX_FIXTURES ||
-    buffer.byteLength !== BINARY_HEADER_BYTES + fixtureCount * stride
+    (!hasPixels && buffer.byteLength !== baseBytes) ||
+    (hasPixels && buffer.byteLength < baseBytes + 2)
   ) {
     return null;
   }
@@ -1289,6 +1314,38 @@ export function decodeBinarySnapshot(
     };
   }
 
+  if ((header.flags & HEADER_FLAG_PIXELS) !== 0) {
+    let cursor = BINARY_HEADER_BYTES + header.fixtureCount * BINARY_FIXTURE_BYTES;
+    if (cursor + 2 > buffer.byteLength) return null;
+    const entryCount = view.getUint16(cursor, true);
+    cursor += 2;
+    for (let e = 0; e < entryCount; e++) {
+      if (cursor + 4 > buffer.byteLength) return null;
+      const slotIndex = view.getUint16(cursor, true);
+      const cellCount = view.getUint16(cursor + 2, true);
+      cursor += 4;
+      if (
+        slotIndex >= header.fixtureCount ||
+        cellCount < 1 ||
+        cellCount > BINARY_MAX_PIXELS_PER_FIXTURE ||
+        cursor + cellCount * 3 > buffer.byteLength
+      ) {
+        return null;
+      }
+      const pixels: Vec3[] = new Array(cellCount);
+      for (let c = 0; c < cellCount; c++) {
+        pixels[c] = [
+          view.getUint8(cursor) / 255,
+          view.getUint8(cursor + 1) / 255,
+          view.getUint8(cursor + 2) / 255,
+        ];
+        cursor += 3;
+      }
+      records[slotIndex].pixels = pixels;
+    }
+    if (cursor !== buffer.byteLength) return null;
+  }
+
   return { header, records };
 }
 
@@ -1296,13 +1353,30 @@ export function encodeBinarySnapshot(
   header: Omit<BinaryFrameHeader, 'fixtureCount' | 'stride' | 'version'>,
   records: Omit<BinaryFixtureRecord, 'slotIndex'>[]
 ): ArrayBuffer {
-  const buf = new ArrayBuffer(
-    BINARY_HEADER_BYTES + records.length * BINARY_FIXTURE_BYTES
-  );
+  const pixelEntries: Array<{ slotIndex: number; pixels: Vec3[] }> = [];
+  let tailBytes = 0;
+  for (let i = 0; i < records.length; i++) {
+    const px = records[i].pixels;
+    if (px && px.length >= 2) {
+      const clamped = px.slice(0, BINARY_MAX_PIXELS_PER_FIXTURE);
+      pixelEntries.push({ slotIndex: i, pixels: clamped });
+      tailBytes += 4 + clamped.length * 3;
+    }
+  }
+  const hasPixels = pixelEntries.length > 0;
+  const totalBytes =
+    BINARY_HEADER_BYTES +
+    records.length * BINARY_FIXTURE_BYTES +
+    (hasPixels ? 2 + tailBytes : 0);
+  const buf = new ArrayBuffer(totalBytes);
   const view = new DataView(buf);
   view.setUint32(0, BINARY_FRAME_MAGIC, true);
   view.setUint16(4, BINARY_PROTOCOL_VERSION, true);
-  view.setUint16(6, header.flags, true);
+  view.setUint16(
+    6,
+    hasPixels ? header.flags | HEADER_FLAG_PIXELS : header.flags & ~HEADER_FLAG_PIXELS,
+    true
+  );
   view.setUint32(8, header.sequence, true);
   view.setFloat64(12, header.clockMs, true);
   view.setUint16(20, records.length, true);
@@ -1364,6 +1438,21 @@ export function encodeBinarySnapshot(
     view.setFloat32(off + 52, r.strobeRateHz, true);
     view.setFloat32(off + 56, r.openDuty, true);
     view.setUint32(off + 60, r.shutterAnchorMs, true);
+  }
+  if (hasPixels) {
+    let cursor = BINARY_HEADER_BYTES + records.length * BINARY_FIXTURE_BYTES;
+    view.setUint16(cursor, pixelEntries.length, true);
+    cursor += 2;
+    for (const entry of pixelEntries) {
+      view.setUint16(cursor, entry.slotIndex, true);
+      view.setUint16(cursor + 2, entry.pixels.length, true);
+      cursor += 4;
+      for (const rgb of entry.pixels) {
+        view.setUint8(cursor++, Math.round(clamp01(rgb[0]) * 255));
+        view.setUint8(cursor++, Math.round(clamp01(rgb[1]) * 255));
+        view.setUint8(cursor++, Math.round(clamp01(rgb[2]) * 255));
+      }
+    }
   }
   return buf;
 }
@@ -1507,5 +1596,6 @@ export function resolveFixtureRecordToState(
     shutterMode: rec.shutterMode,
     openDuty: duty,
     shutterAnchorMs: rec.shutterAnchorMs,
+    ...(rec.pixels ? { pixels: rec.pixels } : {}),
   };
 }

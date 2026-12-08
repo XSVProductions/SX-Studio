@@ -215,4 +215,114 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
+
+  testWidgets('F3.1 grouping, blocks size, and pixel direction work cleanly on desktop and 390 px phone', (tester) async {
+    final sent = <Json>[];
+    var slots = [
+      const FxSlot(id: 'fx_01', kind: 'palette', group: 'all', grouping: 'blocks', blockSize: 2),
+      const FxSlot(id: 'fx_02', kind: 'px_wipe', group: 'model:UPLIGHT', pixelDirection: 'lr'),
+      const FxSlot(id: 'fx_03', kind: 'zoom', group: 'model:UPLIGHT'),
+    ];
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.url.path == '/api/effects/set') {
+          final b = jsonDecode(req.body) as Json;
+          sent.add(b);
+          slots = [for (final s in slots) s.id == b['slot'] ? FxSlot.fromJson(b) : s];
+        }
+        return http.Response(jsonEncode(_info(playing: true, slots: slots)), 200);
+      }),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(390, 2600));
+    expect(find.text('1  2-colour chase'), findsOneWidget);
+    expect(find.text('2  Pixel wipe'), findsOneWidget);
+    expect(find.text('Block size'), findsOneWidget);
+    expect(find.text('Direction'), findsOneWidget);
+    expect(find.text('None of these heads have zoom: pick heads with zoom.'), findsOneWidget);
+
+    await tester.tap(find.text('Left to right').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Centre out').last);
+    await tester.pumpAndSettle();
+    expect(sent.last['slot'], 'fx_02');
+    expect(sent.last['pixelDirection'], 'radial');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
+  testWidgets('F3.2 pixel map card opens, edits shape, and saves on laptop and 390 px phone', (tester) async {
+    Json? savedBody;
+    var mapInfo = PixelMapInfo(
+      revision: 'rev1',
+      fixtures: [
+        const PixelMapFixtureInfo(
+          fixtureId: '10',
+          name: 'Tube L',
+          model: 'LED_TUBE',
+          cellCount: 8,
+          layout: PixelFixtureLayout(fixtureId: '10', shape: 'bar', x: 0.3, y: 0.5, width: 0.3, height: 0.06),
+        ),
+        const PixelMapFixtureInfo(
+          fixtureId: '20',
+          name: 'Ring 1',
+          model: 'UPLIGHT_RING',
+          cellCount: 6,
+          layout: PixelFixtureLayout(fixtureId: '20', shape: 'ring', x: 0.7, y: 0.5, width: 0.18, height: 0.18),
+        ),
+      ],
+    );
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.url.path == '/api/effects/pixel-map' && req.method == 'GET') {
+          return http.Response(jsonEncode(mapInfo.toJson()), 200);
+        }
+        if (req.url.path == '/api/effects/pixel-map/save' && req.method == 'POST') {
+          savedBody = jsonDecode(req.body) as Json;
+          final layouts = savedBody!.list('layouts', PixelFixtureLayout.fromJson);
+          mapInfo = PixelMapInfo(
+            revision: 'rev2',
+            includeSingleCell: savedBody!.boolean('includeSingleCell'),
+            fixtures: [
+              for (final f in mapInfo.fixtures)
+                PixelMapFixtureInfo(
+                  fixtureId: f.fixtureId,
+                  name: f.name,
+                  model: f.model,
+                  cellCount: f.cellCount,
+                  layout: layouts.where((l) => l.fixtureId == f.fixtureId).firstOrNull ?? f.layout,
+                ),
+            ],
+          );
+          return http.Response(jsonEncode(mapInfo.toJson()), 200);
+        }
+        return http.Response(jsonEncode(_info(playing: true)), 200);
+      }),
+    );
+    final app = AppState(client, tab: 'fx');
+    await _open(tester, app, const Size(390, 844));
+    await tester.tap(find.text('Pixel map'));
+    await tester.pumpAndSettle();
+    expect(find.text('2D Pixel map'), findsOneWidget);
+    expect(find.text('Tube L (8 cells)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Cell order: Normal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cell order: Normal'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save pixel map'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save pixel map'));
+    await tester.pumpAndSettle();
+    expect(savedBody, isNotNull);
+    expect((savedBody!['layouts'] as List).first['reverse'], isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
 }

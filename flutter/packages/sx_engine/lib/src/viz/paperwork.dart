@@ -11,7 +11,7 @@ const _ink = '#172330', _secondary = '#475566', _rule = '#AAB5BE', _wash = '#EDF
 const _noTruss = 'No truss assignment';
 
 /// Builds a landscape PDF from the same fixture and venue scene used by 3D View.
-Uint8List vizPaperwork(VizScene scene, Map<String, VizPaperRating> ratings) {
+Uint8List vizPaperwork(VizScene scene, Map<String, VizPaperRating> ratings, {VizPaperPower? power}) {
   final data = scene.toJson().obj('scene');
   final room = VizRoom.fromJson(data.obj('room'));
   final fixtureRows = data.list('fixtures', (row) => row);
@@ -19,10 +19,10 @@ Uint8List vizPaperwork(VizScene scene, Map<String, VizPaperRating> ratings) {
   final structures = data.list('structures', _Structure.read);
   final trusses = <String, _TrussLoad>{
     for (final structure in structures)
-      if (structure.kind == 'truss') structure.id: _TrussLoad(structure.name),
+      if (structure.kind == 'truss') structure.id: _TrussLoad(structure.id, structure.name),
   };
   final parents = {for (final structure in scene.venue?.structures ?? const <VizStructure>[]) structure.id: structure.parentId};
-  final unassigned = _TrussLoad(_noTruss);
+  final unassigned = _TrussLoad(vizPaperFloor, _noTruss);
   final counts = <String, int>{};
   for (final slot in scene.patch.slots) {
     counts.update(slot.id.fixtureId, (n) => n + 1, ifAbsent: () => 1);
@@ -78,7 +78,9 @@ Uint8List vizPaperwork(VizScene scene, Map<String, VizPaperRating> ratings) {
   final rig = scene.rig?.name ?? 'Current patch';
   final patchPages = _pageCount(fixtures.length);
   final loadPages = _pageCount(loads.length);
-  final pages = 1 + patchPages + loadPages;
+  final circuits = power == null ? const <_Circuit>[] : _circuits(loads, power);
+  final circuitPages = power == null ? 0 : _pageCount(circuits.length);
+  final pages = 1 + patchPages + loadPages + circuitPages;
   document.page(_width, _height, (page) {
     _header(page, title, rig, 'Top view plot', 1, pages);
     _plot(page, room, structures, fixtures);
@@ -121,7 +123,83 @@ Uint8List vizPaperwork(VizScene scene, Map<String, VizPaperRating> ratings) {
       _text(page, 'Missing ratings are counted separately.', _margin, 56, 9, color: _secondary);
     });
   }
+  for (var i = 0; i < circuitPages; i++) {
+    final p = power!, limit = p.breakerAmps * vizPaperCircuitLimit;
+    document.page(_width, _height, (page) {
+      _header(page, title, rig, 'Circuits and amps', 2 + patchPages + loadPages + i, pages);
+      _table(page, _circuitColumns, [
+        for (final c in circuits.skip(i * _rowsPerPage).take(_rowsPerPage))
+          [
+            c.name,
+            c.on.join(', '),
+            '${c.count}',
+            _rating(c.watts),
+            (c.watts / p.volts).toStringAsFixed(1),
+            '${(c.watts / p.volts / p.breakerAmps * 100).round()}',
+            c.note(p),
+          ],
+      ], empty: 'No active fixtures in this rig.');
+      _text(
+        page,
+        'Amps are known watts at ${p.volts} V. Keep each ${p.breakerAmps} A circuit under ${limit.toStringAsFixed(1)} A (80 percent).',
+        _margin,
+        69,
+        9,
+        color: _secondary,
+      );
+      _text(page, 'Fixtures with no power rating are not in the amps. Check them on the patch sheet.', _margin, 56, 9, color: _secondary);
+    });
+  }
   return document.build();
+}
+
+/// Validates the mains, breaker and circuit names entered for this print
+/// run. Null when the request has none.
+VizPaperPower? vizPaperPower(Json? json) {
+  if (json == null) return null;
+  final volts = json['volts'], amps = json['breakerAmps'];
+  if (volts is! int || volts < 90 || volts > 260) throw const FormatException('The mains voltage has to be between 90 and 260 V.');
+  if (amps is! int || amps < 5 || amps > 63) throw const FormatException('A breaker has to be between 5 and 63 A.');
+  final circuits = <String, String>{};
+  for (final MapEntry(:key, :value) in json.obj('circuits').entries) {
+    if (value is! String) throw const FormatException('A circuit name has to be text.');
+    final name = value.trim();
+    if (name.length > 24) throw const FormatException('A circuit name can be 24 letters at most.');
+    if (name.isNotEmpty) circuits[key] = name;
+  }
+  return (volts: volts, breakerAmps: amps, circuits: circuits);
+}
+
+/// Adds up each circuit: trusses named alike share one. Empty trusses are left out.
+List<_Circuit> _circuits(List<_TrussLoad> loads, VizPaperPower power) {
+  final byName = <String, _Circuit>{};
+  for (final load in loads) {
+    if (load.count == 0) continue;
+    final name = power.circuits[load.id] ?? (load.id == vizPaperFloor ? 'Floor' : load.name);
+    final c = byName.putIfAbsent(name.toLowerCase(), () => _Circuit(name));
+    c.on.add(load.id == vizPaperFloor ? 'No truss' : load.name);
+    c.count += load.count;
+    c.watts += load.knownWatts ?? 0;
+    c.missing += load.missingWatts;
+  }
+  return byName.values.toList();
+}
+
+class _Circuit {
+  _Circuit(this.name);
+
+  final String name;
+  final on = <String>[];
+  var count = 0, missing = 0;
+  var watts = 0.0;
+
+  String note(VizPaperPower p) {
+    final amps = watts / p.volts;
+    if (amps > p.breakerAmps) return 'Over the breaker';
+    if (amps > p.breakerAmps * vizPaperCircuitLimit) return 'Over 80 percent';
+    if (missing > 0) return '$missing not rated';
+    return '';
+  }
 }
 
 /// Validates per-model weights and power entered for this print run.
@@ -159,9 +237,9 @@ class _PaperFixture {
 }
 
 class _TrussLoad {
-  _TrussLoad(this.name);
+  _TrussLoad(this.id, this.name);
 
-  final String name;
+  final String id, name;
   var count = 0, missingKg = 0, missingWatts = 0;
   double? knownKg, knownWatts;
 
@@ -209,6 +287,7 @@ const _patchColumns = [
   ('Weight kg', 62.0),
   ('Power W', 63.0),
 ];
+const _circuitColumns = [('Circuit', 140.0), ('Trusses', 220.0), ('Fixtures', 66.0), ('Known W', 78.0), ('Amps', 66.0), ('Load pct', 74.0), ('Note', 113.0)];
 const _loadColumns = [('Truss', 275.0), ('Fixtures', 78.0), ('Known kg', 102.0), ('Missing weight', 98.0), ('Known W', 101.0), ('Missing power', 102.0)];
 
 String _rating(double? value) {

@@ -216,6 +216,7 @@ class PlayerCore {
 
   // ---------------------------------------------------------------- the beat
   double _bpm = 120, _lastTick = 0, _extAt = -1e9, _lastB = 0;
+  double _audioLevel = 0.0, _lastAudioAt = -1e9;
   int _beatN = 0;
   String _bpmSrc = 'manual';
   final _taps = <double>[];
@@ -632,7 +633,17 @@ class PlayerCore {
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
     presetLayers.apply(o, now);
-    if (fx) applyEffects(o, fxBeat, _fxRig, _fx, protectedColours: presetLayers.paletteChannels, parkedIds: gigSafety.parkedIds);
+    if (fx) {
+      applyEffects(
+        o,
+        fxBeat,
+        _fxRig,
+        _fx,
+        protectedColours: presetLayers.paletteChannels,
+        parkedIds: gigSafety.parkedIds,
+        audioLevel: (now - _lastAudioAt) <= 1500.0 ? _audioLevel : null,
+      );
+    }
     if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
@@ -1237,6 +1248,10 @@ class PlayerCore {
           );
         case AudioLevelCommand(:final levelDb):
           gigSafety.onAudioLevel(levelDb, now);
+          final norm = ((levelDb + 55.0) / 47.0).clamp(0.0, 1.0);
+          final alpha = norm > _audioLevel ? 0.65 : 0.25;
+          _audioLevel = _audioLevel + (norm - _audioLevel) * alpha;
+          _lastAudioAt = now;
       }
     } on Exception catch (e) {
       lastError = errorText(e);

@@ -235,6 +235,8 @@ class _RemoteRowState extends State<RemoteRow> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    // An SX Studio project plays its own scenes: there is no ShowXpress remote.
+    if (app.standalone) return const SizedBox.shrink();
     final r = _r, sets = widget.sets;
 
     var text = '';

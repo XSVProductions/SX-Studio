@@ -104,11 +104,11 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
 
   String _hint(AppState app, RtPreview? d) {
     if (d == null) return '';
-    if (app.sxOpen) return 'ShowXpress is open. A save waits until it closes (it rewrites the 2D view when it closes).';
+    if (app.sxBlocks) return 'ShowXpress is open. A save waits until it closes (it rewrites the 2D view when it closes).';
     final n = _placed(d).length, f = _free.length;
     if (n == 0 && f == 0) return 'Put at least one mover on a truss or the grid.';
     final where = [if (n > 0) '$n on trusses', if (f > 0) '$f elsewhere on the grid'].join(', ');
-    return '$where. The 140 positions in the 2D view change${_rig ? ", plus Tonight's Rig and SKIP FLASH" : ''}. The BEAT scenes and the ShowXpress 3D view follow where the heads are.';
+    return '$where. The 140 positions in the 2D view change${_rig ? ", plus Tonight's Rig and SKIP FLASH" : ''}. The BEAT scenes and the ${app.standalone ? '' : 'ShowXpress '}3D view follow where the heads are.';
   }
 
   Future<void> _pick(RtPreview d, RtSlot slot) async {
@@ -206,9 +206,10 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                     children: [
                       TextSpan(text: '1. ', style: b),
                       TextSpan(text: 'RIG ID', style: b),
-                      const TextSpan(
-                        text:
-                            ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
+                      TextSpan(
+                        text: AppScope.of(context).standalone
+                            ? ' plays from the SETUP page in the SX Player. Every 140 lights in its own look (key below). '
+                            : ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
                       ),
                       TextSpan(text: '2. ', style: b),
                       const TextSpan(
@@ -216,7 +217,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                             'Tap each truss spot and pick the look you see on that head. A head somewhere else (a third on a tower, the stage, a video wall): drag it on the 2D view grid. ',
                       ),
                       TextSpan(text: '3. ', style: b),
-                      const TextSpan(text: 'Close ShowXpress (save first) and press '),
+                      TextSpan(text: AppScope.of(context).standalone ? 'Press ' : 'Close ShowXpress (save first) and press '),
                       TextSpan(text: 'Save to 2D view', style: b),
                       const TextSpan(text: '.'),
                     ],

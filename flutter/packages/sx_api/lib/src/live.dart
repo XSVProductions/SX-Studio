@@ -39,6 +39,7 @@ class LiveHead {
     required this.deg,
     required this.rp,
     required this.rt,
+    this.more = const [],
   });
 
   factory LiveHead.fromJson(Json j) {
@@ -71,6 +72,7 @@ class LiveHead {
       deg: _pt(j, 'deg'),
       rp: j.boolean('rp'),
       rt: j.boolean('rt'),
+      more: _corners(j['more']) ?? const [],
     );
   }
 
@@ -119,6 +121,10 @@ class LiveHead {
   final bool rp;
   final bool rt;
 
+  /// Four-corner mode: the front-right, back-right and back-left corners
+  /// saved with this step 2 aim, or empty when the head uses one corner.
+  final List<PanTilt> more;
+
   Json toJson() => {
     'id': id,
     'label': label,
@@ -143,6 +149,7 @@ class LiveHead {
     'deg': _ptJson(deg),
     'rp': rp,
     'rt': rt,
+    if (more.isNotEmpty) 'more': [for (final p in more) _ptJson(p)],
   };
 }
 
@@ -208,16 +215,35 @@ class LiveStart {
 
 /// One head's new aims from the live aim screen. Null leaves that step as it is.
 class LiveAim {
-  const LiveAim({this.c, this.k});
+  const LiveAim({this.c, this.k, this.more, this.oneCorner = false});
 
   /// Reads one entry of `aims` the way the old tool does: a step counts only
   /// when it is two whole numbers from 0 to 65535.
-  factory LiveAim.fromJson(Json j) => LiveAim(c: _ok16(j['c']), k: _ok16(j['k']));
+  factory LiveAim.fromJson(Json j) => LiveAim(c: _ok16(j['c']), k: _ok16(j['k']), more: _corners(j['more']), oneCorner: j['one'] == true);
 
   final PanTilt? c;
   final PanTilt? k;
 
-  Json toJson() => {'c': c == null ? null : _ptJson(c!), 'k': k == null ? null : _ptJson(k!)};
+  /// Four-corner mode: front-right, back-right and back-left, saved with
+  /// step 2. Null leaves them as they are.
+  final List<PanTilt>? more;
+
+  /// Back to one corner: forget the saved four corners.
+  final bool oneCorner;
+
+  Json toJson() => {
+    'c': c == null ? null : _ptJson(c!),
+    'k': k == null ? null : _ptJson(k!),
+    if (more != null) 'more': [for (final p in more!) _ptJson(p)],
+    if (oneCorner) 'one': true,
+  };
+}
+
+/// Three corners, each two whole numbers from 0 to 65535, or null.
+List<PanTilt>? _corners(Object? v) {
+  if (v is! List || v.length != 3) return null;
+  final r = [for (final p in v) _ok16(p)];
+  return r.any((p) => p == null) ? null : [for (final p in r) p!];
 }
 
 PanTilt? _ok16(Object? v) {

@@ -268,7 +268,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   String _hint(AppState app) {
     final d = _data;
     if (d == null) return '';
-    if (app.sxOpen) return 'ShowXpress is open. This is queued and done as soon as you save and close ShowXpress.';
+    if (app.sxBlocks) return 'ShowXpress is open. This is queued and done as soon as you save and close ShowXpress.';
     if (_hex.isEmpty) return 'Pick a colour.';
     if (!_dirty) return "This is tonight's colour already.";
     final miss = [for (final b in d.buttons.where((b) => !b.there)) b.page];
@@ -326,8 +326,8 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   /// full width and the rest goes under it, as on the old page.
   Widget _header(ColorPreview? d, bool dirty) {
     const title = "Tonight's color";
-    const sub =
-        'The decor colour for tonight. Saving makes two ShowXpress buttons called TONIGHTS COLOR: on the MOVER COLORS page '
+    final sub =
+        'The decor colour for tonight. Saving makes two ${AppScope.of(context).standalone ? '' : 'ShowXpress '}buttons called TONIGHTS COLOR: on the MOVER COLORS page '
         '(every mover on the nearest colour of its wheel, colour only, so it goes on top of any movement) and on the UPLIGHTS page '
         '(the uplights in exactly this colour).';
     final actions = [
@@ -338,7 +338,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SxHeader(title, sub: sub),
+        SxHeader(title, sub: sub),
         const SizedBox(height: 10),
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: actions),
       ],

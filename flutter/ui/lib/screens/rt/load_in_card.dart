@@ -73,7 +73,14 @@ class _LoadInCardState extends State<LoadInCard> {
       Future<Json> review([List<String>? scenes, List<String>? all]) => app.client.rigReview(heads, flip, scenes: scenes, allMovers: all);
       final initial = await review();
       if (!mounted) return;
-      final scope = await showSceneScope(context, initial: initial, load: review, client: app.client, sxOpen: app.sxOpen, rig: true);
+      final scope = await showSceneScope(
+        context,
+        initial: initial,
+        load: (scenes, allMovers, _) => review(scenes, allMovers),
+        client: app.client,
+        sxOpen: app.sxBlocks,
+        rig: true,
+      );
       if (!mounted || scope == null) return;
       await runSave(
         context,
@@ -100,7 +107,7 @@ class _LoadInCardState extends State<LoadInCard> {
             'Load-in walk',
             sub: walking
                 ? 'Head ${info.at + 1} of ${info.heads.length}'
-                : 'Each head lights white in turn, with its address here. Start SX Player and close ShowXpress first.',
+                : 'Each head lights white in turn, with its address here. Start SX Player${AppScope.of(context).standalone ? '' : ' and close ShowXpress'} first.',
           ),
           const SizedBox(height: 10),
           if (walking) ...[

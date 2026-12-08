@@ -116,6 +116,8 @@ Future<(Map<String, Map<String, Object?>>, AppState)> _mount(
                 'revision': 'reviewed',
                 'scenes': _aimTargets,
                 'selected': posts[path]!['scenes'] ?? _aimTargets,
+                'extra': posts[path]!['extra'] ?? const <String>[],
+                'addable': [if (!((posts[path]!['extra'] as List?) ?? const []).contains(_mine)) _mine],
                 'changes': [
                   {
                     'file': _aimTargets.first,
@@ -146,6 +148,9 @@ Future<(Map<String, Map<String, Object?>>, AppState)> _mount(
   return (posts, app);
 }
 
+/// A movement on no MOVEMENTS page, which the review offers to add.
+const _mine = 'Editor/Generator/projects/MY SWEEP.gpj';
+
 void main() {
   testWidgets('shows the heads and applies at the size last used on this show', (tester) async {
     final (posts, app) = await _mount(tester);
@@ -171,6 +176,7 @@ void main() {
       'mode': 'floor',
       'review': 'reviewed',
       'scenes': [_aimTargets.first],
+      'extra': <String>[],
     });
     expect(find.text('Applied to the show'), findsOneWidget);
     expect(find.text('CHANGED · STAR.gpj · 12 values changed'), findsOneWidget);
@@ -192,6 +198,36 @@ void main() {
     await tester.tap(find.text('Apply selected'));
     await tester.pumpAndSettle();
     expect(posts['/api/apply']!['force'], true);
+    app.dispose();
+  });
+
+  testWidgets('a movement can be added to the aim list, and taken off again', (tester) async {
+    final (posts, app) = await _mount(tester);
+    await tester.tap(find.text('Apply to show'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add a movement'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MY SWEEP'));
+    await tester.pumpAndSettle();
+    expect(find.text(_mine), findsOneWidget);
+    expect(find.text('Added by you'), findsOneWidget);
+    expect(find.text('Add a movement'), findsNothing, reason: 'nothing else to add');
+
+    await tester.tap(find.text('Take off the list'));
+    await tester.pumpAndSettle();
+    expect(find.text(_mine), findsNothing);
+    await tester.tap(find.text('Add a movement'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MY SWEEP'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Review selected'));
+    await tester.pumpAndSettle();
+    expect(posts['/api/aim/review']!['extra'], [_mine]);
+    expect(posts['/api/aim/review']!['scenes'], contains(_mine));
+    await tester.tap(find.text('Apply selected'));
+    await tester.pumpAndSettle();
+    expect(posts['/api/apply']!['extra'], [_mine]);
     app.dispose();
   });
 
@@ -333,6 +369,90 @@ void main() {
     expect(identical(tester.widget(find.text('H2')), other), isTrue, reason: 'the head list was not rebuilt');
     await g.up();
     await tester.pump();
+
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
+  testWidgets('live aim: Four corners adds steps 3 to 5, starting on a guess', (tester) async {
+    tester.view
+      ..physicalSize = const Size(400, 2000)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final head = LiveHead(
+      id: '1',
+      label: 'H1',
+      is140: true,
+      addr: 16,
+      look: const [(5, 255)],
+      dimI: 5,
+      shutI: 6,
+      c: (30000, 50000),
+      k: (29800, 53400),
+      home: (22600, 49700),
+      dk: (19000, 53100),
+      kSet: true,
+      free: false,
+      partner: '',
+      tower: '',
+      side: '',
+      order: 1,
+      hung: true,
+      deg: (540, 270),
+      rp: false,
+      rt: false,
+    );
+    final client = SxClient(
+      Uri.parse('http://laptop'),
+      token: 't',
+      client: MockClient(
+        (req) async => http.Response(
+          jsonEncode(
+            req.method == 'POST'
+                ? {'ok': true, 'out': '', 'error': ''}
+                : {
+                    'ok': true,
+                    'open': false,
+                    'q': {'items': <Object>[], 'reopen': true},
+                  },
+          ),
+          200,
+        ),
+      ),
+    );
+    final app = AppState(client, tab: 'aim');
+    final prefs = _Prefs();
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: LiveAimScreen(
+            mode: AimMode.floor,
+            start: LiveStart(
+              ok: true,
+              test: true,
+              info: LiveAimInfo(show: 's', mode: 'Floor', aimTitle: 'DF AIM (ADJUST)', heads: [head]),
+            ),
+            reopen: true,
+            prefs: prefs,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('2 · CORNER'));
+    await tester.pump();
+    expect(find.textContaining('One corner is not enough for this head'), findsOneWidget);
+
+    await tester.tap(find.text('Four corners'));
+    await tester.pump();
+    expect(prefs.get('sxh_lv4'), '1');
+    await tester.tap(find.text('3'));
+    await tester.pump();
+    expect(find.textContaining('FRONT RIGHT'), findsOneWidget);
+    expect(find.textContaining('It starts on a guess'), findsOneWidget);
+    expect(find.text('30200  '), findsOneWidget, reason: 'front-right mirrors the front-left corner side to side');
 
     await tester.pumpWidget(const SizedBox());
     app.dispose();

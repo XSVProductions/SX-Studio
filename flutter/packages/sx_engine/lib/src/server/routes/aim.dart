@@ -39,34 +39,42 @@ void registerAimRoutes(Engine e) {
     }),
   );
 
-  e.api.get('/api/preview', (req) => aimPreview(e.show(), aimModeOf(req.query['mode'] ?? '')));
+  e.api.get('/api/preview', (req) {
+    final env = e.show(), mode = aimModeOf(req.query['mode'] ?? '');
+    return aimPreview(env, mode, extra: savedAimExtras(env, e.workspace.preferences, mode));
+  });
 
   AimReview plan(Json body, {required bool home}) {
     final w = psInt(body['w']), d = psInt(body['d']);
     if (!home && (w < 20 || w > 300 || d < 20 || d > 300)) throw ToolError('Size must be 20-300%.');
     return reviewAim(
       e.show(),
-      e.settingsFolder,
+      e.workspace.preferences,
       aimModeOf(bodyText(body['mode'])),
       home: home,
       size: '$w $d',
       force: psTruthy(body['force']),
       choose: body.containsKey('scenes') ? body.strList('scenes').toSet() : null,
+      extra: body.containsKey('extra')
+          ? body.strList('extra').map((f) => f.replaceFirst(RegExp('^Editor/Generator/projects/', caseSensitive: false), '')).toSet()
+          : null,
     );
   }
 
   e.api.post('/api/aim/review', (req) {
     final home = req.body['home'] == true;
-    if (!req.body.containsKey('scenes')) return aimSelection(e.show(), e.settingsFolder, aimModeOf(bodyText(req.body['mode'])), home: home);
+    if (!req.body.containsKey('scenes')) return aimSelection(e.show(), e.workspace.preferences, aimModeOf(bodyText(req.body['mode'])), home: home);
     return plan(req.body, home: home).toJson();
   });
 
   e.api.post('/api/apply', queue: aimQueue, (req) {
     final review = req.body.strOrNull('review');
-    final out = review == null ? applyAims(e.show(), req.body, e.settingsFolder) : plan(req.body, home: false).apply(review);
-    // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`)
+    final out = review == null ? applyAims(e.show(), req.body, e.workspace.preferences) : plan(req.body, home: false).apply(review);
+    // the CHECK buttons come on when ShowXpress next opens (`Set-PendingPress`).
+    // An SX Studio project has no ShowXpress to press them in.
     final room = aimModeOf(bodyText(req.body['mode'])) == AimMode.room;
-    e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
+    if (!e.workspace.studio)
+      e.find<ButtonPresses>()?.pressWhenOpen(room ? const ['ROOM CHECK'] : const ['DF CHECK 140', 'DF CHECK 251'], room ? 'ROOM CHECK' : 'DF CHECK 140 + 251');
     return out;
   });
 
@@ -74,7 +82,13 @@ void registerAimRoutes(Engine e) {
     final review = req.body.strOrNull('review');
     if (review != null) return plan(req.body, home: true).apply(review);
     final env = e.show(), mode = aimModeOf(bodyText(req.body['mode']));
-    return aimHome(env, mode, scenes: savedAimScenes(env, e.settingsFolder, mode, home: true), clearOthers: true);
+    return aimHome(
+      env,
+      mode,
+      scenes: savedAimScenes(env, e.workspace.preferences, mode, home: true),
+      clearOthers: true,
+      extra: savedAimExtras(env, e.workspace.preferences, mode),
+    );
   });
 
   // always the room: only the room has buttons to add
@@ -87,5 +101,13 @@ String applyAims(ShowEnv env, Json body, String settings) {
   final w = psInt(body['w']), d = psInt(body['d']);
   if (w < 20 || w > 300 || d < 20 || d > 300) throw ToolError('Size must be 20-300%.');
   final mode = aimModeOf(bodyText(body['mode']));
-  return aimApply(env, mode, size: '$w $d', force: psTruthy(body['force']), scenes: savedAimScenes(env, settings, mode), clearOthers: true);
+  return aimApply(
+    env,
+    mode,
+    size: '$w $d',
+    force: psTruthy(body['force']),
+    scenes: savedAimScenes(env, settings, mode),
+    clearOthers: true,
+    extra: savedAimExtras(env, settings, mode),
+  );
 }

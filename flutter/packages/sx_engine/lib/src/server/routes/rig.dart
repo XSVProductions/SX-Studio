@@ -44,7 +44,7 @@ void registerRigRoutes(Engine e) {
     final env = e.show();
     final reviewed = req.body.strOrNull('review');
     final scoped = preview || reviewed != null;
-    final scope = RigSceneChoices(env, e.settingsFolder);
+    final scope = RigSceneChoices(env, e.workspace.preferences);
     if (preview && !req.body.containsKey('scenes')) {
       return {
         'ok': true,

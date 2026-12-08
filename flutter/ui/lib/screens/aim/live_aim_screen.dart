@@ -92,7 +92,8 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
   void initState() {
     super.initState();
     final speed = double.tryParse(widget.prefs.get('sxh_lvspd') ?? '') ?? 1;
-    _m = LiveAimModel(widget.start.info!, mode: widget.mode, speed: aimSpeeds.any((s) => s.$1 == speed) ? speed : 1, flipOf: _flipOf);
+    _m = LiveAimModel(widget.start.info!, mode: widget.mode, speed: aimSpeeds.any((s) => s.$1 == speed) ? speed : 1, flipOf: _flipOf)
+      ..four = widget.prefs.get('sxh_lv4') == '1' || widget.start.info!.heads.any((h) => h.more.isNotEmpty);
     _pump = LiveOutputPump(
       _buffer,
       send: (l) => _client.liveOut(l),
@@ -223,6 +224,12 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
       _setStep(AimStep.center);
     } else if (key == LogicalKeyboardKey.digit2) {
       _setStep(AimStep.corner);
+    } else if (_m.four && key == LogicalKeyboardKey.digit3) {
+      _setStep(AimStep.frontRight);
+    } else if (_m.four && key == LogicalKeyboardKey.digit4) {
+      _setStep(AimStep.backRight);
+    } else if (_m.four && key == LogicalKeyboardKey.digit5) {
+      _setStep(AimStep.backLeft);
     } else {
       return KeyEventResult.ignored;
     }
@@ -236,6 +243,13 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
 
   void _setStep(AimStep s) {
     _m.step = s;
+    _output();
+  }
+
+  void _setFour(bool on) {
+    widget.prefs.set('sxh_lv4', on ? '1' : '0');
+    _m.four = on;
+    if (!on && extraSteps.contains(_m.step)) _m.step = AimStep.corner;
     _output();
   }
 
@@ -336,7 +350,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
           ),
           Text('${_m.mode == AimMode.room ? 'Room' : 'Dance floor'} · ${_m.aimTitle}', style: Sx.sub),
           Tag(s.test ? 'TEST - no real output' : 'Output: ${s.iface}', color: s.test ? Sx.red : Sx.blue),
-          CheckRow('Open ShowXpress again after', value: _reopen, onChanged: (v) => setState(() => _reopen = v)),
+          if (!AppScope.of(context).standalone) CheckRow('Open ShowXpress again after', value: _reopen, onChanged: (v) => setState(() => _reopen = v)),
           OutlinedButton(onPressed: _cancel, child: const Text('Cancel')),
           FilledButton(
             onPressed: _save,
@@ -475,11 +489,18 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
   );
 
   Widget _main({required bool phone}) {
-    final h = _m.sel, w = _m.w(h), corner = _m.step == AimStep.corner, room = _m.mode == AimMode.room;
-    final tip = corner
-        ? 'Aim it at the front-left ${room ? 'edge of the AROUND ROOM sweep' : 'corner of the floor (from the DJ)'}'
-              '${w.tk || (h.kSet && !_m.copies(h)) ? '' : '. Until you do, it follows the center.'}'
-        : 'Aim it at the ${room ? 'middle of where AROUND ROOM should sweep' : "center of tonight's dance floor"}';
+    final h = _m.sel, w = _m.w(h), room = _m.mode == AimMode.room;
+    final i = extraSteps.indexOf(_m.step);
+    final tip = switch (_m.step) {
+      AimStep.center => 'Aim it at the ${room ? 'middle of where AROUND ROOM should sweep' : "center of tonight's dance floor"}',
+      AimStep.corner =>
+        'Aim it at the front-left ${room ? 'edge of the AROUND ROOM sweep' : 'corner of the floor (from the DJ)'}'
+            '${w.tk || (h.kSet && !_m.copies(h)) ? '' : '. Until you do, it follows the center.'}'
+            '${!_m.four && _m.needsFour(h) ? '. One corner is not enough for this head, turn on Four corners to aim the others.' : ''}',
+      _ =>
+        'Aim it at the ${_stepName(_m.step).toLowerCase()} ${room ? 'edge of the AROUND ROOM sweep' : 'corner of the floor (from the DJ)'}'
+            '${w.more[i] != null || _m.copies(h) ? '' : '. It starts on a guess from the center and the front-left corner.'}',
+    };
     final pad = Listener(
       onPointerDown: (e) {
         if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryMouseButton) return;
@@ -514,7 +535,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
                       children: [
                         TextSpan(text: '${h.label}  '),
                         TextSpan(
-                          text: corner ? 'CORNER' : 'CENTER',
+                          text: _m.four || _m.step == AimStep.center ? _stepName(_m.step) : 'CORNER',
                           style: TextStyle(color: Sx.accent),
                         ),
                       ],
@@ -552,9 +573,12 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
           children: [
             Seg<AimStep>(
               value: _m.step,
-              options: {AimStep.center: '1 · CENTER', AimStep.corner: phone ? '2 · CORNER' : '2 · CORNER (optional)'},
+              options: _m.four
+                  ? {for (final (n, st) in AimStep.values.indexed) st: phone ? '${n + 1}' : '${n + 1} ${_stepName(st)}'}
+                  : {AimStep.center: '1 · CENTER', AimStep.corner: phone ? '2 · CORNER' : '2 · CORNER (optional)'},
               onChanged: _setStep,
             ),
+            Seg<bool>(value: _m.four, options: const {false: 'One corner', true: 'Four corners'}, onChanged: _setFour),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -580,7 +604,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
         if (!phone) ...[
           const SizedBox(height: 12),
           boldText(
-            'Hold the mouse button down in the box and drag · *Shift* = finer · *Ctrl* = faster · *arrow keys* nudge · *N* / *P* or *Tab* = next / previous head · *1* / *2* = step',
+            'Hold the mouse button down in the box and drag · *Shift* = finer · *Ctrl* = faster · *arrow keys* nudge · *N* / *P* or *Tab* = next / previous head · ${_m.four ? '*1* to *5*' : '*1* / *2*'} = step',
             style: TextStyle(color: Sx.dim, fontSize: 12.5),
           ),
         ],
@@ -593,10 +617,14 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
     final where = h.tower.isEmpty ? '' : ' · ${h.tower}${h.side.isEmpty ? '' : (h.side == 'L' ? ' left' : ' right')}';
     final status = cp
         ? 'Not aimed. It gets the same aim as *${pt!.label}* next to it. Drag to aim it yourself.'
-        : (w.tc || w.tk)
-        ? 'Aimed now${w.tk ? ' (center + corner)' : ' (center)'}'
+        : (w.tc || w.tk || w.tm)
+        ? 'Aimed now${_m.hasFour(h)
+              ? ' (four corners)'
+              : w.tk
+              ? ' (center + corner)'
+              : ' (center)'}'
         : !h.free
-        ? 'Aimed before. Drag to change it.'
+        ? 'Aimed before${_m.hasFour(h) ? ' with four corners' : ''}. Drag to change it.'
         : 'Normal aim. Drag to aim it.';
     String deg(double v, int axis) {
       final x = _m.degrees(h, v, axis);
@@ -604,12 +632,15 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
     }
 
     final nav = _m.nav(), i = nav.indexOf(h);
-    final last = i >= nav.length - 1;
+    final last = i >= nav.length - 1, end = _m.atEnd;
+    final steps = _m.steps, nextStep = steps.indexOf(_m.step) + 1;
     final nextLabel = !last
         ? 'Next head'
+        : end
+        ? 'Last head'
         : _m.step == AimStep.center
-        ? 'Corners'
-        : 'Last head';
+        ? (_m.four ? 'Front left' : 'Corners')
+        : _title(_stepName(steps[nextStep]));
     final small = const EdgeInsets.symmetric(horizontal: 10, vertical: 8);
     const smallText = TextStyle(fontFamily: Sx.body, fontSize: 13, fontWeight: FontWeight.w600);
     final buttons = Column(
@@ -628,10 +659,10 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
             const SizedBox(width: 6),
             Expanded(
               child: FilledButton.icon(
-                onPressed: last && _m.step == AimStep.corner ? null : () => _stepTo(1),
+                onPressed: end ? null : () => _stepTo(1),
                 style: FilledButton.styleFrom(padding: small, textStyle: smallText),
                 iconAlignment: IconAlignment.end,
-                icon: last && _m.step == AimStep.corner ? null : const Icon(Icons.arrow_forward, size: 15),
+                icon: end ? null : const Icon(Icons.arrow_forward, size: 15),
                 label: Text(nextLabel),
               ),
             ),
@@ -647,6 +678,17 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
             style: OutlinedButton.styleFrom(padding: small, textStyle: smallText),
             icon: const Icon(Icons.swap_horiz, size: 15),
             label: Text('Same as ${pt.label} (next to it)'),
+          ),
+        ],
+        if (_m.hasFour(h) && !cp) ...[
+          const SizedBox(height: 6),
+          OutlinedButton(
+            onPressed: () {
+              _m.oneCorner();
+              _output();
+            },
+            style: OutlinedButton.styleFrom(padding: small, textStyle: smallText),
+            child: const Text('Use one corner for this head'),
           ),
         ],
         const SizedBox(height: 6),
@@ -770,6 +812,18 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
     );
   }
 
+  /// A step's name on the big title and the step buttons.
+  static String _stepName(AimStep st) => switch (st) {
+    AimStep.center => 'CENTER',
+    AimStep.corner => 'FRONT LEFT',
+    AimStep.frontRight => 'FRONT RIGHT',
+    AimStep.backRight => 'BACK RIGHT',
+    AimStep.backLeft => 'BACK LEFT',
+  };
+
+  /// "FRONT RIGHT" as "Front right", for a button.
+  static String _title(String s) => s[0] + s.substring(1).toLowerCase();
+
   /// The minimap's numbers, in degrees around the normal center, turned
   /// like the mouse moves. Port of the old `lvSide` map.
   _MapData _mapOf(LiveHead h) {
@@ -780,21 +834,54 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
     final bx = _m.degrees(h, h.dk.$1.toDouble(), 0).abs(), by = _m.degrees(h, h.dk.$2.toDouble(), 1).abs();
     final kx = (x(k.$1) - x(c.$1)).abs(), ky = (y(k.$2) - y(c.$2)).abs();
     final r = [bx * 2.2, by * 2.2, 10.0, x(c.$1).abs() + kx + 2, y(c.$2).abs() + ky + 2, x(p.$1).abs() + 2, y(p.$2).abs() + 2].reduce(math.max);
-    return _MapData(scale: 82 / r, box: (bx, by), center: (x(c.$1), y(c.$2)), half: (kx, ky), corner: (x(k.$1), y(k.$2)), now: (x(p.$1), y(p.$2)));
+    final quad = _m.four || _m.hasFour(h)
+        ? [
+            for (final st in [AimStep.corner, ...extraSteps]) _m.pos(h, st),
+          ]
+        : const <Pos>[];
+    return _MapData(
+      scale: 82 / [r, for (final q in quad) x(q.$1).abs() + 2, for (final q in quad) y(q.$2).abs() + 2].reduce(math.max),
+      box: (bx, by),
+      center: (x(c.$1), y(c.$2)),
+      half: (kx, ky),
+      corner: (x(k.$1), y(k.$2)),
+      now: (x(p.$1), y(p.$2)),
+      quad: [for (final q in quad) (x(q.$1), y(q.$2))],
+    );
   }
 }
 
 class _MapData {
-  const _MapData({required this.scale, required this.box, required this.center, required this.half, required this.corner, required this.now});
+  const _MapData({
+    required this.scale,
+    required this.box,
+    required this.center,
+    required this.half,
+    required this.corner,
+    required this.now,
+    this.quad = const [],
+  });
 
   final double scale;
   final Pos box, center, half, corner, now;
 
-  @override
-  bool operator ==(Object o) => o is _MapData && o.scale == scale && o.center == center && o.half == half && o.corner == corner && o.now == now && o.box == box;
+  /// Four-corner mode: the four corners in order, drawn instead of the box.
+  final List<Pos> quad;
 
   @override
-  int get hashCode => Object.hash(scale, box, center, half, corner, now);
+  bool operator ==(Object o) =>
+      o is _MapData &&
+      o.scale == scale &&
+      o.center == center &&
+      o.half == half &&
+      o.corner == corner &&
+      o.now == now &&
+      o.box == box &&
+      o.quad.length == quad.length &&
+      [for (var i = 0; i < quad.length; i++) o.quad[i] == quad[i]].every((b) => b);
+
+  @override
+  int get hashCode => Object.hash(scale, box, center, half, corner, now, Object.hashAll(quad));
 }
 
 /// The minimap: normal floor (dashed), tonight's center and corner box
@@ -831,16 +918,26 @@ class _MapPainter extends CustomPainter {
       4,
       3,
     );
-    final tonight = RRect.fromRectAndRadius(box(d.center, d.half), const Radius.circular(3));
-    canvas
-      ..drawRRect(tonight, Paint()..color = Sx.amber.withValues(alpha: .12))
-      ..drawRRect(
-        tonight,
-        Paint()
+    final fill = Paint()..color = Sx.amber.withValues(alpha: .12),
+        edge = Paint()
           ..color = Sx.amber
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5,
-      )
+          ..strokeWidth = 1.5;
+    if (d.quad.length == 4) {
+      final q = Path()..addPolygon([for (final v in d.quad) at(v)], true);
+      canvas
+        ..drawPath(q, fill)
+        ..drawPath(q, edge);
+      for (final v in d.quad.skip(1)) {
+        canvas.drawCircle(at(v), 3, Paint()..color = Sx.blue);
+      }
+    } else {
+      final tonight = RRect.fromRectAndRadius(box(d.center, d.half), const Radius.circular(3));
+      canvas
+        ..drawRRect(tonight, fill)
+        ..drawRRect(tonight, edge);
+    }
+    canvas
       ..drawCircle(at(d.center), 4, Paint()..color = Sx.amber)
       ..drawCircle(at(d.corner), 4, Paint()..color = Sx.blue)
       ..drawCircle(

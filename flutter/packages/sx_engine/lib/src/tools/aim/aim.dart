@@ -9,6 +9,7 @@ import '../../show/show_env.dart';
 import '../../show/text_files.dart';
 import 'aim_math.dart';
 import 'aim_show.dart';
+import 'aim_state.dart';
 import 'journal.dart';
 
 // AIM MOVERS: fit the movement scenes to tonight's venue. The user aims every
@@ -21,12 +22,12 @@ import 'journal.dart';
 // Port of `df_aim.ps1` (every action but the console menu).
 
 /// What the Aim Movers screen shows. Writes nothing. Port of `-Action Preview`.
-AimPreview aimPreview(ShowEnv env, AimMode mode) {
-  final s = AimShow(env, mode);
+AimPreview aimPreview(ShowEnv env, AimMode mode, {Set<String> extra = const {}}) {
+  final s = AimShow(env, mode, extra: extra);
   final a = s.currentAims();
   final byId = {for (final m in s.movers) m.id: m};
   final copies = s.addPartnerAims(a);
-  final fix = s.headFixes(a);
+  final fix = s.headFixes(a, four: s.fourOf(a, copies));
   return AimPreview(
     show: env.root,
     lastW: psRound(s.st.sx * 100),
@@ -46,6 +47,7 @@ AimPreview aimPreview(ShowEnv env, AimMode mode) {
           zp: fix[m.id]!.zp,
           zt: fix[m.id]!.zt,
           warn: fix[m.id]!.warn,
+          four: fix[m.id]!.four,
         ),
     ],
     mode: mode.title,
@@ -103,7 +105,7 @@ LiveAimInfo aimLiveInfo(ShowEnv env, AimMode mode) {
         if (addr.containsKey(m.id)) // not patched (an old scene entry)
           () {
             final c = a.center[m.id]!, k = a.corner[m.id]!, dk = s.cornerOf(m), hp = s.home(m), cp = s.st.copied[m.id];
-            final se = seats[m.id];
+            final se = seats[m.id], f4 = s.st.four[m.id];
             final fl = s.flip.heads[m.id];
             return LiveHead(
               id: m.id,
@@ -130,6 +132,7 @@ LiveAimInfo aimLiveInfo(ShowEnv env, AimMode mode) {
               deg: deg[m.model]!,
               rp: fl?.pan ?? false,
               rt: fl?.tilt ?? false,
+              more: f4 != null && f4.k == k ? f4.more : const [],
             );
           }(),
     ],
@@ -195,8 +198,16 @@ String _report(List<String> lines) => lines.join('\n');
 /// With [clearOthers] (the app always) every movement it does not aim gets its
 /// pan/tilt offsets back to 0, see [AimShow.clearOtherOffsets]. Port of
 /// `-Action Apply -NoPrompt`, which never did that.
-String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false, Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
-  final s = AimShow(env, mode)..requireSxClosed();
+String aimApply(
+  ShowEnv env,
+  AimMode mode, {
+  String size = '',
+  bool force = false,
+  Set<String>? scenes,
+  bool clearOthers = false,
+  Set<String> extra = const {},
+}) => WriteJournal.run((j) {
+  final s = AimShow(env, mode, extra: extra)..requireSxClosed();
   final selected = s.checkedSelection(scenes);
   final out = _prepare(s, j);
   final a = s.readAimScene();
@@ -211,7 +222,7 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
       out.add('    ${m.label.padRight(8)} <- ${byId[c.from]!.label.padRight(8)} (${c.tower} truss$extra)');
     }
   }
-  final fix = s.headFixes(a);
+  final fix = s.headFixes(a, four: s.fourOf(a, copies));
   out.addAll(_table(s.movers, fix));
   final nWarn = s.movers.where((m) => fix[m.id]!.warn.isNotEmpty).length;
   if (nWarn > 0 && !force) throw ToolError('Aims look wrong for $nWarn head(s). NOTHING was changed.');
@@ -232,13 +243,15 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
 
 /// Every correction off, size 100, aim scene back to home. The shapes are
 /// kept. [clearOthers] as in [aimApply]. Port of `-Action Home`.
-String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
-  final s = AimShow(env, mode)..requireSxClosed();
+String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes, bool clearOthers = false, Set<String> extra = const {}}) => WriteJournal.run((j) {
+  final s = AimShow(env, mode, extra: extra)..requireSxClosed();
   final selected = s.checkedSelection(scenes, home: true);
   final out = _prepare(s, j);
   final h = s.homeAims();
   s.writeAimScene(j, h.center, h.corner);
-  s.st.copied = {};
+  s.st
+    ..copied = {}
+    ..four = {};
   out.add('  aim scene reset to home');
   out.addAll(s.updateGpjs(j, s.headFixes(h, reset: true), 1.0, 1.0, selected: selected));
   if (clearOthers) out.addAll(s.clearOtherOffsets(j));
@@ -270,6 +283,7 @@ String aimLiveSave(ShowEnv env, AimMode mode, Map<String, LiveAim> aims) => Writ
   final a = s.readAimScene();
   final byId = psMap<Mover>()..addAll({for (final m in s.movers) m.id: m});
   final done = <String>[];
+  var fourChanged = false;
   aims.forEach((id, aim) {
     final m = byId[id];
     if (m == null) return;
@@ -282,10 +296,20 @@ String aimLiveSave(ShowEnv env, AimMode mode, Map<String, LiveAim> aims) => Writ
       a.corner[m.id] = aim.k!;
       what.add('corner');
     }
+    if (aim.more != null) {
+      s.st.four[m.id] = FourCorners(k: a.corner[m.id]!, more: aim.more!);
+      fourChanged = true;
+      what.add('four corners');
+    } else if (aim.oneCorner && s.st.four.remove(m.id) != null) {
+      fourChanged = true;
+      what.add('one corner');
+    }
     if (what.isNotEmpty) done.add('${m.label} (${what.join(' + ')})');
   });
   if (done.isEmpty) return _report([...out, '  nothing to change - no head was aimed']);
   s.writeAimScene(j, a.center, a.corner);
+  // the four corners live in the state file, the scene keeps its two steps
+  if (fourChanged) j.write(s.stateFile, s.st.toText(), bom: false);
   return _report([...out, '  CHANGED  live aims saved into ${s.aimTitle}: ${done.join(', ')}']);
 });
 
@@ -305,7 +329,9 @@ List<String> _table(List<Mover> movers, Map<String, HeadFix> fix) => [
     () {
       final o = fix[m.id]!;
       final cen = o.op == 0 && o.ot == 0 ? '(home)' : '${'${o.op}'.padLeft(6)} / ${'${o.ot}'.padLeft(6)}';
-      final sz = o.sized ? '${psFormat0(o.kp * 100).padLeft(4)}% x ${psFormat0(o.kt * 100).padLeft(4)}%   zoom ${o.zp}/${o.zt}' : 'normal (no corner set)';
+      final sz = o.sized
+          ? '${psFormat0(o.kp * 100).padLeft(4)}% x ${psFormat0(o.kt * 100).padLeft(4)}%   zoom ${o.zp}/${o.zt}${o.four ? '  (4 corners)' : ''}'
+          : 'normal (no corner set)';
       return '  ${m.label.padRight(8)}  ${cen.padRight(20)}   $sz  ${o.warn}';
     }(),
   '',

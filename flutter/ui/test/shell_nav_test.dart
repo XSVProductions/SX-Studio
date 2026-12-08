@@ -98,7 +98,8 @@ void main() {
     expect(engine.postsTo('/api/workspace/switch').single['stop'], 'ShowXpress');
     expect(find.text('Standalone .sxshow'), findsOneWidget);
     expect(find.text('Imported show'), findsNWidgets(2));
-    expect(app.allowsTab('aim'), isFalse);
+    expect(app.allowsTab('aim'), isTrue, reason: 'the setup tools work on the project');
+    expect(app.allowsTab('skip'), isFalse);
     expect(app.allowsTab('lab'), isTrue);
     expect(app.allowsTab('fixtures'), isTrue);
     expect(tester.takeException(), isNull);

@@ -38,4 +38,13 @@ extension WorkspaceApi on SxClient {
     workspaceRevision = next.revision;
     return next;
   }
+
+  /// Copies the ShowXpress side's hotkeys, APC40 layout, tabs, scene layout
+  /// and the rest into the open SX Studio project, replacing its own. Laptop
+  /// only. Answers what was copied, in words, and the new workspace revision.
+  Future<({String out, WorkspaceInfo workspace})> copySetupFromShowXpress() async {
+    final r = await post('/api/workspace/copy-setup', const {}, (j) => (out: j.str('out'), workspace: WorkspaceInfo.fromJson(j['workspace'] as Json)));
+    workspaceRevision = r.workspace.revision;
+    return r;
+  }
 }

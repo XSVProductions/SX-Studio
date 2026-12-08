@@ -123,6 +123,43 @@ void main() {
     expect(reviewAim(env, settings.path, AimMode.floor, home: false, size: '120 90', force: true).selected, selected);
   });
 
+  test('a movement added by hand gets the aim, is remembered, and can come off again', () {
+    final temp = Directory.systemTemp.createTempSync('sx_aim_extra_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final copy = Directory('${temp.path}/show');
+    final settings = Directory('${temp.path}/settings');
+    copyDir(Directory(realShowPath!), copy);
+    final env = ShowEnv(copy.path);
+    aimed(env);
+    // a movement on no MOVEMENTS page
+    const mine = 'Editor/Generator/projects/MY SWEEP.gpj';
+    env.file(shapes.first).copySync(env.path(mine));
+    final before = aimSelection(env, settings.path, AimMode.floor, home: false);
+    expect(before.strList('addable'), contains(mine));
+    expect(before.strList('scenes'), isNot(contains(mine)));
+    expect(
+      () => reviewAim(env, settings.path, AimMode.floor, home: false, size: '100 100', force: true, extra: {'../MY SWEEP.gpj'}),
+      throwsA(isA<ToolError>()),
+    );
+
+    final plan = reviewAim(env, settings.path, AimMode.floor, home: false, size: '100 100', force: true, choose: {shapes.first, mine}, extra: {'MY SWEEP.gpj'});
+    expect(plan.scenes, contains(mine));
+    expect(plan.toJson().list('changes', (j) => j.str('file')), contains(mine));
+    plan.apply(plan.revision);
+    final after = aimSelection(env, settings.path, AimMode.floor, home: false);
+    expect(after.strList('extra'), [mine]);
+    expect((after.strList('addable').contains(mine), after.strList('selected').contains(mine)), (false, true));
+    expect(savedAimExtras(env, settings.path, AimMode.floor), {'MY SWEEP.gpj'});
+    expect(aimPreview(env, AimMode.floor, extra: {'MY SWEEP.gpj'}).targets, contains('MY SWEEP'));
+
+    // off the list again: it is offered to add, and Apply puts its offsets back to 0
+    final off = reviewAim(env, settings.path, AimMode.floor, home: false, size: '100 100', force: true, choose: {shapes.first}, extra: {});
+    off.apply(off.revision);
+    expect(savedAimExtras(env, settings.path, AimMode.floor), isEmpty);
+    expect(aimSelection(env, settings.path, AimMode.floor, home: false).strList('addable'), contains(mine));
+    expect(RegExp(r'^OffsetPan = (?!0\s*$)', multiLine: true).hasMatch(env.file(mine).readAsStringSync()), isFalse);
+  });
+
   group('preview', () {
     for (final mode in AimMode.values) {
       parityTest('${mode.name} as found', script: 'df_aim.ps1', args: _args('Preview', mode), dart: (env) => aimPreview(env, mode));

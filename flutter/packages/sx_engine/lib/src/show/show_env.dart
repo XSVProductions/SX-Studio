@@ -18,12 +18,17 @@ class ToolError implements Exception {
 ///
 /// Tests pass a copy of a show and leave the defaults (ShowXpress closed).
 class ShowEnv {
-  ShowEnv(this.root, {bool Function()? sxRunning, DateTime Function()? now}) : sxRunning = sxRunning ?? (() => false), now = now ?? DateTime.now;
+  ShowEnv(this.root, {bool Function()? sxRunning, DateTime Function()? now, this.scopeKey}) : sxRunning = sxRunning ?? (() => false), now = now ?? DateTime.now;
 
   /// The show folder, as the user gave it. Tools echo this in their answers.
   final String root;
 
   final bool Function() sxRunning;
+
+  /// Names this show's saved tool choices (aim and rig scene lists) in a
+  /// settings folder. Null keys them by the folder path. An SX Studio project
+  /// works from a new private copy each time it opens, so it sets this.
+  final String? scopeKey;
   final DateTime Function() now;
 
   /// A file or folder inside the show.

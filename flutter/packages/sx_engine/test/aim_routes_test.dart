@@ -222,6 +222,70 @@ void main() {
       expect(again.c, (h.c.$1 + 300, h.c.$2));
     });
 
+    test('four corners: saved with step 2, used by preview, dropped when step 2 is aimed again', () async {
+      final h = (await client.liveStart()).info!.heads.firstWhere((x) => x.is140);
+      final c = h.c, fl = (h.c.$1 - 2578, h.c.$2 - 165);
+      final more = [(c.$1 + 85, c.$2 - 5145), (c.$1 + 2578, c.$2 + 165), (c.$1 - 85, c.$2 + 5145)];
+      var r = await client.liveSave(
+        mode: AimMode.floor,
+        aims: {h.id: LiveAim(c: c, k: fl, more: more)},
+        apply: false,
+        w: 100,
+        d: 100,
+      );
+      expect((r.ok, r.saved), (true, true));
+      expect(r.out, contains('center + corner + four corners'));
+      Future<AimHeadFix> fix() async => (await client.aimPreview(AimMode.floor)).heads.firstWhere((x) => x.label == h.label);
+      var f = await fix();
+      expect((f.four, f.warn, f.sized), (true, '', true));
+      var again = (await client.liveStart()).info!.heads.firstWhere((x) => x.id == h.id);
+      expect(again.more, more);
+      // the state file has them, the aim scene keeps two steps
+      final state = jsonDecode(File(p.join(show, 'df_aim_state.json')).readAsStringSync()) as Map;
+      expect((state['four'] as Map)[h.id], {
+        'k': '${fl.$1},${fl.$2}',
+        'fr': '${more[0].$1},${more[0].$2}',
+        'br': '${more[1].$1},${more[1].$2}',
+        'bl': '${more[2].$1},${more[2].$2}',
+      });
+      expect(RegExp('<Step[ >]').allMatches(File(p.join(show, 'scenes', 'DF AIM (ADJUST).scex')).readAsStringSync()).length, 2);
+      // a new venue: step 2 aimed again without the other three
+      r = await client.liveSave(
+        mode: AimMode.floor,
+        aims: {h.id: LiveAim(k: (fl.$1 + 10, fl.$2))},
+        apply: false,
+        w: 100,
+        d: 100,
+      );
+      expect(r.ok, isTrue);
+      f = await fix();
+      expect(f.four, isFalse);
+      again = (await client.liveStart()).info!.heads.firstWhere((x) => x.id == h.id);
+      expect(again.more, isEmpty);
+      // four again, then back to one corner
+      await client.liveSave(
+        mode: AimMode.floor,
+        aims: {h.id: LiveAim(k: fl, more: more)},
+        apply: false,
+        w: 100,
+        d: 100,
+      );
+      expect((await fix()).four, isTrue);
+      r = await client.liveSave(mode: AimMode.floor, aims: {h.id: const LiveAim(oneCorner: true)}, apply: false, w: 100, d: 100);
+      expect(r.out, contains('one corner'));
+      expect((await fix()).four, isFalse);
+      // reset forgets them
+      await client.liveSave(
+        mode: AimMode.floor,
+        aims: {h.id: LiveAim(k: fl, more: more)},
+        apply: false,
+        w: 100,
+        d: 100,
+      );
+      expect((await client.aimHome(AimMode.floor)).ok, isTrue);
+      expect((await fix()).four, isFalse);
+    });
+
     test('save with a bad size still saves the aims', () async {
       final h = (await client.liveStart()).info!.heads.first;
       final r = await client.liveSave(

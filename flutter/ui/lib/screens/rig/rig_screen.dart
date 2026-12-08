@@ -135,7 +135,14 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     try {
       final initial = await review();
       if (!mounted) return;
-      final scope = await showSceneScope(context, initial: initial, load: review, client: app.client, sxOpen: app.sxOpen, rig: true);
+      final scope = await showSceneScope(
+        context,
+        initial: initial,
+        load: (scenes, allMovers, _) => review(scenes, allMovers),
+        client: app.client,
+        sxOpen: app.sxBlocks,
+        rig: true,
+      );
       if (!mounted || scope == null) return;
       await runSave(
         context,
@@ -163,7 +170,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
 
   String _hint(AppState app) {
     if (_data == null) return '';
-    if (app.sxOpen) return 'ShowXpress is open. A save waits until it closes.';
+    if (app.sxBlocks) return 'ShowXpress is open. A save waits until it closes.';
     if (_hung.isEmpty) return 'Tick at least one head.';
     if (!dirty) return 'The show already matches these heads.';
     return [

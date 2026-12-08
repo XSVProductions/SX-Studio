@@ -33,6 +33,7 @@ class AimHeadFix {
     required this.zp,
     required this.zt,
     required this.warn,
+    this.four = false,
   });
 
   factory AimHeadFix.fromJson(Json j) => AimHeadFix(
@@ -47,6 +48,7 @@ class AimHeadFix {
     zp: j.integer('zp'),
     zt: j.integer('zt'),
     warn: j.str('warn'),
+    four: j.boolean('four'),
   );
 
   /// "140 #3".
@@ -74,6 +76,9 @@ class AimHeadFix {
   /// Why this head's aim looks wrong, or ''.
   final String warn;
 
+  /// Sized from four corners instead of one.
+  final bool four;
+
   bool get moved => op != 0 || ot != 0;
 
   Json toJson() => {
@@ -88,6 +93,7 @@ class AimHeadFix {
     'zp': zp,
     'zt': zt,
     'warn': warn,
+    if (four) 'four': true,
   };
 }
 
@@ -170,16 +176,19 @@ extension AimApi on SxClient {
 
   /// Apply tonight's aims at width [w] and depth [d] percent. [force] applies
   /// even when some aims look wrong.
-  Future<ToolResult> aimApply(AimMode mode, {required int w, required int d, bool force = false, String? review, List<String>? scenes}) =>
-      run('/api/apply', {'w': w, 'd': d, 'force': force, 'mode': mode.name, 'review': ?review, 'scenes': ?scenes});
+  /// [extra] are the movements added to the list, as in [reviewAim].
+  Future<ToolResult> aimApply(AimMode mode, {required int w, required int d, bool force = false, String? review, List<String>? scenes, List<String>? extra}) =>
+      run('/api/apply', {'w': w, 'd': d, 'force': force, 'mode': mode.name, 'review': ?review, 'scenes': ?scenes, 'extra': ?extra});
 
   /// Every correction off and size back to 100.
-  Future<ToolResult> aimHome(AimMode mode, {String? review, List<String>? scenes}) =>
-      run('/api/home', {'mode': mode.name, 'review': ?review, 'scenes': ?scenes});
+  Future<ToolResult> aimHome(AimMode mode, {String? review, List<String>? scenes, List<String>? extra}) =>
+      run('/api/home', {'mode': mode.name, 'review': ?review, 'scenes': ?scenes, 'extra': ?extra});
 
   /// Builds a read-only review of the exact Aim files and changed channels.
-  Future<Json> reviewAim(AimMode mode, {required int w, required int d, required bool home, required bool force, List<String>? scenes}) =>
-      post('/api/aim/review', {'mode': mode.name, 'w': w, 'd': d, 'home': home, 'force': force, 'scenes': ?scenes}, (j) => j);
+  /// [extra] are movements added to the list by hand (show paths, see the
+  /// `addable` the review without [scenes] answers), remembered per show.
+  Future<Json> reviewAim(AimMode mode, {required int w, required int d, required bool home, required bool force, List<String>? scenes, List<String>? extra}) =>
+      post('/api/aim/review', {'mode': mode.name, 'w': w, 'd': d, 'home': home, 'force': force, 'scenes': ?scenes, 'extra': ?extra}, (j) => j);
 
   /// Puts ROOM AIM (ADJUST) and ROOM CHECK on the SETUP page.
   Future<ToolResult> aimInstall() => run('/api/aim/install');

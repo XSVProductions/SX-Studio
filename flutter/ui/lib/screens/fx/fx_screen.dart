@@ -8,6 +8,7 @@ import '../../theme.dart';
 import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
 import 'effect_controllers.dart';
+import 'pixel_map_card.dart';
 
 /// Effects the SX Player runs on top of the scenes playing,
 /// locked to its beat. A change goes to the player at once. The APC40's
@@ -30,6 +31,7 @@ class _FxScreenState extends State<FxScreen> {
   int _request = 0;
   _FxEdit? _draft;
   bool _showControllers = false;
+  bool _showPixelMap = false;
 
   /// The slots as shown, with a dragged slider's value in them.
   List<FxSlot> _slots = const [];
@@ -276,6 +278,8 @@ class _FxScreenState extends State<FxScreen> {
                           _showControllers ? 'Hide controllers' : 'Controller assignments',
                           onPressed: () => setState(() => _showControllers = !_showControllers),
                         ),
+                      if (i != null)
+                        MiniButton(_showPixelMap ? 'Hide pixel map' : 'Pixel map', onPressed: () => setState(() => _showPixelMap = !_showPixelMap)),
                       if (on > 0) MiniButton('All off', onPressed: busy ? null : () => _live((client) => client.effectsOff())),
                     ],
                   ),
@@ -298,6 +302,7 @@ class _FxScreenState extends State<FxScreen> {
               ),
             ),
             if (_showControllers && i != null) EffectControllersCard(effects: i),
+            if (_showPixelMap && i != null) PixelMapCard(onSaved: _load),
             if (i != null)
               for (var n = 0; n < _slots.length; n += narrow ? 1 : 2)
                 if (narrow)
@@ -353,6 +358,9 @@ List<EditDifference> _effectDifferences(_FxEdit edit, FxInfo latest) {
     field('$id spread', '${(a.spread * 100).round()} percent', '${(b.spread * 100).round()} percent');
     field('$id mirror', a.mirror ? 'On' : 'Off', b.mirror ? 'On' : 'Off');
     field('$id spread order', fxSpreadOrders[a.spreadOrder], fxSpreadOrders[b.spreadOrder]);
+    field('$id grouping', fxGroupings[a.grouping], fxGroupings[b.grouping]);
+    field('$id block size', a.blockSize, b.blockSize);
+    field('$id pixel direction', fxPixelDirections[a.pixelDirection], fxPixelDirections[b.pixelDirection]);
   }
   return rows;
 }
@@ -413,8 +421,20 @@ class _SlotCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = groups.where((g) => g.key == slot.group).firstOrNull;
-    final moves = fxMoves(slot.kind), colour = slot.kind == 'rainbow';
-    final fits = group == null || (moves ? group.moves : !colour || group.color);
+    final moves = fxMoves(slot.kind);
+    final isPixel = fxIsPixel(slot.kind);
+    final colour = fxIsColor(slot.kind);
+    final String? mismatch = group == null
+        ? null
+        : switch (slot.kind) {
+            'circle' || 'pan' || 'tilt' || 'eight' when !group.moves => 'None of these heads move: pick moving heads.',
+            'zoom' when !group.zoom => 'None of these heads have zoom: pick heads with zoom.',
+            'prism' when !group.prism => 'None of these heads have a prism: pick heads with a prism.',
+            'palette' when !group.color && !group.wheel => 'None of these heads have colour: pick colour heads or movers.',
+            'rainbow' when !group.color => 'None of these heads mix colour: pick colour heads.',
+            'px_wipe' || 'px_chase' || 'px_audio' when !group.color => 'None of these heads mix colour: pick pixel bars, tubes, rings, or colour heads.',
+            _ => null,
+          };
 
     Widget field(String label, Widget child) => Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -475,8 +495,17 @@ class _SlotCard extends StatelessWidget {
       ),
     ];
     final sliders = [
-      slider('size', moves ? 'Size' : (colour ? 'Amount' : 'Depth'), slot.size, (x) => slot.copyWith(size: x)),
-      slider('spread', 'Spread', slot.spread, (x) => slot.copyWith(spread: x)),
+      slider(
+        'size',
+        moves
+            ? 'Size'
+            : slot.kind == 'prism'
+            ? 'Duty'
+            : (colour ? 'Amount' : 'Depth'),
+        slot.size,
+        (x) => slot.copyWith(size: x),
+      ),
+      slider('spread', isPixel ? 'Detail' : 'Spread', slot.spread, (x) => slot.copyWith(spread: x)),
     ];
     // the right wall swings the other way, and the spread can run around the room
     final looks = [
@@ -490,13 +519,40 @@ class _SlotCard extends StatelessWidget {
           ),
         ),
       field(
-        'Spread order',
+        'Grouping',
         SxMenu<String>(
-          items: fxSpreadOrders,
-          value: slot.spreadOrder,
-          onPick: (o) => onSet(slot.copyWith(spreadOrder: o)),
+          items: fxGroupings,
+          value: slot.grouping,
+          onPick: (g) => onSet(slot.copyWith(grouping: g)),
         ),
       ),
+      if (slot.grouping == 'blocks')
+        field(
+          'Block size',
+          SxMenu<int>(
+            items: {for (final b in fxBlockSizes) b: '$b heads'},
+            value: fxBlockSizes.contains(slot.blockSize) ? slot.blockSize : fxBlockSizes.first,
+            onPick: (b) => onSet(slot.copyWith(blockSize: b)),
+          ),
+        ),
+      if (isPixel)
+        field(
+          'Direction',
+          SxMenu<String>(
+            items: fxPixelDirections,
+            value: slot.pixelDirection,
+            onPick: (d) => onSet(slot.copyWith(pixelDirection: d)),
+          ),
+        )
+      else
+        field(
+          'Spread order',
+          SxMenu<String>(
+            items: fxSpreadOrders,
+            value: slot.spreadOrder,
+            onPick: (o) => onSet(slot.copyWith(spreadOrder: o)),
+          ),
+        ),
     ];
 
     return SxCard(
@@ -526,13 +582,10 @@ class _SlotCard extends StatelessWidget {
           ...menus,
           ...sliders,
           ...looks,
-          if (!fits)
+          if (mismatch != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                moves ? 'None of these heads move: pick moving heads.' : 'None of these heads mix colour: pick colour heads.',
-                style: TextStyle(color: Sx.amber, fontSize: 12.5),
-              ),
+              child: Text(mismatch, style: TextStyle(color: Sx.amber, fontSize: 12.5)),
             ),
         ],
       ),

@@ -10,6 +10,7 @@ import '../../player/gig_safety_control.dart';
 import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
 import '../../show/text_files.dart';
+import '../../tools/pixel_map.dart';
 import '../../viz/aim.dart';
 import '../../viz/blind_preview.dart';
 import '../../viz/frame.dart';
@@ -44,6 +45,13 @@ void registerVizRoutes(Engine e) {
     input: _readInput(settingsFile),
     network: network,
     parkedIds: () => e.find<GigSafetyControl>()?.parkedIds ?? const {},
+    pixelLayouts: () {
+      try {
+        return resolvePixelLayouts(e.show(), e.workspace.preferences);
+      } on Object {
+        return const {};
+      }
+    },
   );
   e.provide(stream);
   final rigLayout = VizRigLayout(

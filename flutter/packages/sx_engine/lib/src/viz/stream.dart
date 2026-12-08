@@ -39,6 +39,7 @@ class VizStream {
     this.gdtf,
     this.network,
     this.parkedIds,
+    this.pixelLayouts,
     VizInputSettings input = const VizInputSettings(),
   }) : _show = show,
        _player = player,
@@ -56,6 +57,7 @@ class VizStream {
   final VizGdtfStore? gdtf;
   final VizNetworkInput? network;
   final Set<String> Function()? parkedIds;
+  final Map<String, PixelFixtureLayout> Function()? pixelLayouts;
   final ShowEnv Function() _show;
   final SxPlayer? Function() _player;
   final void Function() _touch;
@@ -157,7 +159,7 @@ class VizStream {
         ? venue?.rigs.where((rig) => rig.patchBinding == patch.binding).firstOrNull ?? venue?.rigs.firstOrNull
         : venue?.rigs.where((rig) => rig.id == selection.rigId).firstOrNull;
     if (selection.rigId != null && rig == null) throw ToolError('Rig not found in this venue.');
-    return VizScene(patch, venue, rig, _generation);
+    return VizScene(patch, venue, rig, _generation, pixelLayouts: pixelLayouts?.call() ?? const {});
   }
 
   VizPatch _readPatch() {
@@ -192,6 +194,14 @@ class VizStream {
       result.writeln(gdtf?.generation ?? 0);
       final parked = [...?parkedIds?.call()]..sort();
       result.writeln(parked.join(','));
+      final px = pixelLayouts?.call() ?? const <String, PixelFixtureLayout>{};
+      if (px.isNotEmpty) {
+        final pxKeys = [...px.keys]..sort();
+        for (final k in pxKeys) {
+          final l = px[k]!;
+          result.writeln('$k:${l.shape}:${l.cols}x${l.rows}:${l.serpentine}:${l.reverse}');
+        }
+      }
       for (final file in files) {
         final info = file.statSync();
         result.write('${file.path}:${info.modified.microsecondsSinceEpoch}:${info.size}\n');

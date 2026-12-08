@@ -133,7 +133,8 @@ class VizPatch {
 
 /// The v1 scene and the decoder mapping used to build it.
 class VizScene {
-  VizScene(this.patch, this.venue, this.rig, this.generation) : _clocks = List.generate(patch.slots.length, (_) => VizShutterClock());
+  VizScene(this.patch, this.venue, this.rig, this.generation, {this.pixelLayouts = const {}})
+    : _clocks = List.generate(patch.slots.length, (_) => VizShutterClock());
 
   static const _sampleRoom = VizRoom(18.288, 24.384, 4.57, 12.2, 16);
   static final _sampleStructures = [
@@ -161,6 +162,7 @@ class VizScene {
   final VizVenue? venue;
   final VizRig? rig;
   final int generation;
+  final Map<String, PixelFixtureLayout> pixelLayouts;
   final List<VizShutterClock> _clocks;
 
   /// A static sample-room look for viewers when the SX Player is stopped.
@@ -246,6 +248,7 @@ class VizScene {
       models.putIfAbsent(id, () => slot.profile.modelJson(id));
       final placement = rig?.placements[slot.id];
       final pose = placement != null && geometry != null ? geometry.placementPose(placement) : approximate[slot.id]!;
+      final pxLayout = slot.profile.pixelCellCount >= 2 ? pixelLayouts[slot.id.fixtureId] : null;
       fixtures.add({
         'fixtureId': slot.id.fixtureId,
         'member': slot.id.member,
@@ -255,6 +258,11 @@ class VizScene {
         'groups': _groups(slot.row.groups),
         'placement': placement == null ? 'approximate' : (bound ? 'placed' : 'needsReview'),
         'visible': slot.visible,
+        if (pxLayout != null) 'pixelShape': pxLayout.shape,
+        if (pxLayout != null && pxLayout.cols > 0) 'pixelCols': pxLayout.cols,
+        if (pxLayout != null && pxLayout.rows > 0) 'pixelRows': pxLayout.rows,
+        if (pxLayout != null && pxLayout.serpentine) 'pixelSerpentine': true,
+        if (pxLayout != null && pxLayout.reverse) 'pixelReverse': true,
         ...pose.toJson(),
       });
     }

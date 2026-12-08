@@ -3516,6 +3516,185 @@ runTest('Blind preview: bridge validates view.options.blind and VizStreamClient 
   }
 });
 
+runTest('F3.2 binary pixel tail round-trip, validation, and multi-cell 3D FixtureRig (bar, tube, ring, grid)', () => {
+  const baseRec = {
+    flags: protocol.FLAG_USABLE_DMX | protocol.FLAG_HAS_DIMMER,
+    panDeg: 0,
+    tiltDeg: 0,
+    dimmer: 1,
+    c0: 0.5,
+    c1: 0.5,
+    c2: 0.5,
+    white: 0,
+    amber: 0,
+    uv: 0,
+    beamAngleDeg: 35,
+    wheel1Id: 65535,
+    wheel2Id: 65535,
+    shutterMode: 0,
+    strobeRateHz: 0,
+    openDuty: 1,
+    shutterAnchorMs: 0,
+  };
+
+  // Without pixels -> header flags bit 0 stays 0 and exact fixed size
+  const legacyBuf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 1, clockMs: 100, generation: 1, patchRevision: 1 },
+    [baseRec]
+  );
+  assert.equal(legacyBuf.byteLength, protocol.BINARY_HEADER_BYTES + protocol.BINARY_FIXTURE_BYTES);
+  const legacyDec = protocol.decodeBinarySnapshot(legacyBuf);
+  assert.ok(legacyDec);
+  assert.equal(legacyDec.header.flags & protocol.HEADER_FLAG_PIXELS, 0);
+  assert.equal(legacyDec.records[0].pixels, undefined);
+
+  // With per-cell pixels -> compact tail encodes & decodes accurately
+  const cells = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+    [1, 1, 1],
+  ];
+  const pxBuf = protocol.encodeBinarySnapshot(
+    { flags: 0, sequence: 2, clockMs: 200, generation: 1, patchRevision: 1 },
+    [baseRec, { ...baseRec, pixels: cells }]
+  );
+  assert.equal(
+    pxBuf.byteLength,
+    protocol.BINARY_HEADER_BYTES + 2 * protocol.BINARY_FIXTURE_BYTES + 2 + 4 + 4 * 3
+  );
+  const pxDec = protocol.decodeBinarySnapshot(pxBuf);
+  assert.ok(pxDec);
+  assert.notEqual(pxDec.header.flags & protocol.HEADER_FLAG_PIXELS, 0);
+  assert.equal(pxDec.records[0].pixels, undefined);
+  assert.equal(pxDec.records[1].pixels.length, 4);
+  assert.ok(Math.abs(pxDec.records[1].pixels[0][0] - 1) < 0.01);
+  assert.ok(Math.abs(pxDec.records[1].pixels[2][2] - 1) < 0.01);
+
+  // Truncated pixel tail is rejected
+  assert.equal(protocol.decodeBinarySnapshot(pxBuf.slice(0, pxBuf.byteLength - 2)), null);
+
+  // resolveFixtureRecordToState forwards pixels
+  const dyn = protocol.resolveFixtureRecordToState(pxDec.records[1], undefined, 200);
+  assert.equal(dyn.pixels.length, 4);
+
+  // Multi-cell 3D FixtureRig builds per-cell pixel materials for bar, tube, uplight ring, and 2D grid
+  const rig = new rigMod.FixtureRig();
+  rig.loadFixtures([
+    {
+      fixtureId: 'bar1',
+      member: 0,
+      name: 'LED Bar',
+      category: 'pixel_bar',
+      pixelCount: 4,
+      pixelShape: 'bar',
+      position: [-2, 3, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 40,
+      maxBeamDeg: 40,
+      maxFlux: 10,
+      rangeM: 12,
+      castsShadow: false,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'tube1',
+      member: 0,
+      name: 'LED Tube',
+      category: 'pixel_bar',
+      pixelCount: 8,
+      pixelShape: 'tube',
+      position: [0, 1.5, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 60,
+      maxBeamDeg: 60,
+      maxFlux: 8,
+      rangeM: 10,
+      castsShadow: false,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'ring1',
+      member: 0,
+      name: 'Uplight Ring',
+      category: 'uplight',
+      pixelCount: 6,
+      pixelShape: 'ring',
+      position: [2, 0, 0],
+      rotation: [1, 0, 0, 0],
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 35,
+      maxBeamDeg: 35,
+      maxFlux: 10,
+      rangeM: 12,
+      castsShadow: false,
+      throwsLight: true,
+    },
+    {
+      fixtureId: 'grid1',
+      member: 0,
+      name: 'Pixel Matrix',
+      category: 'pixel_bar',
+      pixelCount: 4,
+      pixelShape: 'grid',
+      pixelCols: 2,
+      pixelRows: 2,
+      pixelSerpentine: true,
+      position: [4, 2, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 50,
+      maxBeamDeg: 50,
+      maxFlux: 12,
+      rangeM: 12,
+      castsShadow: false,
+      throwsLight: true,
+    },
+  ]);
+
+  const list = rig.fixtures;
+  assert.equal(list.length, 4);
+  assert.equal(list[0].pixelMaterials.length, 4);
+  assert.equal(list[1].pixelMaterials.length, 8);
+  assert.equal(list[2].pixelMaterials.length, 6);
+  assert.equal(list[3].pixelMaterials.length, 4);
+
+  // Update drives distinct per-cell colours and leaves dark cells subtly dark
+  rig.update(
+    0.016,
+    new Map([
+      [
+        'bar1:0',
+        {
+          ...protocol.createDefaultFixtureState(),
+          dimmer: 1,
+          pixels: [
+            [1, 0, 0],
+            [0, 0, 0],
+            [0, 0, 1],
+            [1, 1, 1],
+          ],
+        },
+      ],
+    ]),
+    true
+  );
+  assert.ok(list[0].pixelMaterials[0].color.r > 1.5);
+  assert.ok(list[0].pixelMaterials[1].color.r < 0.1);
+  assert.ok(list[0].pixelMaterials[2].color.b > 1.5);
+  rig.dispose();
+});
+
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);

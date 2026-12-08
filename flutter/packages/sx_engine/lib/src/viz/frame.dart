@@ -6,8 +6,17 @@ const vizProtocolVersion = 1;
 /// The maximum number of fixture slots in one v1 scene.
 const vizMaxFixtures = 8192;
 
+/// The maximum number of RGB cells encoded per fixture in one v1 pixel tail.
+const vizMaxPixelsPerFixture = 256;
+
 /// The reserved wheel slot for unfiltered light.
 const vizNoWheel = 65535;
+
+/// Optional header flags for one v1 frame (u16 at byte offset 6).
+abstract final class VizHeaderFlags {
+  /// When set, a compact per-cell RGB pixel tail follows the 64-byte records.
+  static const pixels = 1;
+}
 
 /// Per-fixture flag bits for one v1 frame.
 abstract final class VizFlags {
@@ -36,6 +45,7 @@ class FixtureState {
     this.prismLinear = false,
     this.prismSpreadDeg = 0,
     this.prismSpinRpm = 0,
+    this.pixels = const [],
   });
 
   final int flags, wheel1, wheel2, anchorMs;
@@ -45,6 +55,11 @@ class FixtureState {
   final int prismFacets, prismSpinRpm;
   final bool prismLinear;
   final double prismSpreadDeg;
+
+  /// Optional per-cell RGB bytes `[r0, g0, b0, r1, g1, b1, ...]` (`0..255`) for
+  /// multi-cell fixtures. Empty for single-cell fixtures so v1 frames stay
+  /// byte-for-byte identical to the original fixed-stride layout.
+  final List<int> pixels;
 }
 
 /// Encodes a full v1 frame in the scene's slot order.
@@ -57,9 +72,23 @@ Uint8List encodeVizFrame({
 }) {
   if (states.length > vizMaxFixtures) throw ArgumentError.value(states.length, 'states', 'too many fixtures');
   const header = 32, stride = 64, endian = Endian.little;
-  final data = ByteData(header + states.length * stride)
+
+  final pixelEntries = <(int slotIndex, int cellCount, List<int> rgb)>[];
+  var tailBytes = 0;
+  for (final (i, state) in states.indexed) {
+    final cellCount = (state.pixels.length ~/ 3).clamp(0, vizMaxPixelsPerFixture);
+    if (cellCount >= 2) {
+      pixelEntries.add((i, cellCount, state.pixels));
+      tailBytes += 4 + cellCount * 3;
+    }
+  }
+  final hasPixels = pixelEntries.isNotEmpty;
+  final totalBytes = header + states.length * stride + (hasPixels ? 2 + tailBytes : 0);
+
+  final data = ByteData(totalBytes)
     ..setUint32(0, 0x5a565853, endian)
     ..setUint16(4, vizProtocolVersion, endian)
+    ..setUint16(6, hasPixels ? VizHeaderFlags.pixels : 0, endian)
     ..setUint32(8, sequence, endian)
     ..setFloat64(12, clockMs, endian)
     ..setUint16(20, states.length, endian)
@@ -89,6 +118,20 @@ Uint8List encodeVizFrame({
     }
     for (var channel = 0; channel < 6; channel++) {
       data.setFloat32(at + 16 + channel * 4, state.mix[channel], endian);
+    }
+  }
+  if (hasPixels) {
+    var cursor = header + states.length * stride;
+    data.setUint16(cursor, pixelEntries.length, endian);
+    cursor += 2;
+    for (final (slotIndex, cellCount, rgb) in pixelEntries) {
+      data
+        ..setUint16(cursor, slotIndex, endian)
+        ..setUint16(cursor + 2, cellCount, endian);
+      cursor += 4;
+      for (var c = 0; c < cellCount * 3; c++) {
+        data.setUint8(cursor++, rgb[c].clamp(0, 255));
+      }
     }
   }
   return data.buffer.asUint8List();

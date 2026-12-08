@@ -1,5 +1,6 @@
 import '../../show/show_env.dart';
 import '../../tools/color.dart';
+import '../../tools/effects.dart';
 import '../../tools/preset_player.dart';
 import '../api.dart';
 import '../engine.dart';
@@ -20,6 +21,7 @@ void registerColorRoutes(Engine e) {
       if (name.length > 30) name = name.substring(0, 30);
       final result = colorApply(e.show(), hex, name: name);
       e.find<PresetPlayer>()?.refresh();
+      e.find<EffectsControl>()?.refreshRig();
       return result;
     },
   );

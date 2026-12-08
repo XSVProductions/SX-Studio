@@ -43,6 +43,7 @@ export 'src/workspace.dart';
 export 'src/show_transfer.dart';
 export 'src/fixture_list.dart';
 export 'src/effects.dart';
+export 'src/pixel_map.dart';
 export 'src/cues.dart';
 export 'src/night.dart';
 export 'src/presets.dart';

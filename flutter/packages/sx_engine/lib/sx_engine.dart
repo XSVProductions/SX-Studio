@@ -52,6 +52,7 @@ export 'src/tools/cues.dart';
 export 'src/tools/load_in.dart';
 export 'src/tools/night.dart';
 export 'src/tools/effects.dart';
+export 'src/tools/pixel_map.dart';
 export 'src/tools/presets.dart';
 export 'src/tools/gdrive.dart';
 export 'src/system/laptop.dart';

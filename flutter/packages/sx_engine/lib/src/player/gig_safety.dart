@@ -17,10 +17,11 @@ import 'effects.dart';
 ///      to byte-for-byte what was running underneath
 ///   5. Flash / Blinder (F1.5): momentary hold-to-fire full white Flash or warm
 ///      Blinder (clears on release, with a 10 s safety dead-man timeout)
-///   6. Group dimmers (F1.5) & ShowXpress master faders
+///   6. Group dimmers (F1.5)
 ///   7. Existing pipeline: scenes/movements (scaled by Speed Master) -> crossfade
 ///      -> preset layers & drop -> effects (scaled by Speed Master & Breakdown
-///      auto-hold, excluding parked heads from spread math) -> aim override
+///      auto-hold, excluding parked heads from spread math) -> ShowXpress master
+///      faders -> aim override
 class GigSafetyLayer {
   static const double mcDuckFadeMs = 1000.0;
   static const double breakdownEaseMs = 1000.0;

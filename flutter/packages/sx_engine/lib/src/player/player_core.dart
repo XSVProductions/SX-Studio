@@ -291,6 +291,12 @@ class PlayerCore {
     final n = csRound0(b).toInt();
     _beatN = ((n + 3) ~/ 4) * 4;
     _lastTick = now;
+    // Explicit Sync re-locks scene and effect beat accumulators to the real beat.
+    final synced = _beatAt(now);
+    _lastRawBeat = synced;
+    _sceneBeat = synced;
+    _fxBeat = synced;
+    _hasBeatAccum = true;
     for (final p in _plays) {
       if (!p.bp) continue;
       p
@@ -542,10 +548,11 @@ class PlayerCore {
   ///   3. Photographer-safe lock (F1.3, gigSafety)
   ///   4. MC duck speech wash (F1.2, gigSafety)
   ///   5. Flash / Blinder hold-to-fire (F1.5, gigSafety)
-  ///   6. Group dimmers (F1.5, gigSafety) and ShowXpress master faders
+  ///   6. Group dimmers (F1.5, gigSafety)
   ///   7. Existing pipeline: scenes/movements (scaled by Speed Master) ->
   ///      crossfade -> preset layers & drop -> effects (scaled by Speed Master
-  ///      & Breakdown auto-hold, parked heads excluded) -> aim override
+  ///      & Breakdown auto-hold, parked heads excluded) -> ShowXpress master
+  ///      faders -> aim override
   Uint8List frame(double now) {
     _lastNow = now;
     _cueFollow(now);
@@ -555,26 +562,27 @@ class PlayerCore {
     final b = _beatAt(now);
     _lastB = b;
     final speedMul = gigSafety.speedMaster;
+    // Beat accumulators scale forward beat delta by Speed Master (and Breakdown
+    // auto-hold for effects), while passing backward jumps (e.g. Sync / resync)
+    // straight through so 1x stays locked to the real beat. Returning from 0.5x
+    // or 2x back to 1x keeps smooth continuous phase without a sudden jump, and
+    // an explicit Sync re-locks cleanly to the real beat.
     if (!_hasBeatAccum) {
       _sceneBeat = b;
       _fxBeat = b;
       _lastRawBeat = b;
       _hasBeatAccum = true;
     } else {
-      final db = math.max(0.0, b - _lastRawBeat);
+      final raw = b - _lastRawBeat;
       _lastRawBeat = b;
-      if (speedMul == 1.0 && _sceneBeat == b - db) {
-        _sceneBeat = b;
-      } else {
-        _sceneBeat += db * speedMul;
-      }
+      final db = math.max(0.0, raw);
+      final jump = math.min(0.0, raw);
+      _sceneBeat += db * speedMul + jump;
+      if (speedMul == 1.0 && (_sceneBeat - b).abs() < 1e-6) _sceneBeat = b;
       if (!gigSafety.mcDuckOn) {
         final fxMul = speedMul * gigSafety.breakdownFactor;
-        if (fxMul == 1.0 && _fxBeat == b - db) {
-          _fxBeat = b;
-        } else {
-          _fxBeat += db * fxMul;
-        }
+        _fxBeat += db * fxMul + jump;
+        if (fxMul == 1.0 && (_fxBeat - b).abs() < 1e-6) _fxBeat = b;
       }
     }
     final sceneBeat = _sceneBeat;
@@ -625,10 +633,10 @@ class PlayerCore {
     final o = Uint8List.fromList(f);
     presetLayers.apply(o, now);
     if (fx) applyEffects(o, fxBeat, _fxRig, _fx, protectedColours: presetLayers.paletteChannels, parkedIds: gigSafety.parkedIds);
+    if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
     }
-    if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     if (safety) gigSafety.applyOutputLayers(o, _fxRig, now);
     return _blackout ? _applyBlackout(o) : o;
   }

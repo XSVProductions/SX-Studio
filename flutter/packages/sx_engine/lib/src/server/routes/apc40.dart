@@ -58,6 +58,28 @@ void registerApc40Routes(Engine e) {
 /// The show's button colours by title (lower case), read again when live.ini changes.
 ({String key, Map<String, String> colors})? _colorCache;
 
+/// The show's ShowXpress master fader indexes from live.ini, cached on path and mtime.
+({String key, Set<int> faders})? _faderCache;
+
+Set<int> _usedMasterFaders(ShowEnv env) {
+  final f = env.file('Live/live.ini');
+  final stat = f.existsSync() ? f.statSync() : null;
+  final key = '${env.root}|${stat?.modified.microsecondsSinceEpoch ?? 0}|${stat?.size ?? 0}';
+  final c = _faderCache;
+  if (c != null && c.key == key) return c.faders;
+  final faders = <int>{};
+  try {
+    for (final mf in LiveInfo.read(env).faders) {
+      faders.add(mf.k);
+    }
+  } on Object {
+    // If live.ini cannot be read, treat as regular speed/master fader.
+  }
+  final out = Set<int>.unmodifiable(faders);
+  _faderCache = (key: key, faders: out);
+  return out;
+}
+
 Map<String, String> _buttonColors(ShowEnv env) {
   final f = env.file('Live/live.ini');
   final key = '${env.root}|${f.existsSync() ? f.lastModifiedSync().microsecondsSinceEpoch : 0}';
@@ -112,14 +134,7 @@ void _onPlayer(Engine e, Apc40PlayerAction a) {
     case Apc40PlayerFader(:final k, :final v):
       final clamped = double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4));
       if (pl is LabPlayer) {
-        final usedFaders = <int>{};
-        try {
-          for (final f in LiveInfo.read(e.show()).faders) {
-            usedFaders.add(f.k);
-          }
-        } on Object {
-          // If live.ini cannot be read, treat as regular speed/master fader.
-        }
+        final usedFaders = _usedMasterFaders(e.show());
         final handled = usedFaders.isNotEmpty && (e.find<GigSafetyControl>()?.apc40Fader(k, clamped, usedFaders) ?? false);
         if (!handled) pl.send(FaderCommand(k, clamped));
       }

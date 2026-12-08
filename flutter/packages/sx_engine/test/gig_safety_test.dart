@@ -356,6 +356,71 @@ void main() {
       expect(core.gigSafety.flashMode, 'off');
       expect(timedOut[9], 0);
     });
+
+    test('beat accumulator stays locked to real beat after backward beat jump and Sync, and keeps smooth phase across 0.5x -> 1x', () {
+      final core = _makeCore();
+      final fxSlot = const FxSlot(id: 'fx_pulse', kind: 'pulse', group: 'movers', on: true, rate: 2.0, size: 1.0, spread: 0.0);
+      core.apply(EffectsCommand([fxSlot], _testRig()), 0);
+
+      // Run at 1x to beat 1.4 (700 ms at 120 BPM).
+      core.frame(0);
+      core.frame(700);
+      expect(core.beat(700), closeTo(1.4, 0.01));
+
+      // Trigger a backward beat jump via tap/extBeat at t=700 (rounds 1.4 back to 1.0).
+      core.tap(700);
+      expect(core.beat(700), closeTo(1.0, 0.01));
+      final atBeat1 = core.frame(700);
+      // At beat 1.0 of a 2-beat pulse: ph = 0.5 -> cos(pi) = -1 -> pulse dips dimmer to 0!
+      expect(atBeat1[4], 0);
+
+      // Advance 500 ms to beat 2.0 -> ph = 0.0 -> pulse returns to full dimmer 200!
+      final atBeat2 = core.frame(1200);
+      expect(atBeat2[4], 200);
+
+      // Switch to 0.5x for 1000 ms (real beat advances +2.0 to 4.0, fxBeat advances +1.0 to 3.0 -> ph = 0.5 -> dim 0).
+      core.apply(const GigSafetyCommand(speedMaster: 0.5), 1200);
+      final afterHalf = core.frame(2200);
+      expect(core.beat(2200), closeTo(4.0, 0.01));
+      expect(afterHalf[4], 0);
+
+      // Return to 1x: keeps smooth continuous phase without jumping (at t=2200, fxBeat is still 3.0 -> dim 0;
+      // after +500 ms at 1x, fxBeat advances +1.0 to 4.0 -> ph = 0.0 -> dim 200).
+      core.apply(const GigSafetyCommand(speedMaster: 1.0), 2200);
+      expect(core.frame(2200)[4], 0);
+      expect(core.frame(2700)[4], 200);
+
+      // Explicit Sync at t=2950 (beat 5.5 -> snaps to beat 8.0, ph = 0.0 -> dim 200) re-locks effects to the real beat.
+      core.syncBeat(2950);
+      expect(core.beat(2950), closeTo(8.0, 0.01));
+      expect(core.frame(2950)[4], 200);
+      expect(core.frame(3450)[4], 0); // beat 9.0 -> ph = 0.5 -> dim 0
+    });
+
+    test('ShowXpress master faders run before aim override while safety layers still run after aim override', () {
+      final rig = FxRig(
+        heads: _testRig().heads,
+        groups: _testRig().groups,
+        masters: const {
+          0: [4, 24],
+        },
+      );
+      final core = _makeCore();
+      core.apply(EffectsCommand(const [], rig), 0);
+      // Dim ShowXpress master fader 0 to 0.5, and aim-override channel 5 (head 1 dimmer, 1-based) to 220.
+      core.setFader(0, 0.5);
+      core.apply(const AimOverrideCommand({5: 220}), 100);
+      final aimed = core.frame(100);
+      // Master fader dimmed head 2 (180 -> 90), but did NOT dim head 1's aim override (220)!
+      expect(aimed[24], 90);
+      expect(aimed[4], 220);
+
+      // Safety layer (Park) still wins over aim override!
+      core.apply(const GigSafetyCommand(settings: GigSafetySettings(parkedIds: ['1'])), 200);
+      final parked = core.frame(200);
+      expect(parked[4], 0);
+      expect(parked[6], 4);
+    });
   });
 
   group('Engine routes, per-project persistence, 3D parked visibility, and GigSafetyLink', () {

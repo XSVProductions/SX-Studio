@@ -22,8 +22,8 @@ import 'journal.dart';
 // Port of `df_aim.ps1` (every action but the console menu).
 
 /// What the Aim Movers screen shows. Writes nothing. Port of `-Action Preview`.
-AimPreview aimPreview(ShowEnv env, AimMode mode) {
-  final s = AimShow(env, mode);
+AimPreview aimPreview(ShowEnv env, AimMode mode, {Set<String> extra = const {}}) {
+  final s = AimShow(env, mode, extra: extra);
   final a = s.currentAims();
   final byId = {for (final m in s.movers) m.id: m};
   final copies = s.addPartnerAims(a);
@@ -198,8 +198,16 @@ String _report(List<String> lines) => lines.join('\n');
 /// With [clearOthers] (the app always) every movement it does not aim gets its
 /// pan/tilt offsets back to 0, see [AimShow.clearOtherOffsets]. Port of
 /// `-Action Apply -NoPrompt`, which never did that.
-String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false, Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
-  final s = AimShow(env, mode)..requireSxClosed();
+String aimApply(
+  ShowEnv env,
+  AimMode mode, {
+  String size = '',
+  bool force = false,
+  Set<String>? scenes,
+  bool clearOthers = false,
+  Set<String> extra = const {},
+}) => WriteJournal.run((j) {
+  final s = AimShow(env, mode, extra: extra)..requireSxClosed();
   final selected = s.checkedSelection(scenes);
   final out = _prepare(s, j);
   final a = s.readAimScene();
@@ -235,8 +243,8 @@ String aimApply(ShowEnv env, AimMode mode, {String size = '', bool force = false
 
 /// Every correction off, size 100, aim scene back to home. The shapes are
 /// kept. [clearOthers] as in [aimApply]. Port of `-Action Home`.
-String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes, bool clearOthers = false}) => WriteJournal.run((j) {
-  final s = AimShow(env, mode)..requireSxClosed();
+String aimHome(ShowEnv env, AimMode mode, {Set<String>? scenes, bool clearOthers = false, Set<String> extra = const {}}) => WriteJournal.run((j) {
+  final s = AimShow(env, mode, extra: extra)..requireSxClosed();
   final selected = s.checkedSelection(scenes, home: true);
   final out = _prepare(s, j);
   final h = s.homeAims();

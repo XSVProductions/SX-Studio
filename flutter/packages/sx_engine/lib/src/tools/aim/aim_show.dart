@@ -50,7 +50,10 @@ class PartnerCopy {
 /// Construction is the top of `df_aim.ps1` (and its Room block), so it
 /// refuses in the same order and with the same words.
 class AimShow {
-  AimShow(this.env, this.mode) {
+  /// [extra]: movements the user added to the list (file names in the
+  /// Generator projects folder), aimed like the ones found on the
+  /// MOVEMENTS page.
+  AimShow(this.env, this.mode, {Set<String> extra = const {}}) : extra = {for (final f in extra) f} {
     final root = env.root;
     if (!File('$root/Live/live.ini').existsSync()) throw ToolError("Show not found at '$root'. NOTHING was changed.");
     gdir = '$root/Editor/Generator/projects';
@@ -81,6 +84,9 @@ class AimShow {
 
   final ShowEnv env;
   final AimMode mode;
+
+  /// Movements the user added, see the constructor.
+  final Set<String> extra;
 
   late final String gdir;
 
@@ -347,7 +353,11 @@ class AimShow {
   /// GRAND ENTRANCE and ROOM CHECK. Port of `Get-TargetGpjs`.
   List<String> targetGpjs() {
     final checkNames = psSorted<String>(checks.keys, [(k) => k]);
-    if (mode == AimMode.room) return _unique([...roomFiles, ...checkNames]);
+    final added = [
+      for (final f in psSorted<String>(extra, [(k) => k]))
+        if (!checks.keys.any((c) => psEq(c, f)) && File('$gdir/$f').existsSync()) f,
+    ];
+    if (mode == AimMode.room) return _unique([...roomFiles, ...added, ...checkNames]);
     final lt = readLines('${env.root}/Live/live.ini');
     final pages = <String>[];
     String? pg;
@@ -381,8 +391,30 @@ class AimShow {
       final g = gpj.firstMatch(l);
       if (on && g != null) files.add(g[1]!);
     }
+    for (final f in added) {
+      if (!files.any((x) => psEq(x, f))) files.add(f);
+    }
     files.addAll(checkNames);
     return _unique(files).where((f) => !likeAny(f, skip.map((s) => '$s*'))).toList();
+  }
+
+  /// Movements the user could add to the list: every other `.gpj` in the
+  /// Generator projects folder, except the checks and the ones this tool
+  /// leaves alone.
+  List<String> addableMovements() {
+    final dir = Directory(gdir);
+    if (!dir.existsSync()) return const [];
+    final have = {for (final f in targetGpjs()) f.toLowerCase()};
+    return psSorted<String>(
+      [
+        for (final f in dir.listSync(followLinks: false).whereType<File>())
+          if (p.extension(f.path).toLowerCase() == '.gpj')
+            if (p.basename(f.path) case final n
+                when !have.contains(n.toLowerCase()) && !checks.keys.any((c) => psEq(c, n)) && !likeAny(n, skip.map((s) => '$s*')))
+              n,
+      ],
+      [(n) => n],
+    );
   }
 
   /// `Select-Object -Unique`: the first of each, comparing with case.

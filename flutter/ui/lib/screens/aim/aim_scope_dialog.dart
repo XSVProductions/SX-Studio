@@ -5,13 +5,14 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../scene/scene_impact.dart';
 
-typedef SceneReviewChoice = ({String revision, String reviewedAt, List<String> scenes, List<String> allMovers});
+/// [extra]: aim only, the movements added to the list by hand.
+typedef SceneReviewChoice = ({String revision, String reviewedAt, List<String> scenes, List<String> allMovers, List<String> extra});
 
 /// Lets the operator choose output scenes and review the staged files.
 Future<SceneReviewChoice?> showSceneScope(
   BuildContext context, {
   required Json initial,
-  required Future<Json> Function(List<String>, List<String>) load,
+  required Future<Json> Function(List<String> scenes, List<String> allMovers, List<String> extra) load,
   required SxClient client,
   required bool sxOpen,
   bool home = false,
@@ -25,7 +26,7 @@ class _AimScopeDialog extends StatefulWidget {
   const _AimScopeDialog({required this.initial, required this.load, required this.client, required this.sxOpen, required this.home, required this.rig});
 
   final Json initial;
-  final Future<Json> Function(List<String>, List<String>) load;
+  final Future<Json> Function(List<String> scenes, List<String> allMovers, List<String> extra) load;
   final SxClient client;
   final bool sxOpen, home, rig;
 
@@ -38,6 +39,10 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
   late final _selected = widget.initial.strList('selected').toSet();
   late final _allMovers = widget.initial.strList('allMovers').toSet();
   late final _newCandidates = widget.initial.strList('newCandidates').toSet();
+
+  /// Aim only: movements added by hand, and the ones that could be.
+  late final _extra = widget.initial.strList('extra').toSet();
+  late final _addable = widget.initial.strList('addable').toSet();
   Json? _preview;
   var _error = '';
   var _busy = false;
@@ -48,7 +53,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
       _error = '';
     });
     try {
-      final preview = await widget.load(_selected.toList(), _allMovers.toList());
+      final preview = await widget.load(_selected.toList(), _allMovers.toList(), _extra.toList());
       if (mounted) setState(() => _preview = preview);
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -56,6 +61,44 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  /// Name without the folder, for the add list.
+  static String _name(String path) => path.split('/').last.replaceAll(RegExp(r'\.gpj$', caseSensitive: false), '');
+
+  Future<void> _add() async {
+    final pick = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        backgroundColor: Sx.panel,
+        title: Text('Add a movement', style: Sx.title),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text('Movements in this show that are not on the MOVEMENTS page. The one you pick gets the aim too.', style: Sx.sub),
+          ),
+          for (final f in (_addable.toList()..sort()))
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, f),
+              child: Text(_name(f), style: TextStyle(color: Sx.text)),
+            ),
+        ],
+      ),
+    );
+    if (pick == null || !mounted) return;
+    setState(() {
+      _addable.remove(pick);
+      _extra.add(pick);
+      if (!_scenes.contains(pick)) _scenes.add(pick);
+      _selected.add(pick);
+    });
+  }
+
+  void _removeAdded(String file) => setState(() {
+    _extra.remove(file);
+    _scenes.remove(file);
+    _selected.remove(file);
+    _addable.add(file);
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -93,6 +136,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                   MiniButton('Tick all', onPressed: _busy ? null : () => setState(() => _selected.addAll(_scenes))),
                   MiniButton('Untick all', onPressed: _busy ? null : () => setState(_selected.clear)),
                   Text('${_selected.length} of ${_scenes.length} selected', style: Sx.sub),
+                  if (!widget.rig && _addable.isNotEmpty) MiniButton('Add a movement', onPressed: _busy ? null : _add),
                 ],
               ),
             ErrorBox(_error),
@@ -109,7 +153,11 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           title: Text(file, style: Sx.sub),
-                          subtitle: _newCandidates.contains(file) ? Text('New candidate', style: TextStyle(color: Sx.amber)) : null,
+                          subtitle: _extra.contains(file)
+                              ? Text('Added by you', style: TextStyle(color: Sx.blue))
+                              : _newCandidates.contains(file)
+                              ? Text('New candidate', style: TextStyle(color: Sx.amber))
+                              : null,
                           value: _selected.contains(file),
                           onChanged: _busy
                               ? null
@@ -140,6 +188,11 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
                                           _allMovers.remove(file);
                                         }
                                       }),
+                              ),
+                            if (_extra.contains(file))
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: MiniButton('Take off the list', onPressed: _busy ? null : () => _removeAdded(file)),
                               ),
                             if (file.startsWith('scenes/') && file.toLowerCase().endsWith('.scex'))
                               Align(
@@ -192,6 +245,7 @@ class _AimScopeDialogState extends State<_AimScopeDialog> {
               reviewedAt: _preview!.str('reviewedAt'),
               scenes: _selected.toList(),
               allMovers: _allMovers.toList(),
+              extra: _extra.toList(),
             )),
           ),
       ],

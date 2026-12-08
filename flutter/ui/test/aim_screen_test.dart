@@ -116,6 +116,8 @@ Future<(Map<String, Map<String, Object?>>, AppState)> _mount(
                 'revision': 'reviewed',
                 'scenes': _aimTargets,
                 'selected': posts[path]!['scenes'] ?? _aimTargets,
+                'extra': posts[path]!['extra'] ?? const <String>[],
+                'addable': [if (!((posts[path]!['extra'] as List?) ?? const []).contains(_mine)) _mine],
                 'changes': [
                   {
                     'file': _aimTargets.first,
@@ -146,6 +148,9 @@ Future<(Map<String, Map<String, Object?>>, AppState)> _mount(
   return (posts, app);
 }
 
+/// A movement on no MOVEMENTS page, which the review offers to add.
+const _mine = 'Editor/Generator/projects/MY SWEEP.gpj';
+
 void main() {
   testWidgets('shows the heads and applies at the size last used on this show', (tester) async {
     final (posts, app) = await _mount(tester);
@@ -171,6 +176,7 @@ void main() {
       'mode': 'floor',
       'review': 'reviewed',
       'scenes': [_aimTargets.first],
+      'extra': <String>[],
     });
     expect(find.text('Applied to the show'), findsOneWidget);
     expect(find.text('CHANGED · STAR.gpj · 12 values changed'), findsOneWidget);
@@ -192,6 +198,36 @@ void main() {
     await tester.tap(find.text('Apply selected'));
     await tester.pumpAndSettle();
     expect(posts['/api/apply']!['force'], true);
+    app.dispose();
+  });
+
+  testWidgets('a movement can be added to the aim list, and taken off again', (tester) async {
+    final (posts, app) = await _mount(tester);
+    await tester.tap(find.text('Apply to show'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add a movement'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MY SWEEP'));
+    await tester.pumpAndSettle();
+    expect(find.text(_mine), findsOneWidget);
+    expect(find.text('Added by you'), findsOneWidget);
+    expect(find.text('Add a movement'), findsNothing, reason: 'nothing else to add');
+
+    await tester.tap(find.text('Take off the list'));
+    await tester.pumpAndSettle();
+    expect(find.text(_mine), findsNothing);
+    await tester.tap(find.text('Add a movement'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MY SWEEP'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Review selected'));
+    await tester.pumpAndSettle();
+    expect(posts['/api/aim/review']!['extra'], [_mine]);
+    expect(posts['/api/aim/review']!['scenes'], contains(_mine));
+    await tester.tap(find.text('Apply selected'));
+    await tester.pumpAndSettle();
+    expect(posts['/api/apply']!['extra'], [_mine]);
     app.dispose();
   });
 

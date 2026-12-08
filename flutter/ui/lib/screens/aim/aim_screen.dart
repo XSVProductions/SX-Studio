@@ -258,20 +258,21 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     if (scope == null || !mounted) return;
     await _save(
       'Applying to the show...',
-      () => _client.aimApply(mode, w: w, d: d, force: force, review: scope.revision, scenes: scope.scenes),
+      () => _client.aimApply(mode, w: w, d: d, force: force, review: scope.revision, scenes: scope.scenes, extra: scope.extra),
       (r) => _applied(r, home: false),
     );
   }
 
   Future<SceneReviewChoice?> _review(AimMode mode, {required int w, required int d, required bool force, required bool home}) async {
-    Future<Json> load(List<String>? scenes) => _client.reviewAim(mode, w: w, d: d, home: home, force: force, scenes: scenes);
+    Future<Json> load(List<String>? scenes, [List<String>? extra]) =>
+        _client.reviewAim(mode, w: w, d: d, home: home, force: force, scenes: scenes, extra: extra);
     try {
       final initial = await load(null);
       if (!mounted) return null;
       return await showSceneScope(
         context,
         initial: initial,
-        load: (scenes, _) => load(scenes),
+        load: (scenes, _, extra) => load(scenes, extra),
         client: _client,
         sxOpen: AppScope.read(context).sxOpen,
         home: home,
@@ -286,7 +287,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     final mode = _mode;
     final scope = await _review(mode, w: 100, d: 100, force: false, home: true);
     if (scope == null || !mounted) return;
-    await _save('Resetting...', () => _client.aimHome(mode, review: scope.revision, scenes: scope.scenes), (r) {
+    await _save('Resetting...', () => _client.aimHome(mode, review: scope.revision, scenes: scope.scenes, extra: scope.extra), (r) {
       _sized.remove(mode);
       return _applied(r, home: true);
     });

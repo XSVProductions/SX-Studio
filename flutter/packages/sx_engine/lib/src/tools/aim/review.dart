@@ -9,6 +9,7 @@ import '../../player/sx_show.dart';
 import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
 import 'aim.dart';
+import '../../ps_compat.dart';
 import 'aim_show.dart';
 
 /// A reviewed Aim apply or reset. Generated adjustments and check files are
@@ -50,21 +51,27 @@ class AimReview {
   }
 }
 
-({Set<String> scenes, Set<String> selected, Set<String> newCandidates, FileEdit scope}) _selection(
+({Set<String> scenes, Set<String> selected, Set<String> newCandidates, FileEdit scope, AimShow aim}) _selection(
   ShowEnv show,
   String settings,
   AimMode mode, {
   required bool home,
   Set<String>? choose,
+  Set<String>? extra,
 }) {
   final canonical = Directory(show.root).resolveSymbolicLinksSync();
   final scopePath = p.join(settings, 'aim-scope', '${fileEditRevision(canonical, const [])}-${mode.name}.json');
   if (p.isWithin(canonical, p.absolute(scopePath))) throw ToolError('Store aim preferences outside the show folder.');
   final scopeBefore = fileBytes(scopePath);
-  final aim = AimShow(show, mode);
+  final found = scopeBefore == null ? null : jsonDecode(utf8.decode(scopeBefore)) as Json;
+  final added = extra ?? found?.strList('extra').toSet() ?? const <String>{};
+  final bad = RegExp(r'[/\\:]|^\.');
+  for (final f in added) {
+    if (extra != null && (bad.hasMatch(f) || !f.toLowerCase().endsWith('.gpj'))) throw ToolError('Not a movement file name: $f');
+  }
+  final aim = AimShow(show, mode, extra: added);
   final candidates = aim.selectableScenes(home: home);
   final full = aim.selectableScenes();
-  final found = scopeBefore == null ? null : jsonDecode(utf8.decode(scopeBefore)) as Json;
   final saved = found?.strList('scenes').toSet();
   final known = found?.containsKey('known') == true ? found!.strList('known').toSet() : full;
   final requested = choose ?? saved ?? candidates;
@@ -74,8 +81,13 @@ class AimReview {
   // Reset does not offer Center Spot. Preserve that saved preference.
   final remembered = {...selected, if (home) ...full.difference(candidates).intersection(saved ?? full)};
   final ordered = remembered.toList()..sort();
-  final scope = FileEdit(scopePath, scopeBefore, utf8.encode(jsonEncode({'scenes': ordered, 'known': (known.union(candidates).toList()..sort())})));
-  return (scenes: candidates, selected: selected, newCandidates: candidates.difference(known), scope: scope);
+  final keptExtra = aim.extra.where((f) => File('${aim.gdir}/$f').existsSync()).toList()..sort();
+  final scope = FileEdit(
+    scopePath,
+    scopeBefore,
+    utf8.encode(jsonEncode({'scenes': ordered, 'known': (known.union(candidates).toList()..sort()), if (keptExtra.isNotEmpty) 'extra': keptExtra})),
+  );
+  return (scenes: candidates, selected: selected, newCandidates: candidates.difference(known), scope: scope, aim: aim);
 }
 
 /// The restriction used by apply entry points that already have a save flow.
@@ -84,6 +96,9 @@ Set<String>? savedAimScenes(ShowEnv show, String settings, AimMode mode, {bool h
   final choice = _selection(show, settings, mode, home: home);
   return choice.scope.before == null ? null : choice.selected;
 }
+
+/// The movements the user added to the list for this show and mode.
+Set<String> savedAimExtras(ShowEnv show, String settings, AimMode mode) => _selection(show, settings, mode, home: false).aim.extra;
 
 /// Stages the per-scene Room Aim switch without writing any show files.
 FileEdit roomAimChoice(ShowEnv show, String settings, String file, bool enabled) {
@@ -108,13 +123,26 @@ Json aimSelection(ShowEnv show, String settings, AimMode mode, {required bool ho
     'scenes': choices.scenes.toList(),
     'selected': choices.selected.toList(),
     'newCandidates': choices.newCandidates.toList(),
+    'extra': [
+      for (final f in psSorted<String>(choices.aim.extra, [(k) => k])) 'Editor/Generator/projects/$f',
+    ],
+    'addable': [for (final f in choices.aim.addableMovements()) 'Editor/Generator/projects/$f'],
   };
 }
 
 /// Prepares the exact changes on a temporary copy. The selected files are
 /// remembered separately for each show and each Aim mode.
-AimReview reviewAim(ShowEnv show, String settings, AimMode mode, {required bool home, required String size, required bool force, Set<String>? choose}) {
-  final (:scenes, :selected, :scope, newCandidates: _) = _selection(show, settings, mode, home: home, choose: choose);
+AimReview reviewAim(
+  ShowEnv show,
+  String settings,
+  AimMode mode, {
+  required bool home,
+  required String size,
+  required bool force,
+  Set<String>? choose,
+  Set<String>? extra,
+}) {
+  final (:scenes, :selected, :scope, :aim, newCandidates: _) = _selection(show, settings, mode, home: home, choose: choose, extra: extra);
   final temp = Directory.systemTemp.createTempSync('sx_aim_review_');
   try {
     final draft = ShowEnv(temp.path, now: show.now);
@@ -125,8 +153,8 @@ AimReview reviewAim(ShowEnv show, String settings, AimMode mode, {required bool 
       (draft.file(path)..parent.createSync(recursive: true)).writeAsBytesSync(bytes);
     }
     final out = home
-        ? aimHome(draft, mode, scenes: selected, clearOthers: true)
-        : aimApply(draft, mode, size: size, force: force, scenes: selected, clearOthers: true);
+        ? aimHome(draft, mode, scenes: selected, clearOthers: true, extra: aim.extra)
+        : aimApply(draft, mode, size: size, force: force, scenes: selected, clearOthers: true, extra: aim.extra);
     final paths = {...before.keys, ..._aimInputs(draft)}.toList()..sort();
     final edits = [for (final path in paths) FileEdit(show.path(path), before[path], path == 'fixtures.ini' ? before[path] : fileBytes(draft.path(path)))];
     return AimReview._(show, mode, home, scenes, selected, edits, out, scope);

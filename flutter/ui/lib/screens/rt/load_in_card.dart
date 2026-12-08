@@ -73,7 +73,14 @@ class _LoadInCardState extends State<LoadInCard> {
       Future<Json> review([List<String>? scenes, List<String>? all]) => app.client.rigReview(heads, flip, scenes: scenes, allMovers: all);
       final initial = await review();
       if (!mounted) return;
-      final scope = await showSceneScope(context, initial: initial, load: review, client: app.client, sxOpen: app.sxOpen, rig: true);
+      final scope = await showSceneScope(
+        context,
+        initial: initial,
+        load: (scenes, allMovers, _) => review(scenes, allMovers),
+        client: app.client,
+        sxOpen: app.sxOpen,
+        rig: true,
+      );
       if (!mounted || scope == null) return;
       await runSave(
         context,

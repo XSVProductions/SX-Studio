@@ -80,6 +80,9 @@ class VizStream {
   VizInputSettings _input;
   VizInputMode? _networkMode;
   bool _inputChanged = false;
+
+  /// The pixel map was saved: send viewers a fresh scene with the new cell layout.
+  bool _pixelsChanged = false;
   double? _clockOffset;
   int _nextPatchCheck = 0, _generation = 0, _sequence = 0, _storeGeneration = -1;
   bool _sampling = false;
@@ -140,6 +143,9 @@ class VizStream {
     _blindDecoder = null;
   }
 
+  /// Resends the scene on the next tick, after the pixel map was saved or reset.
+  void pixelMapChanged() => _pixelsChanged = true;
+
   /// Applies input settings without opening an output or touching a show.
   Future<void> setInput(VizInputSettings settings) async {
     _input = settings;
@@ -194,14 +200,6 @@ class VizStream {
       result.writeln(gdtf?.generation ?? 0);
       final parked = [...?parkedIds?.call()]..sort();
       result.writeln(parked.join(','));
-      final px = pixelLayouts?.call() ?? const <String, PixelFixtureLayout>{};
-      if (px.isNotEmpty) {
-        final pxKeys = [...px.keys]..sort();
-        for (final k in pxKeys) {
-          final l = px[k]!;
-          result.writeln('$k:${l.shape}:${l.cols}x${l.rows}:${l.serpentine}:${l.reverse}');
-        }
-      }
       for (final file in files) {
         final info = file.statSync();
         result.write('${file.path}:${info.modified.microsecondsSinceEpoch}:${info.size}\n');
@@ -383,7 +381,8 @@ class VizStream {
       }
     }
     final sourceChanged = _networkMode != networkMode || _inputChanged;
-    if (!playerChanged && !patchChanged && !sourceChanged && _storeGeneration == venues.generation) return;
+    if (!playerChanged && !patchChanged && !sourceChanged && !_pixelsChanged && _storeGeneration == venues.generation) return;
+    _pixelsChanged = false;
     if (playerChanged || sourceChanged) _clockOffset = null;
     if (patchReplaced) clearBlind();
     _networkMode = networkMode;

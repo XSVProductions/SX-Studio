@@ -323,6 +323,33 @@ Channel = prism_rotate
     expect(await player.sampleFrame(), isNull);
   });
 
+  test('saving the pixel map sends viewers a fresh scene', () async {
+    Directory(p.join(show, 'scenes')).createSync();
+    final e = Engine(EngineConfig(port: 0, phonePort: 0, token: 'viz-test', showPath: show, dmx: const FakeDmxSpec()));
+    await e.start();
+    final client = SxClient(Uri.parse('http://127.0.0.1:${e.port}'), token: 'viz-test');
+    addTearDown(() async {
+      client.close();
+      await e.stop();
+    });
+    final ticket = await client.vizTicket();
+    final wsUri = client.base.resolve(ticket.str('streamPath')).replace(scheme: 'ws');
+    final ws = await WebSocket.connect(wsUri.toString(), headers: {'Origin': client.base.origin});
+    final messages = StreamIterator<Object?>(ws);
+    addTearDown(() async {
+      await messages.cancel();
+      await ws.close();
+    });
+    await _nextJson(messages, 'hello');
+    final first = await _nextJson(messages, 'scene');
+    _sceneAck(ws, first);
+
+    final map = await client.pixelMap();
+    await client.pixelMapReset(baseRevision: map.revision);
+    final again = await _nextJson(messages, 'scene');
+    expect(again.integer('generation'), isNot(first.integer('generation')));
+  });
+
   test('the idle sample sends one virtual look and passes black through when the player starts', () async {
     final e = Engine(EngineConfig(port: 0, phonePort: 0, token: 'viz-test', showPath: show, dmx: const FakeDmxSpec()));
     await e.start();

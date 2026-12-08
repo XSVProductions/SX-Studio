@@ -5,6 +5,7 @@ import '../../show/show_env.dart';
 import '../../tools/controller_effects.dart';
 import '../../tools/effects.dart';
 import '../../tools/pixel_map.dart';
+import '../../viz/stream.dart';
 import '../edit_revision.dart';
 import '../engine.dart';
 
@@ -60,7 +61,15 @@ void registerEffectsRoutes(Engine e) {
   e.api.post('/api/effects/controllers/apc40', (req) => controllers.apc40Bank(req.body.str('bank')));
   e.api.post('/api/effects/controllers/mini', (req) => controllers.miniLayer(req.body.boolean('active')));
 
-  final pixelMap = PixelMapControl(show: e.show, settingsFolder: e.settingsFolder, workspaceSettings: () => e.workspace.preferences, onChanged: fx.refreshRig);
+  final pixelMap = PixelMapControl(
+    show: e.show,
+    settingsFolder: e.settingsFolder,
+    workspaceSettings: () => e.workspace.preferences,
+    onChanged: () {
+      fx.refreshRig();
+      e.find<VizStream>()?.pixelMapChanged();
+    },
+  );
   e.provide<PixelMapControl>(pixelMap);
   final pixelEdits = EditRevision(() => pixelMap.info().toJson(), otherEditor: 'Earlier session');
   e.api.get('/api/effects/pixel-map', (req) => pixelMap.info());

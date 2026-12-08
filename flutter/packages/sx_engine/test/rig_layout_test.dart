@@ -2,8 +2,10 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
-import 'package:sx_engine/sx_engine.dart';
+import 'package:sx_engine/src/viz/rig_layout.dart';
 import 'package:sx_engine/src/viz/scene.dart';
+import 'package:sx_engine/src/viz/venue_store.dart';
+import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
 final _bom = String.fromCharCode(0xFEFF);
@@ -316,8 +318,9 @@ void main() {
     final source = RigLayoutSource.fromJson(connected.obj('layout'));
     final grid = connected.list('heads', RigPlace.fromJson);
     expect(grid.first.positionFeet, (x: 5.0, y: 10.0, z: 0.0));
+    expect(grid[1].positionFeet!.x, closeTo(30, 1e-9));
     expect(grid[1].positionFeet!.y, closeTo(12.5, 1e-9));
-    expect(grid[1].positionFeet!.z, closeTo(-10, 1e-9));
+    expect(grid[1].positionFeet!.z, closeTo(-40, 1e-9));
     expect(read('rig_layout.json'), '{"heights":{"12":"12.5"}}');
     expect((await client.connectRigLayout(venueId: venueId)).obj('layout')['revision'], source.revision);
 
@@ -389,6 +392,62 @@ void main() {
     expect(back.assign, {'tl-l': _ids[0], 'tl-r': _ids[1], 'br-l': _ids[2]});
     expect(back.free, {_ids[3]: const RtPlace(448, 296)});
     expect(read('3DView/fixtures.ini'), contains('[${_ids[3]}]'));
+  });
+
+  test('connect maps ShowXpress 2D coordinates across the full linked venue room', () {
+    final fixtures = [
+      for (final (i, id) in _ids.indexed) '[Fixture${i + 1}]\naddress = ${1 + i * 19}\nid = $id\nmodel = $_m\nname = ${_name(i + 1)}\nquantity = 1',
+    ].join('\n');
+    write('fixtures.ini', fixtures);
+    write('fixtures/$_m.txt', 'Channel = pan\nChannel = upan\nChannel = tilt\nChannel = utilt\n');
+    // 2D page corners, center, and an out-of-range coordinate that must clamp to the room edge
+    write(
+      'Editor/2DView/fixtures.ini',
+      '$_bom\r\n'
+          '[${_name(1)}]\r\nPosition = 0,0\r\n'
+          '[${_name(2)}]\r\nPosition = 448,296\r\n'
+          '[${_name(3)}]\r\nPosition = 896,592\r\n'
+          '[${_name(4)}]\r\nPosition = 1200,-40\r\n',
+    );
+    write('rig_layout.json', '{"heights":{"12":"14"}}');
+
+    final settings = p.join(tmp.path, 'settings_connect');
+    final store = VizVenueStore(settings);
+    const venueId = '1f29d18c-8c53-4a94-b79d-1a1c8dc10001';
+    final binding = VizPatch.read(env()).binding;
+    // 60 ft x 80 ft x 20 ft venue room
+    final venue = VizVenue(
+      venueId,
+      'Ballroom 60x80',
+      0,
+      const VizRoom(18.288, 24.384, 6.096, 10, 12),
+      const [],
+      [VizRig('main', 'Main', binding, const {})],
+      const [],
+      const [],
+    );
+    store.save(venue, 0);
+
+    final layout = VizRigLayout(store, settings, () => VizPatch.read(env()));
+    final connected = layout.connect(env(), venueId: venueId, rigId: 'main');
+    final places = {for (final head in connected.list('heads', RigPlace.fromJson)) head.id: head};
+
+    expect(places['11']!.positionFeet!.x, closeTo(-30.0, 1e-6));
+    expect(places['11']!.positionFeet!.y, closeTo(9.0, 1e-6));
+    expect(places['11']!.positionFeet!.z, closeTo(-40.0, 1e-6));
+
+    expect(places['12']!.positionFeet!.x, closeTo(0.0, 1e-6));
+    expect(places['12']!.positionFeet!.y, closeTo(14.0, 1e-6));
+    expect(places['12']!.positionFeet!.z, closeTo(0.0, 1e-6));
+
+    expect(places['13']!.positionFeet!.x, closeTo(30.0, 1e-6));
+    expect(places['13']!.positionFeet!.y, closeTo(9.0, 1e-6));
+    expect(places['13']!.positionFeet!.z, closeTo(40.0, 1e-6));
+
+    // Out-of-range (1200, -40) clamps to (896, 0) -> (+30, -40) ft
+    expect(places['14']!.positionFeet!.x, closeTo(30.0, 1e-6));
+    expect(places['14']!.positionFeet!.y, closeTo(9.0, 1e-6));
+    expect(places['14']!.positionFeet!.z, closeTo(-40.0, 1e-6));
   });
 }
 

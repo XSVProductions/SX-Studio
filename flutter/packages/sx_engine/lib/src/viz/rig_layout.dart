@@ -171,11 +171,16 @@ class VizRigLayout {
     final writer = RigWrites();
     if (!file.existsSync()) {
       final patched = {for (final slot in current.slots) slot.id};
+      final room = layout.venue.room;
       final imported = Map<VizMemberId, VizPlacement>.of(layout.rig.placements);
       for (final head in legacy) {
         final key = (fixtureId: head.id, member: 0);
         if (head.x == null || head.y == null || !patched.contains(key)) continue;
-        final feet = (x: (head.x! - 448) / 56, y: head.h, z: -10 + head.y! / roomDepth * 10);
+        final feet = (
+          x: (head.x!.clamp(0, roomWidth) / roomWidth - .5) * room.width / _foot,
+          y: head.h,
+          z: (head.y!.clamp(0, roomDepth) / roomDepth - .5) * room.length / _foot,
+        );
         imported.putIfAbsent(key, () => VizPlacement(0, VizPose(_metres(feet), vizIdentity.rotation), null, null));
       }
       layout = _replaced(layout, imported);

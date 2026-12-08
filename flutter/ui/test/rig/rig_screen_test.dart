@@ -78,6 +78,7 @@ void main() {
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
     expect(find.text('Room layout (SX Studio 3D)'), findsOneWidget);
     expect(find.textContaining('Link a venue in 3D View'), findsOneWidget);
+    expect(find.widgetWithText(MiniButton, 'Tidy up'), findsNothing);
 
     // tapping a head and a new spot moves nothing: ShowXpress's 2D view is set in Rig Test
     final g = tester.getRect(find.byType(RoomGrid));
@@ -187,6 +188,82 @@ void main() {
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
     await checkReloads(tester, e, app, 'rig', '/api/rig', () => tap(tester, find.text('#3').first));
     expect(find.text('2 of 3 hung'), findsOneWidget);
+    await finish(tester, app);
+  });
+
+  testWidgets('Tidy up arranges crowded heads into _moved without saving, keeps height and spread heads, and Undo reverts', (tester) async {
+    final e = _engine();
+    e.gets['/api/rig/places'] = {
+      'ok': true,
+      'layout': {
+        'venueId': 'hall',
+        'venueName': 'Hall',
+        'rigId': 'main',
+        'revision': 4,
+        'room': {'width': 18.288, 'length': 24.384, 'height': 4.572, 'danceFloorWidth': 10, 'danceFloorLength': 12},
+      },
+      'heads': [
+        // Two crowded 140s in the center (custom height 12 ft on #1), one spaced-out 251 in the corner
+        {
+          'id': '1',
+          'label': '140 #1',
+          'x': 448,
+          'y': 296,
+          'h': 12,
+          'hung': true,
+          'positionFeet': [0.0, 12.0, 0.0],
+        },
+        {
+          'id': '2',
+          'label': '140 #2',
+          'x': 456,
+          'y': 296,
+          'h': 9,
+          'hung': true,
+          'positionFeet': [1.0, 9.0, 0.0],
+        },
+        {
+          'id': '9',
+          'label': '251 #1',
+          'x': 64,
+          'y': 64,
+          'h': 10,
+          'hung': true,
+          'positionFeet': [-25.0, 10.0, -35.0],
+        },
+      ],
+    };
+    final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
+    final tidyBtn = find.widgetWithText(MiniButton, 'Tidy up');
+    expect(tidyBtn, findsOneWidget);
+
+    await tap(tester, tidyBtn);
+    expect(app.dirtyTabs, {'rig'});
+    expect(e.posts, isEmpty);
+    expect(find.text('Arranged 2 heads in rows. Drag them to where they really hang, then Save.'), findsOneWidget);
+
+    // Undo discards the tidy changes and clears the note
+    await tap(tester, find.widgetWithText(TextButton, 'Undo'));
+    expect(app.dirtyTabs, isEmpty);
+    expect(find.textContaining('Arranged'), findsNothing);
+
+    // Tidy up again and Save -> only the 2 crowded heads are sent, preserving height 12 on #1
+    await tap(tester, tidyBtn);
+    await _reviewAndSave(tester);
+    final body = e.posts.single.body;
+    final sentPlaces = (body['places']! as List).cast<Map<String, Object?>>();
+    expect(sentPlaces.map((p) => p['id']), unorderedEquals(['1', '2']));
+    final p1 = sentPlaces.firstWhere((p) => p['id'] == '1');
+    final p2 = sentPlaces.firstWhere((p) => p['id'] == '2');
+    expect(p1['h'], 12.0);
+    expect(p1['positionFeet'], [-3.0, 12.0, 0.0]);
+    expect(p2['h'], 9.0);
+    expect(p2['positionFeet'], [3.0, 9.0, 0.0]);
+
+    // When no heads are hung, Tidy up is hidden
+    await tap(tester, find.widgetWithText(MiniButton, 'None').first);
+    await tap(tester, find.widgetWithText(MiniButton, 'None').last);
+    expect(find.widgetWithText(MiniButton, 'Tidy up'), findsNothing);
     await finish(tester, app);
   });
 }

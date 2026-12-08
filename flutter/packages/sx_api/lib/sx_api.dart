@@ -42,6 +42,7 @@ export 'src/show_transfer.dart';
 export 'src/fixture_list.dart';
 export 'src/effects.dart';
 export 'src/cues.dart';
+export 'src/night.dart';
 export 'src/presets.dart';
 export 'src/drop.dart';
 export 'src/fixture_library.dart';

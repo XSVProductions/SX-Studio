@@ -311,6 +311,16 @@ void main() {
       expect(c.frame(4000)[0], 0);
     });
 
+    test('a moment of the night forces its buttons on and off rather than toggling', () {
+      final c = _core();
+      c.apply(const StackCommand(['RED'], 0, false, key: 'night-n1', on: true), 0);
+      c.apply(const StackCommand(['RED'], 0, false, key: 'night-n1', on: true), 10);
+      expect(c.frame(100)[0], 200, reason: 'entered twice: still on');
+      c.apply(const StackCommand(['RED'], 0, false, key: 'night-n1', on: false), 200);
+      c.apply(const StackCommand(['RED'], 0, false, key: 'night-n1', on: false), 210);
+      expect(c.frame(300)[0], 0, reason: 'left twice: still off');
+    });
+
     test('a half on hotkey turns the rest on rather than all off', () {
       final c = _core();
       c.press('page1_button1', 0);

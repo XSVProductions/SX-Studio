@@ -265,10 +265,12 @@ class CueReleaseCommand extends PlayerCommand {
 
 /// A hotkey: turns the buttons called [titles] on together, or off when
 /// they all are already, fading over [fade] seconds. With [only] every other
-/// button goes off. New in SX Studio.
+/// button goes off. [on] true or false turns them on or off whatever they
+/// are now (a moment of the night entered or left). New in SX Studio.
 class StackCommand extends PlayerCommand {
-  const StackCommand(this.titles, this.fade, this.only, {this.key = '', this.presets = const []});
+  const StackCommand(this.titles, this.fade, this.only, {this.key = '', this.presets = const [], this.on});
   final String key;
+  final bool? on;
   final List<PresetRef> presets;
   final List<String> titles;
   final double fade;

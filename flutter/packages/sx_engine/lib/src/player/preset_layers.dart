@@ -175,8 +175,9 @@ class PlayerPresetLayers {
   }
 
   /// Toggles a hotkey's own preset overlay. A later hotkey wins on shared channels.
-  bool? hotkey(String key, List<PresetRef> refs, double now, double fadeS) {
-    final turningOff = _hotkeys.remove(key) != null;
+  bool? hotkey(String key, List<PresetRef> refs, double now, double fadeS, {bool? on}) {
+    final wasOn = _hotkeys.remove(key) != null;
+    final turningOff = on == null ? wasOn : !on;
     if (!turningOff) {
       if (!refs.any((ref) => _catalog.book.containsKey(ref.preset))) return null;
       _hotkeys[key] = refs;
@@ -190,8 +191,9 @@ class PlayerPresetLayers {
       for (final key in keys)
         if (key.does == 'looks' && key.presets.isNotEmpty) key.key: key.presets,
     };
-    _hotkeys.removeWhere((key, _) => !refs.containsKey(key));
-    _hotkeys.updateAll((key, _) => refs[key]!);
+    // a moment of the night keeps its presets until the night moves on
+    _hotkeys.removeWhere((key, _) => !key.startsWith(nightStackPrefix) && !refs.containsKey(key));
+    _hotkeys.updateAll((key, old) => refs[key] ?? old);
     _refreshCue(now, 0);
   }
 

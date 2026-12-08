@@ -10,6 +10,7 @@ import '../../page_store.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../cues/cues_screen.dart' show NightRail;
 import '../cues/hotkeys.dart';
 import '../drop/drop_card.dart';
 import '../viz/live_viz_dock.dart';
@@ -1176,6 +1177,7 @@ class _LabScreenState extends State<LabScreen> {
                 if (!_arranging || !sxPhone(context)) _top(),
                 if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
+                if (!_arranging && boardData != null) const NightRail(tab: 'lab'),
                 if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
                 if (grid != null && boardData != null)

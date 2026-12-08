@@ -5,6 +5,7 @@ import '../../show/show_env.dart';
 import '../../tools/cues.dart';
 import '../../tools/drop_control.dart';
 import '../../tools/effects.dart';
+import '../../tools/night.dart';
 import '../edit_revision.dart';
 import '../engine.dart';
 
@@ -28,6 +29,12 @@ void registerCuesRoutes(Engine e) {
       }
     },
     ownPages: () => e.find<PlayerLayoutSource>()?.customPages ?? const [],
+    safety: () => e.find<GigSafetyLink>(),
+    onNight: (forward) {
+      final night = e.find<NightControl>();
+      if (night == null) throw ToolError('Run the night is unavailable.');
+      night.step(forward);
+    },
   );
   e.provide<CueControl>(cues);
   e.provide<PlayerCuesLink>(cues);

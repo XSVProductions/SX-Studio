@@ -24,6 +24,7 @@ import '../viz/model_store.dart';
 import '../viz/stream.dart';
 import 'api.dart';
 import 'edit_revision.dart';
+import 'kiosk.dart';
 import 'lifetime.dart';
 import 'phone.dart';
 import 'queue.dart';
@@ -191,6 +192,9 @@ class Engine {
   /// Phone access: on or off, the pairing code and the paired phones.
   late final phones = PhoneAccess(settingsFolder);
 
+  /// The kiosk page's own key (see `kiosk.dart`).
+  late final kiosk = KioskAccess(settingsFolder);
+
   /// SX Studio's settings folder.
   late final String settingsFolder = config.settingsDir ?? (_ownSettings = Directory.systemTemp.createTempSync('sx_settings_')).path;
 
@@ -296,6 +300,9 @@ class Engine {
       }
       // the old server's `switch ($path)` ignored case
       if (path.toLowerCase().startsWith('api/') || psEq(path, _brandPath)) return api(req);
+      if (fromPhone && psEq(path, kioskPagePath) && req.method == 'GET') {
+        return phones.on ? kioskPage(kiosk, req) : _text(403, 'Phone access is turned off in SX Studio.');
+      }
       if (files == null || web == null) return api(req);
       if (fromPhone && (path == '' || psEq(path, 'index.html')) && req.method == 'GET') {
         return phones.on ? phonePage(web, phones, req) : _text(403, 'Phone access is turned off in SX Studio.');
@@ -339,7 +346,8 @@ class Engine {
     final route = api.find(path);
     if (fromPhone) {
       // The phones' key only. The laptop's token means nothing on this port.
-      final no = phones.refuse(req, path: path, laptopOnly: route != null && !route.phone);
+      // a kiosk's key reaches the kiosk's own calls and nothing else
+      final no = phones.on && kiosk.allows(req, path) ? null : phones.refuse(req, path: path, laptopOnly: route != null && !route.phone);
       if (no != null) return _json({'ok': false, 'error': no, 'out': ''}, 403);
     }
     if (psEq(req.url.path, _brandPath)) return _brand();

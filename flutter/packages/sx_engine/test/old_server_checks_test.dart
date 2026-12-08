@@ -135,6 +135,11 @@ void main() {
         '/api/viz/window/close',
         '/api/viz/gdtf/import',
         '/api/viz/mvr/import',
+        // Run the night: editing moments, capturing and the kiosk link stay on the laptop.
+        '/api/night/save',
+        '/api/night/capture',
+        '/api/kiosk/link',
+        '/api/kiosk/newkey',
       });
     });
 

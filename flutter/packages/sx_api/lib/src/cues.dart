@@ -125,13 +125,39 @@ const hotkeyDoes = {
   'effect': 'Toggle an effect',
   'dropArm': 'Arm or disarm the drop',
   'dropFire': 'Fire the drop now',
+  'nightNext': 'Next moment of the night',
+  'nightBack': 'Previous moment of the night',
+  'mcDuck': 'MC duck on and off',
+  'photoLock': 'Photo lock on and off',
 };
 
-/// The keys a hotkey can be: a letter, a digit, space, or F1 to F12.
-final hotkeyRx = RegExp(r'^([a-z0-9]|space|f([1-9]|1[0-2]))$');
+/// What a moment of the night can do while it is the current one.
+const nightDoes = {
+  'looks': 'Buttons and presets',
+  'go': 'GO a cue list',
+  'effect': 'Turn an effect on',
+  'mcDuck': 'MC duck',
+  'photoLock': 'Photo lock',
+  'release': 'Release the cue list',
+};
 
-/// How a key reads: "A", "7", "Space", "F5".
-String hotkeyText(String k) => k == 'space' ? 'Space' : k.toUpperCase();
+/// The keys a hotkey can be: a letter, a digit, space, F1 to F12, or a key a
+/// foot pedal or page turner sends (Page Up, Page Down, the arrows, Enter).
+final hotkeyRx = RegExp(r'^([a-z0-9]|space|f([1-9]|1[0-2])|pageup|pagedown|left|right|up|down|enter)$');
+
+const _keyNames = {
+  'space': 'Space',
+  'pageup': 'Page Up',
+  'pagedown': 'Page Down',
+  'left': 'Left arrow',
+  'right': 'Right arrow',
+  'up': 'Up arrow',
+  'down': 'Down arrow',
+  'enter': 'Enter',
+};
+
+/// How a key reads: "A", "7", "Space", "F5", "Page Down".
+String hotkeyText(String k) => _keyNames[k] ?? k.toUpperCase();
 
 /// A key on the laptop's keyboard (or a pad on the screen) that turns several
 /// buttons on together, or works a cue list. Pressed again, buttons go off.

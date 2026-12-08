@@ -1152,10 +1152,10 @@ class PlayerCore {
           cueBack(list, now);
         case CueReleaseCommand():
           cueRelease(now);
-        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets):
+        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets, :final on):
           lastError = '';
-          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade);
-          stack(titles, fade, only, now, turnOff: turnOff);
+          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade, on: on);
+          stack(titles, fade, only, now, turnOff: on == null ? turnOff : !on);
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
       }

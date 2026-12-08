@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
@@ -9,6 +11,8 @@ import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
 import 'hotkeys.dart';
 import 'preset_chips.dart';
+
+part 'night_rail.dart';
 
 /// Cues: lists of looks stepped through with GO, each fading in over its
 /// own time, for the formalities (entrance, speeches, cake, first dance).
@@ -292,6 +296,7 @@ class _CuesScreenState extends State<CuesScreen> {
                 _changed();
               },
             ),
+        if (!_editing) const NightRail(tab: 'cues'),
         if (i != null && !_editing) HotkeysCard(tab: 'cues', info: i, onPressed: _take),
         if (i != null && _editing) _EditKeysCard(keys: _keys!, lists: lists!, info: i, onAdd: _addKey, onChanged: _changed),
       ],
@@ -904,8 +909,12 @@ class _KeyEditor extends StatelessWidget {
                 value: h.key,
                 onPick: (k) => onChanged(h.copyWith(key: k)),
               ),
-              width: 100,
+              width: 130,
             ),
+            _iconBtn(Icons.keyboard_outlined, 'Press your pedal or key to set it', () async {
+              final k = await learnHotkey(context, taken);
+              if (k != null) onChanged(h.copyWith(key: k));
+            }),
             _field(
               'Does',
               SxMenu<String>(

@@ -85,6 +85,25 @@ void main() {
     await until(() => frameOf(log)[2] == 200, reason: 'frames again');
   });
 
+  test('without an interface it plays to the 3D View, and takes the interface once it is plugged in', () async {
+    final missing = File(p.join(show.path, '_iface_missing'))..writeAsStringSync('');
+    await expectLater(SxPlayer.start(PlayerConfig(show: show.path, dmx: FakeDmxSpec(log.path))), throwsA(isA<DmxError>()));
+    final pl = await SxPlayer.start(PlayerConfig(show: show.path, dmx: FakeDmxSpec(log.path), withoutDmx: true));
+    addTearDown(pl.stop);
+    expect(pl.iface, noDmxName);
+    pl.send(const PressCommand('page1_button1'));
+    await until(() => pl.status?['iface'] == 'none' && (pl.status!['on']! as List).isNotEmpty);
+    final sample = await pl.sampleFrame();
+    expect(sample, isNotNull, reason: 'the 3D View still gets the frames');
+    expect(sample!.bytes[0], 255, reason: 'RED on channel 1');
+    expect(log.existsSync() ? frameOf(log) : const <int, int>{}, isEmpty, reason: 'nothing went to an interface');
+    missing.deleteSync();
+    await until(() => pl.status?['iface'] == 'ok' && pl.status?['reconn'] == 1, max: const Duration(seconds: 8));
+    await until(() => frameOf(log)[1] == 255, reason: 'the lights get the show once it is plugged in');
+    await pl.stop();
+    expect(log.readAsStringSync(), '', reason: 'lights out on the interface it found');
+  });
+
   test('VirtualDJ over OS2L: beats set the tempo, btn presses by title', () async {
     final port = await _freePort();
     final pl = await start(os2l: port);

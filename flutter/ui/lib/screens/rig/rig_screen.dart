@@ -11,6 +11,7 @@ import '../viz/viz_units.dart';
 import 'hover.dart';
 import 'rig_widgets.dart';
 import 'room_grid.dart';
+import 'room_tidy.dart';
 
 /// Tonight's Rig: which movers are hung tonight, and which heads SX Studio
 /// reverses. Both are saved together.
@@ -39,6 +40,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   /// Heads moved or raised on the grid, not saved yet.
   final _moved = <String, RigPlace>{};
   String? _sel;
+  var _tidyNote = '';
 
   @override
   String get tabId => 'rig';
@@ -101,6 +103,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       ..clear()
       ..addAll({for (final h in d.heads) h.id: (pan: h.rp, tilt: h.rt)});
     _moved.clear();
+    _tidyNote = '';
   }
 
   RigPlace? _place(String id) => _moved[id] ?? _places[id];
@@ -278,32 +281,62 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     final layout = _layout;
     final room = layout?.room;
     // without a linked venue the grid only shows where the heads are
-    void move(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) => layout == null
-        ? null
-        : _edit(() {
-            final was = _places[id];
-            final old = _place(id) ?? RigPlace(id: id, label: id);
-            final oldFeet = old.positionFeet;
-            final feet = room == null
-                ? null
-                : (
-                    x: xFt ?? (x == null ? oldFeet?.x ?? 0 : (x / roomW - .5) * room.width / vizFootM),
-                    y: h ?? old.h,
-                    z: zFt ?? (y == null ? oldFeet?.z ?? 0 : (y / roomD - .5) * room.length / vizFootM),
-                  );
-            final px = xFt != null && room != null ? ((xFt * vizFootM / room.width + .5) * roomW).round().clamp(0, roomW) : x;
-            final py = zFt != null && room != null ? ((zFt * vizFootM / room.length + .5) * roomD).round().clamp(0, roomD) : y;
-            final p = old.copyWith(x: px, y: py, h: h, positionFeet: feet);
-            if (was != null && was.x == p.x && was.y == p.y && was.h == p.h && was.positionFeet == p.positionFeet) {
-              _moved.remove(id);
-            } else {
-              _moved[id] = p;
-            }
-          });
+    void applyMove(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) {
+      final was = _places[id];
+      final old = _place(id) ?? RigPlace(id: id, label: id);
+      final oldFeet = old.positionFeet;
+      final feet = room == null
+          ? null
+          : (
+              x: xFt ?? (x == null ? oldFeet?.x ?? 0 : (x / roomW - .5) * room.width / vizFootM),
+              y: h ?? old.h,
+              z: zFt ?? (y == null ? oldFeet?.z ?? 0 : (y / roomD - .5) * room.length / vizFootM),
+            );
+      final px = xFt != null && room != null ? ((xFt * vizFootM / room.width + .5) * roomW).round().clamp(0, roomW) : x;
+      final py = zFt != null && room != null ? ((zFt * vizFootM / room.length + .5) * roomD).round().clamp(0, roomD) : y;
+      final p = old.copyWith(x: px, y: py, h: h, positionFeet: feet);
+      if (was != null && was.x == p.x && was.y == p.y && was.h == p.h && was.positionFeet == p.positionFeet) {
+        _moved.remove(id);
+      } else {
+        _moved[id] = p;
+      }
+    }
+
+    void move(String id, {int? x, int? y, double? h, double? xFt, double? zFt}) {
+      if (layout == null) return;
+      _edit(() => applyMove(id, x: x, y: y, h: h, xFt: xFt, zFt: zFt));
+    }
+
+    void tidy() {
+      if (layout == null || room == null || hung.isEmpty) return;
+      final arranged = tidyRoomLayout(
+        [for (final h in hung) (id: h.id, num: h.num, is140: h.is140, positionFeet: _place(h.id)?.positionFeet)],
+        widthFt: room.width / vizFootM,
+        lengthFt: room.length / vizFootM,
+      );
+      _edit(() {
+        for (final MapEntry(:key, :value) in arranged.entries) {
+          applyMove(key, xFt: value.x, zFt: value.z);
+        }
+        final n = arranged.length;
+        _tidyNote = n == 0
+            ? 'All heads are already spaced out.'
+            : 'Arranged $n ${n == 1 ? 'head' : 'heads'} in rows. Drag them to where they really hang, then Save.';
+      });
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Room layout (SX Studio 3D)', style: Sx.title),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('Room layout (SX Studio 3D)', style: Sx.title),
+            if (layout != null && hung.isNotEmpty) MiniButton('Tidy up', onPressed: tidy),
+          ],
+        ),
         const SizedBox(height: 4),
         Text(
           layout == null
@@ -321,6 +354,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
             onSelect: (id) => setState(() => _sel = id),
             onMove: (id, x, y) => move(id, x: x, y: y),
           ),
+          if (_tidyNote.isNotEmpty) ...[const SizedBox(height: 8), Text(_tidyNote, style: Sx.sub)],
           if (off.isNotEmpty && layout != null) ...[
             const SizedBox(height: 10),
             Wrap(

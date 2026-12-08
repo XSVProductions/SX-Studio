@@ -59,6 +59,9 @@ class LabLive {
   /// The interface is unplugged.
   final lost = ValueNotifier(false);
 
+  /// No interface was found at the start: it plays to the 3D View only.
+  final noDmx = ValueNotifier(false);
+
   /// Show check problems, one per line.
   final warn = ValueNotifier('');
 

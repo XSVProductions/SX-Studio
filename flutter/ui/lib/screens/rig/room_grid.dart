@@ -7,10 +7,25 @@ import '../../theme.dart';
 /// Width and depth of the room grid, the 2D view's pixels.
 const roomW = 896, roomD = 592;
 
+/// How the grid fits a [width]: grid pixels to screen ([k]), half a head's
+/// side ([rad]) and the inset ([pad]) that keeps a head on the room's edge,
+/// and its picked ring, inside the box.
+({double k, double rad, double pad}) roomGridFit(double width) {
+  final double rad = math.max(9.0, 13 * math.min(1.0, width / roomW * 1.6));
+  final pad = rad + 7;
+  return (k: math.max(0.0, width - 2 * pad) / roomW, rad: rad, pad: pad);
+}
+
+/// Where grid pixel [x], [y] lands in a RoomGrid drawn in [box].
+Offset roomGridAt(Rect box, int x, int y) {
+  final f = roomGridFit(box.width);
+  return box.topLeft + Offset(f.pad + x * f.k, f.pad + y * f.k);
+}
+
 /// One head on the grid.
 typedef GridHead = ({String id, String label, int x, int y, double h});
 
-/// The Room layout grid: the hung heads as dots on the 2D view's floor plan.
+/// The Room layout grid: the hung heads as squares on the 2D view's floor plan.
 /// Drag a dot with the mouse, or tap a dot then tap where it goes (a phone,
 /// where a drag would scroll the page). Painted in one go, so a big rig costs
 /// one widget.
@@ -36,22 +51,25 @@ class _RoomGridState extends State<RoomGrid> {
 
   static int _snap(double v, int max) => (v / 8).round().clamp(0, max ~/ 8) * 8;
 
-  String? _hit(Offset p, double k) {
+  String? _hit(Offset p, ({double k, double rad, double pad}) f) {
     String? best;
-    var bestD = 22.0;
+    var bestD = math.max(22.0, f.rad * 1.5);
     for (final h in widget.heads) {
-      final d = (Offset(h.x * k, h.y * k) - p).distance;
+      final d = (Offset(f.pad + h.x * f.k, f.pad + h.y * f.k) - p).distance;
       if (d < bestD) (best, bestD) = (h.id, d);
     }
     return best;
   }
 
-  void _moveTo(String id, Offset p, double k) => widget.onMove(id, _snap(p.dx / k, roomW), _snap(p.dy / k, roomD));
+  void _moveTo(String id, Offset p, ({double k, double rad, double pad}) f) =>
+      widget.onMove(id, _snap((p.dx - f.pad) / f.k, roomW), _snap((p.dy - f.pad) / f.k, roomD));
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, c) {
-      final k = c.maxWidth / roomW;
+      final k = roomGridFit(c.maxWidth);
+      // room under the bottom row for a height label
+      final below = widget.heads.any((h) => h.h != 9) ? 14.0 : 0.0;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (e) {
@@ -70,7 +88,7 @@ class _RoomGridState extends State<RoomGrid> {
           if (_drag case final id?) _moveTo(id, e.localPosition, k);
         },
         onPanEnd: (_) => _drag = null,
-        child: CustomPaint(size: Size(c.maxWidth, roomD * k), painter: _GridPainter(widget.heads, widget.selected, widget.marks)),
+        child: CustomPaint(size: Size(c.maxWidth, roomD * k.k + 2 * k.pad + below), painter: _GridPainter(widget.heads, widget.selected, widget.marks)),
       );
     },
   );
@@ -85,40 +103,41 @@ class _GridPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final k = size.width / roomW;
-    final r = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8));
-    canvas.drawRRect(r, Paint()..color = Sx.well);
+    final f = roomGridFit(size.width);
+    final k = f.k, rad = f.rad;
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)), Paint()..color = Sx.well);
+    // the room itself, inset so a head on its edge stays in the box
+    final room = Rect.fromLTWH(f.pad, f.pad, roomW * k, roomD * k);
+    Offset at(int x, int y) => room.topLeft + Offset(x * k, y * k);
     final line = Paint()
       ..color = Sx.line
       ..strokeWidth = 1;
     for (var x = 64; x < roomW; x += 64) {
-      canvas.drawLine(Offset(x * k, 0), Offset(x * k, size.height), line);
+      canvas.drawLine(at(x, 0), at(x, roomD), line);
     }
     for (var y = 64; y < roomD; y += 64) {
-      canvas.drawLine(Offset(0, y * k), Offset(size.width, y * k), line);
+      canvas.drawLine(at(0, y), at(roomW, y), line);
     }
-    canvas.drawRRect(
-      r,
+    canvas.drawRect(
+      room,
       Paint()
         ..color = Sx.line2
         ..style = PaintingStyle.stroke,
     );
-    final rad = math.max(11.0, 15 * math.min(1.0, k * 1.6)).toDouble();
     final mark = Paint()
       ..color = Sx.line2
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
     for (final m in marks) {
-      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCircle(center: Offset(m.x * k, m.y * k), radius: rad + 3), const Radius.circular(4)), mark);
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCircle(center: at(m.x, m.y), radius: rad + 3), const Radius.circular(4)), mark);
     }
     for (final h in heads) {
-      final c = Offset(h.x * k, h.y * k);
+      final c = at(h.x, h.y);
       final on = h.id == selected;
-      canvas.drawCircle(c, rad, Paint()..color = on ? Sx.accent : Sx.green);
+      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCircle(center: c, radius: rad), const Radius.circular(3)), Paint()..color = on ? Sx.accent : Sx.green);
       if (on) {
-        canvas.drawCircle(
-          c,
-          rad + 4,
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromCircle(center: c, radius: rad + 4), const Radius.circular(5)),
           Paint()
             ..color = Sx.accent
             ..style = PaintingStyle.stroke

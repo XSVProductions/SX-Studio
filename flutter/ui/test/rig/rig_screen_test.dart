@@ -82,7 +82,7 @@ void main() {
 
     // tapping a head and a new spot moves nothing: ShowXpress's 2D view is set in Rig Test
     final g = tester.getRect(find.byType(RoomGrid));
-    await tester.tapAt(g.topLeft + Offset(g.width * 786 / roomW, 1));
+    await tester.tapAt(roomGridAt(g, 786, 0));
     await tester.pumpAndSettle();
     await tester.tapAt(g.topLeft + Offset(g.width / 4, g.height / 2));
     await tester.pumpAndSettle();

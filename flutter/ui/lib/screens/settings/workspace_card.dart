@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
+import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../../workspace_switch.dart';
@@ -25,10 +26,51 @@ class WorkspaceCard extends StatelessWidget {
           const SizedBox(height: 7),
           SelectableText(workspace.path.isEmpty ? 'No show selected' : workspace.path, style: Sx.sub),
           const SizedBox(height: 10),
-          MiniButton(studio ? 'Open standalone show' : 'Choose ShowXpress folder', onPressed: () => _pick(context, workspace)),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              MiniButton(studio ? 'Open standalone show' : 'Choose ShowXpress folder', onPressed: () => _pick(context, workspace)),
+              if (studio && workspace.path.isNotEmpty) MiniButton('Copy my ShowXpress setup', onPressed: () => _copySetup(context)),
+            ],
+          ),
+          if (studio && workspace.path.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Brings your hotkeys, APC40 layout, tabs, scene layout, effects and music settings from the ShowXpress side into this project. A new project gets them by itself the first time it opens.',
+              style: Sx.sub,
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  Future<void> _copySetup(BuildContext context) async {
+    final app = AppScope.read(context);
+    if (!await sxAsk(
+      context,
+      'Copy your ShowXpress setup?',
+      "This project's hotkeys, APC40 layout, tabs, scene layout, effects and music settings are replaced with the ones from the ShowXpress side. The project's own are kept in a backup folder. ShowXpress is not changed.",
+      'Copy setup',
+    )) {
+      return;
+    }
+    app.setBusy('Copying setup.');
+    try {
+      final r = await app.client.copySetupFromShowXpress();
+      if (app.disposed) return;
+      app.useWorkspace(r.workspace);
+      app.go('settings');
+      app.showResult(SaveResult(ResultTone.ok, 'Setup copied', lead: r.out));
+    } on ApiException catch (error) {
+      if (!app.disposed) app.showResult(failedResult('gsync', error.message));
+    } finally {
+      if (!app.disposed) {
+        app.setBusy('');
+        await app.refresh();
+      }
+    }
   }
 
   Future<void> _pick(BuildContext context, WorkspaceInfo workspace) async {

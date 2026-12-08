@@ -67,7 +67,8 @@ void main() {
     expect(native.name, 'Project');
     expect(native.revision, isNot(before.revision));
     expect(p.equals(engine.show().root, show.root), isFalse);
-    expect((await client.settings()).settings.tabHidden, isEmpty);
+    // A new project starts from the ShowXpress side's tabs.
+    expect((await client.settings()).settings.tabHidden, ['scene']);
     expect((await client.settings()).settings.autoUpd, isFalse);
     await client.settingsSet(const SettingsChange(tabHidden: ['fx']));
     await expectLater(stale.presetSave(0, const Preset(id: '', name: 'Wrong workspace')), throwsA(isA<ApiException>()));
@@ -85,6 +86,65 @@ void main() {
     expect(reopened.path, project);
     expect((await client.settings()).settings.tabHidden, ['fx']);
     expect((await client.presets()).presets.last.name, 'Native colour');
+  });
+
+  test('a Studio project starts from the ShowXpress setup once, and Settings can copy it again', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_setup_copy_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n');
+    final project = p.join(tmp.path, 'Project.sxshow');
+    importSxShow(show).write(project);
+    final settings = Directory(p.join(tmp.path, 'settings'))..createSync();
+    const keys = '{"lists":[],"keys":[{"key":"g","name":"","does":"looks","looks":["RED"],"list":"","fade":0.0,"only":false}]}';
+    const pads = '{"pages":[{"name":"Dance Floor","pads":{"0":"RED"}}]}';
+    File(p.join(settings.path, 'cues.json')).writeAsStringSync(keys);
+    File(p.join(settings.path, 'apc40.json')).writeAsStringSync(pads);
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', showPath: show.root, settingsDir: settings.path, dmx: const FakeDmxSpec()),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+    client.workspaceRevision = (await client.status()).workspace!.revision;
+    await client.settingsSet(const SettingsChange(tabHidden: ['health']));
+
+    await client.switchWorkspace(WorkspaceMode.studio, path: project);
+    final own = engine.workspace.preferences;
+    expect(p.isWithin(settings.path, own), isTrue);
+    expect(File(p.join(own, 'cues.json')).readAsStringSync(), keys, reason: 'hotkeys come along');
+    expect(File(p.join(own, 'apc40.json')).readAsStringSync(), pads, reason: 'the APC40 layout comes along');
+    expect((await client.settings()).settings.tabHidden, ['health']);
+
+    // The project's own changes stay: the copy runs only the first time.
+    File(p.join(own, 'cues.json')).writeAsStringSync('{"lists":[],"keys":[]}');
+    await client.settingsSet(const SettingsChange(tabHidden: ['fx']));
+    await client.switchWorkspace(WorkspaceMode.showXpress);
+    await client.switchWorkspace(WorkspaceMode.studio);
+    expect(File(p.join(own, 'cues.json')).readAsStringSync(), '{"lists":[],"keys":[]}');
+    expect((await client.settings()).settings.tabHidden, ['fx']);
+
+    // Copy again from Settings: replaced, with the project's own kept.
+    final before = client.workspaceRevision;
+    final copied = await client.copySetupFromShowXpress();
+    expect(copied.out, contains('hotkeys and cue lists'));
+    expect(copied.out, contains('APC40 layout'));
+    expect(copied.workspace.revision, isNot(before));
+    expect(File(p.join(own, 'cues.json')).readAsStringSync(), keys);
+    expect((await client.settings()).settings.tabHidden, ['health']);
+    final kept = Directory(own).listSync().whereType<Directory>().where((d) => p.basename(d.path).startsWith('before-copy-')).single;
+    expect(File(p.join(kept.path, 'cues.json')).readAsStringSync(), '{"lists":[],"keys":[]}');
+    expect(File(p.join(settings.path, 'cues.json')).readAsStringSync(), keys, reason: 'the ShowXpress side is never changed');
+
+    await client.switchWorkspace(WorkspaceMode.showXpress);
+    await expectLater(client.copySetupFromShowXpress(), throwsA(isA<ApiException>()));
   });
 
   test('Studio PlayerDevices seeds once from ShowXpress param.ini and persists in workspace preferences', () {

@@ -6,6 +6,7 @@ import '../../sx/pending_presses.dart';
 import '../../settings/settings_store.dart';
 import '../../show/show_env.dart';
 import '../engine.dart';
+import '../setup_copy.dart';
 import '../ps_body.dart';
 
 /// ShowXpress open/close, the status poll and the save queue.
@@ -33,6 +34,16 @@ void registerSxRoutes(Engine e) {
     if (mode == null) throw ToolError('Choose a workspace.');
     if (req.fromPhone && req.body['path'] != null) throw ToolError('Choose the show file on the laptop.');
     return e.workspace.change(mode, selected: req.body.strOrNull('path'), stop: req.body.strOrNull('stop'));
+  });
+
+  e.api.post('/api/workspace/copy-setup', phone: false, (req) async {
+    final copied = await e.workspace.copySetupFromShowXpress();
+    return {
+      'ok': true,
+      'out': copied.isEmpty ? 'Nothing to copy: the ShowXpress side has no setup saved yet.' : 'Copied from the ShowXpress side: ${setupWords(copied)}.',
+      'copied': copied,
+      'workspace': e.workspace.info().toJson(),
+    };
   });
 
   e.api.post('/api/sx/launch', (req) async {

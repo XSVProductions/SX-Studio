@@ -24,6 +24,7 @@ import '../tools/load_in.dart';
 import '../tools/night.dart';
 import '../viz/stream.dart';
 import 'engine.dart';
+import 'setup_copy.dart';
 
 /// The two document identities. Legacy tools use the real folder only in
 /// ShowXpress mode. Native tools work from a private copy of an SX document.
@@ -112,6 +113,7 @@ class WorkspaceHub {
       final opened = WorkspaceProject.open(_project);
       _active = opened;
       _migrateProjectPrefs(opened);
+      _seedSetup();
     } on ToolError catch (error) {
       _error = error.message;
     }
@@ -167,6 +169,7 @@ class WorkspaceHub {
       _project = project;
       _error = '';
       mode = next;
+      if (studio && _active != null) _seedSetup();
       scoped = true;
       revision = '${DateTime.now().microsecondsSinceEpoch}-${++_generation}';
       await _reloadControllers();
@@ -176,6 +179,33 @@ class WorkspaceHub {
       opened?.close();
       switching = false;
     }
+  }
+
+  /// The first time a project opens, it starts from the ShowXpress side's
+  /// hotkeys, APC40 layout, tabs and the rest (see [seedSetup]).
+  void _seedSetup() {
+    try {
+      seedSetup(engine.settingsFolder, preferences);
+    } on FileSystemException {
+      // The project still opens. Settings can copy the setup by hand.
+    }
+  }
+
+  /// Copies the ShowXpress side's setup into this project again, replacing
+  /// the project's own (kept in a before-copy folder), and reloads it.
+  Future<List<String>> copySetupFromShowXpress() async {
+    if (!studio || _active == null) throw ToolError('Open an SX Studio project first.');
+    if (switching || engine.saving > 1) throw ToolError('Wait for the current save, then copy again.');
+    final List<String> copied;
+    try {
+      copied = copySetup(engine.settingsFolder, preferences, replace: true);
+      markSetupCopied(preferences, copied);
+    } on FileSystemException {
+      throw ToolError('The setup could not be copied. Nothing in ShowXpress was changed.');
+    }
+    revision = '${DateTime.now().microsecondsSinceEpoch}-${++_generation}';
+    await _reloadControllers();
+    return copied;
   }
 
   Future<void> _reloadControllers() async {

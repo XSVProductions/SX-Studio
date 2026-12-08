@@ -176,7 +176,7 @@ class SettingsStore {
   /// The settings folder.
   final String dir;
   final String Function()? workspace;
-  static const _workspaceKeys = ['tabOrder', 'tabHidden', 'tabNames', 'playerLayout'];
+  static const workspaceKeys = ['tabOrder', 'tabHidden', 'tabNames', 'playerLayout'];
 
   String get file => p.join(dir, 'settings.json');
 
@@ -206,7 +206,7 @@ class SettingsStore {
     final scoped = workspace?.call() ?? dir;
     if (scoped != dir) {
       final current = SettingsStore(scoped).readRaw();
-      for (final key in _workspaceKeys) {
+      for (final key in workspaceKeys) {
         s[key] = current[key];
       }
     }
@@ -245,7 +245,7 @@ class SettingsStore {
       final shared = SettingsStore(dir);
       final settings = shared.readRaw();
       if (settings['autoUpd'] != raw['autoUpd']) shared.save(settings..['autoUpd'] = raw['autoUpd']);
-      SettingsStore(scoped).save({for (final key in _workspaceKeys) key: raw[key]});
+      SettingsStore(scoped).save({for (final key in workspaceKeys) key: raw[key]});
       return;
     }
     Directory(dir).createSync(recursive: true);

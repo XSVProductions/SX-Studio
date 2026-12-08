@@ -31,8 +31,17 @@ const cuesNeedPlayer = 'Cues play on the SX Player only. Start it on the SX Play
 
 /// The Cues tab's state and the link to the player.
 class CueControl implements PlayerCuesLink {
-  CueControl({required this.show, required String settingsFolder, required this.player, this.ownPages, this.effects, this.onDrop, this.workspaceSettings})
-    : _settingsFolder = settingsFolder {
+  CueControl({
+    required this.show,
+    required String settingsFolder,
+    required this.player,
+    this.ownPages,
+    this.effects,
+    this.onDrop,
+    this.workspaceSettings,
+    this.safety,
+    this.onNight,
+  }) : _settingsFolder = settingsFolder {
     reloadWorkspace();
   }
 
@@ -57,6 +66,12 @@ class CueControl implements PlayerCuesLink {
 
   final EffectsControl? Function()? effects;
   final void Function(bool fire)? onDrop;
+
+  /// MC duck and photo lock, or null when gig safety isn't there.
+  final GigSafetyLink? Function()? safety;
+
+  /// Next ([forward]) or previous moment of the night.
+  final void Function(bool forward)? onNight;
 
   late List<CueList> _lists;
   late List<Hotkey> _keys;
@@ -193,7 +208,7 @@ class CueControl implements PlayerCuesLink {
     }
     final used = <String>{};
     for (final k in keys) {
-      if (!hotkeyRx.hasMatch(k.key)) throw ToolError('A hotkey has to be a letter, a digit, Space or F1 to F12.');
+      if (!hotkeyRx.hasMatch(k.key)) throw ToolError('A hotkey has to be a letter, a digit, Space, F1 to F12, Page Up or Down, an arrow or Enter.');
       if (!used.add(k.key)) throw ToolError('Two hotkeys use ${hotkeyText(k.key)}.');
       if ((k.does == 'go' || k.does == 'back') && !ids.contains(k.list)) throw ToolError('Hotkey ${hotkeyText(k.key)}: pick its cue list.');
       if (k.does == 'effect' &&
@@ -252,6 +267,15 @@ class CueControl implements PlayerCuesLink {
   void press(String key) {
     final k = _keys.where((h) => h.key == key.toLowerCase()).firstOrNull;
     if (k == null) throw ToolError('No hotkey is ${hotkeyText(key.toLowerCase())}.');
+    run(k);
+  }
+
+  /// Does what [k] does: a hotkey's press, or a moment of the night entered
+  /// ([on] true) or left ([on] false). Toggles when [on] is null. One-shot
+  /// actions (GO, Back, Release, the drop, the rail) only run when [on] isn't
+  /// false. [stackKey] names the player's preset layer, the hotkey's key when null.
+  void run(Hotkey k, {bool? on, String? stackKey}) {
+    if (on == false && const {'go', 'back', 'release', 'dropArm', 'dropFire', 'nightNext', 'nightBack'}.contains(k.does)) return;
     switch (k.does) {
       case 'go':
         go(k.list, null);
@@ -264,13 +288,24 @@ class CueControl implements PlayerCuesLink {
         final drop = onDrop;
         if (drop == null) throw ToolError('The drop engine is unavailable.');
         drop(k.does == 'dropFire');
+      case 'nightNext':
+      case 'nightBack':
+        final night = onNight;
+        if (night == null) throw ToolError('Run the night is unavailable.');
+        night(k.does == 'nightNext');
+      case 'mcDuck':
+      case 'photoLock':
+        final gig = safety?.call();
+        if (gig == null) throw ToolError('Gig safety is unavailable in this version.');
+        k.does == 'mcDuck' ? gig.mcDuck(on: on) : gig.photoLock(on: on);
       case 'effect':
         if (player()?.running != true) throw ToolError(cuesNeedPlayer);
         final control = effects?.call();
-        if (control?.slotById(k.effectId) == null) throw ToolError('That effect was removed. Pick another effect for this hotkey.');
-        control!.change(k.effectId, (s) => s.copyWith(on: !s.on));
+        if (control?.slotById(k.effectId) == null) throw ToolError('That effect was removed. Pick another effect.');
+        control!.change(k.effectId, (s) => s.copyWith(on: on ?? !s.on));
       default:
-        _send(StackCommand(k.looks, k.fade, k.only, key: k.key, presets: k.presets));
+        if (k.looks.isEmpty && k.presets.isEmpty) return;
+        _send(StackCommand(k.looks, k.fade, k.only, key: stackKey ?? k.key, presets: k.presets, on: on));
     }
   }
 

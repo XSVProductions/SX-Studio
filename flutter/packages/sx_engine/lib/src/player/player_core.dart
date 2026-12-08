@@ -10,6 +10,7 @@ import '../audio/music_detector.dart';
 import '../dmx/dmx_output.dart';
 import 'cs_compat.dart';
 import 'effects.dart';
+import 'gig_safety.dart';
 import 'mini_effects.dart';
 import 'player_commands.dart';
 import 'player_files.dart';
@@ -290,6 +291,12 @@ class PlayerCore {
     final n = csRound0(b).toInt();
     _beatN = ((n + 3) ~/ 4) * 4;
     _lastTick = now;
+    // Explicit Sync re-locks scene and effect beat accumulators to the real beat.
+    final synced = _beatAt(now);
+    _lastRawBeat = synced;
+    _sceneBeat = synced;
+    _fxBeat = synced;
+    _hasBeatAccum = true;
     for (final p in _plays) {
       if (!p.bp) continue;
       p
@@ -534,15 +541,54 @@ class PlayerCore {
 
   /// The frame at [now]: every playing button, the last pressed winning.
   /// Port of `Frame`.
+  ///
+  /// Output pipeline order (top = highest priority, applied last):
+  ///   1. Blackout (dimmer/shutter/RGBW only, _applyBlackout)
+  ///   2. Park bad head (F1.1, gigSafety)
+  ///   3. Photographer-safe lock (F1.3, gigSafety)
+  ///   4. MC duck speech wash (F1.2, gigSafety)
+  ///   5. Flash / Blinder hold-to-fire (F1.5, gigSafety)
+  ///   6. Group dimmers (F1.5, gigSafety)
+  ///   7. Existing pipeline: scenes/movements (scaled by Speed Master) ->
+  ///      crossfade -> preset layers & drop -> effects (scaled by Speed Master
+  ///      & Breakdown auto-hold, parked heads excluded) -> ShowXpress master
+  ///      faders -> aim override
   Uint8List frame(double now) {
     _lastNow = now;
     _cueFollow(now);
-    if (_dropEngine.tick(now / 1000)) _applyDrop(now);
+    gigSafety.tick(now);
+    if (!gigSafety.mcDuckOn && _dropEngine.tick(now / 1000)) _applyDrop(now);
     final f = Uint8List(dmxFrameSize);
     final b = _beatAt(now);
     _lastB = b;
+    final speedMul = gigSafety.speedMaster;
+    // Beat accumulators scale forward beat delta by Speed Master (and Breakdown
+    // auto-hold for effects), while passing backward jumps (e.g. Sync / resync)
+    // straight through so 1x stays locked to the real beat. Returning from 0.5x
+    // or 2x back to 1x keeps smooth continuous phase without a sudden jump, and
+    // an explicit Sync re-locks cleanly to the real beat.
+    if (!_hasBeatAccum) {
+      _sceneBeat = b;
+      _fxBeat = b;
+      _lastRawBeat = b;
+      _hasBeatAccum = true;
+    } else {
+      final raw = b - _lastRawBeat;
+      _lastRawBeat = b;
+      final db = math.max(0.0, raw);
+      final jump = math.min(0.0, raw);
+      _sceneBeat += db * speedMul + jump;
+      if (speedMul == 1.0 && (_sceneBeat - b).abs() < 1e-6) _sceneBeat = b;
+      if (!gigSafety.mcDuckOn) {
+        final fxMul = speedMul * gigSafety.breakdownFactor;
+        _fxBeat += db * fxMul + jump;
+        if (fxMul == 1.0 && (_fxBeat - b).abs() < 1e-6) _fxBeat = b;
+      }
+    }
+    final sceneBeat = _sceneBeat;
+    final fxBeat = _fxBeat;
     for (final p in _plays) {
-      p.el += math.max(0.0, now - p.last) * (p.fader >= 0 && !p.bp ? speed(fv[p.fader]) : 1);
+      p.el += math.max(0.0, now - p.last) * (p.fader >= 0 && !p.bp ? speed(fv[p.fader]) : 1) * speedMul;
       p.last = now;
       final mv = p.mv;
       if (mv != null) {
@@ -550,7 +596,7 @@ class PlayerCore {
         continue;
       }
       if (p.bp) {
-        _beatScene(p, b, f);
+        _beatScene(p, sceneBeat, f);
         continue;
       }
       final s = p.sc!;
@@ -579,17 +625,19 @@ class PlayerCore {
     _outF = f;
     final fx = _fx.any((s) => s.on);
     final dim = _fxRig.masters.keys.any((k) => _dimLevel(k) < 1);
-    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty) {
+    final safety = gigSafety.hasOutputLayer;
+    if (!fx && !dim && !presetLayers.active && _aimOverride.isEmpty && !safety) {
       return _blackout ? _applyBlackout(f) : f;
     }
     // the effects and the dimmer go on a copy: the scenes' own frame is what a BPM scene fades from
     final o = Uint8List.fromList(f);
     presetLayers.apply(o, now);
-    if (fx) applyEffects(o, b, _fxRig, _fx, protectedColours: presetLayers.paletteChannels);
+    if (fx) applyEffects(o, fxBeat, _fxRig, _fx, protectedColours: presetLayers.paletteChannels, parkedIds: gigSafety.parkedIds);
     if (dim) applyMasters(o, _fxRig.masters, _dimLevel);
     for (final MapEntry(key: channel, :value) in _aimOverride.entries) {
       o[channel - 1] = value;
     }
+    if (safety) gigSafety.applyOutputLayers(o, _fxRig, now);
     return _blackout ? _applyBlackout(o) : o;
   }
 
@@ -706,7 +754,10 @@ class PlayerCore {
   /// fader after all.
   double _dimLevel(int k) => k >= 0 && k < fv.length && !_isSpeed[k] ? fv[k] : 1;
 
-  // ---------------------------------------------------------------- effects
+  // ---------------------------------------------------------------- effects & gig safety
+  final gigSafety = GigSafetyLayer();
+  bool _hasBeatAccum = false;
+  double _lastRawBeat = 0, _sceneBeat = 0, _fxBeat = 0;
   final presetLayers = PlayerPresetLayers();
   final _dropEngine = DropEngine(const DropSettings());
   double _detectorBeatAt = -1e9, _lastDropBeat = -1e9;
@@ -715,12 +766,17 @@ class PlayerCore {
   void _applyDrop(double now) => presetLayers.drop(_dropEngine.state, now);
 
   void _dropMusic(MusicEvent event, double now) {
-    if (event.kind == MusicEventKind.beat) _detectorBeatAt = now;
+    if (event.kind == MusicEventKind.beat) {
+      _detectorBeatAt = now;
+      gigSafety.onBeat(now);
+    } else if (event.kind == MusicEventKind.section && event.section != null) {
+      gigSafety.onMusicSection(event.section!.label);
+    }
     _feedDrop(event, now);
   }
 
   void _feedDrop(MusicEvent event, double now) {
-    if (_blackout || !_dropEngine.settings.on) return;
+    if (_blackout || gigSafety.mcDuckOn || !_dropEngine.settings.on) return;
     if (event.kind == MusicEventKind.beat) {
       // A detector starting while VirtualDJ is connected can race the last fallback beat.
       if (now - _lastDropBeat < 120) return;
@@ -1042,6 +1098,7 @@ class PlayerCore {
     if (_dropEngine.settings.on) 'drop': _dropEngine.state.toJson(),
     if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
     if (presetLayers.playing.isNotEmpty) 'playingPresets': presetLayers.playing.map((ref) => ref.toJson()).toList(),
+    if (!gigSafety.idle) 'safety': gigSafety.statusJson(),
   };
 
   // ---------------------------------------------------------------- commands
@@ -1079,6 +1136,7 @@ class PlayerCore {
           setBpm(bpm, now, 'manual');
         case TapCommand():
           tap(now);
+          gigSafety.onBeat(now);
         case SyncCommand():
           syncBeat(now);
         case SetOnCommand(:final sec):
@@ -1152,12 +1210,33 @@ class PlayerCore {
           cueBack(list, now);
         case CueReleaseCommand():
           cueRelease(now);
-        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets):
+        case StackCommand(:final titles, :final fade, :final only, :final key, :final presets, :final on):
           lastError = '';
-          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade);
-          stack(titles, fade, only, now, turnOff: turnOff);
+          final turnOff = presets.isEmpty ? null : presetLayers.hotkey(key, presets, now, fade, on: on);
+          stack(titles, fade, only, now, turnOff: on == null ? turnOff : !on);
         case ShowFileCommand(:final show):
           files.source = SxShowSource(show, show.root);
+        case GigSafetyCommand(
+          :final settings,
+          :final mcDuck,
+          :final photoLock,
+          :final flashMode,
+          :final speedMaster,
+          :final groupDimmers,
+          :final mcDuckPositionChannels,
+        ):
+          gigSafety.configure(
+            settings: settings,
+            mcDuck: mcDuck,
+            photoLock: photoLock,
+            flashMode: flashMode,
+            speedMaster: speedMaster,
+            groupDimmers: groupDimmers,
+            mcDuckPositionChannels: mcDuckPositionChannels,
+            now: now,
+          );
+        case AudioLevelCommand(:final levelDb):
+          gigSafety.onAudioLevel(levelDb, now);
       }
     } on Exception catch (e) {
       lastError = errorText(e);
@@ -1173,6 +1252,7 @@ class PlayerCore {
       final bpm = (bs == null ? null : csDouble(bs)) ?? 0.0;
       extBeat(now, bpm);
       os2lBeats++;
+      gigSafety.onBeat(now);
       // The detector's direct event has its own bar. Suppress its OS2L echo.
       if (jsonStr(j, 'origin') != 'sx-audio') {
         final pos = int.tryParse(jsonStr(j, 'pos') ?? '') ?? _os2lPosition;

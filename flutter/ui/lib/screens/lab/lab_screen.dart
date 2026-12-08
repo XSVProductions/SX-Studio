@@ -10,9 +10,11 @@ import '../../page_store.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../cues/cues_screen.dart' show NightRail;
 import '../cues/hotkeys.dart';
 import '../drop/drop_card.dart';
 import '../viz/live_viz_dock.dart';
+import 'busking_strip.dart';
 import 'hand_later.dart';
 import 'lab_board.dart';
 import 'lab_dialogs.dart';
@@ -124,6 +126,9 @@ class _LabScreenState extends State<LabScreen> {
   final _fdTouched = <int, DateTime>{};
   final _fdWant = <int, int>{};
   final _fdTimer = <int, Timer>{};
+  GigSafetySnapshot _safety = const GigSafetySnapshot();
+  final _grpDimTimer = <String, Timer>{};
+  final _grpDimTouched = <String, DateTime>{};
 
   @override
   void initState() {
@@ -173,6 +178,9 @@ class _LabScreenState extends State<LabScreen> {
     for (final t in _fdTimer.values) {
       t.cancel();
     }
+    for (final t in _grpDimTimer.values) {
+      t.cancel();
+    }
     HardwareKeyboard.instance.removeHandler(_onKey);
     _app.removeListener(_onApp);
     _live.dispose();
@@ -194,6 +202,7 @@ class _LabScreenState extends State<LabScreen> {
     } else if (_board == null && !_loaded) {
       _load();
     } else {
+      unawaited(_loadSafety());
       _pollNow();
     }
   }
@@ -246,8 +255,126 @@ class _LabScreenState extends State<LabScreen> {
     }
     if (!mounted) return;
     setState(() => _loaded = true);
+    unawaited(_loadSafety());
     _draw();
     _pollNow();
+  }
+
+  Future<void> _loadSafety() async {
+    if (widget.fixture != null) return;
+    try {
+      final snap = await _client.gigSafety();
+      if (!mounted) return;
+      setState(() => _safety = snap);
+    } on ApiException {
+      // Older or stubbed test engines may not serve /api/lab/safety.
+    }
+  }
+
+  void _updateSafetyState(GigSafetyState next) {
+    final parked = next.parkedIds.toSet();
+    setState(() {
+      _safety = GigSafetySnapshot(
+        safety: next,
+        groups: _safety.groups,
+        heads: [for (final h in _safety.heads) SafetyHeadInfo(id: h.id, name: h.name, model: h.model, addr: h.addr, parked: parked.contains(h.id))],
+      );
+    });
+  }
+
+  Future<void> _toggleMcDuck() async {
+    final target = !_safety.safety.mcDuck;
+    _updateSafetyState(_safety.safety.copyWith(mcDuck: target));
+    try {
+      final next = await _client.setMcDuck(on: target);
+      if (mounted) _updateSafetyState(next);
+      unawaited(_app.refresh());
+    } on ApiException catch (e) {
+      if (mounted) _toast(_amber(e.message));
+    }
+  }
+
+  Future<void> _togglePhotoLock() async {
+    final target = !_safety.safety.photoLock;
+    _updateSafetyState(_safety.safety.copyWith(photoLock: target));
+    try {
+      final next = await _client.setPhotoLock(on: target);
+      if (mounted) _updateSafetyState(next);
+      unawaited(_app.refresh());
+    } on ApiException catch (e) {
+      if (mounted) _toast(_amber(e.message));
+    }
+  }
+
+  Future<void> _setFlashMode(String mode) async {
+    _updateSafetyState(_safety.safety.copyWith(flash: mode));
+    try {
+      final next = await _client.setFlash(mode);
+      if (mounted) _updateSafetyState(next);
+    } on ApiException catch (e) {
+      if (mounted) _toast(_amber(e.message));
+    }
+  }
+
+  Future<void> _setSpeedMaster(double speed) async {
+    _updateSafetyState(_safety.safety.copyWith(speed: speed));
+    try {
+      final next = await _client.setSpeedMaster(speed);
+      if (mounted) _updateSafetyState(next);
+    } on ApiException catch (e) {
+      if (mounted) _toast(_amber(e.message));
+    }
+  }
+
+  void _setGroupDimmer(String group, double level) {
+    final nextMap = Map<String, double>.of(_safety.safety.groupDimmers);
+    if (level >= 0.999) {
+      nextMap.remove(group);
+    } else {
+      nextMap[group] = level;
+    }
+    _grpDimTouched[group] = DateTime.now();
+    _updateSafetyState(_safety.safety.copyWith(groupDimmers: Map.unmodifiable(nextMap)));
+    _grpDimTimer[group]?.cancel();
+    _grpDimTimer[group] = Timer(const Duration(milliseconds: 50), () async {
+      try {
+        final next = await _client.setGroupDimmer(group, level);
+        if (mounted) _updateSafetyState(next);
+      } on ApiException catch (e) {
+        if (mounted) _toast(_amber(e.message));
+      }
+    });
+  }
+
+  Future<void> _resetGroupDimmers() async {
+    for (final t in _grpDimTimer.values) {
+      t.cancel();
+    }
+    _grpDimTimer.clear();
+    _grpDimTouched.clear();
+    _updateSafetyState(_safety.safety.copyWith(groupDimmers: const {}));
+    try {
+      final next = await _client.resetGroupDimmers();
+      if (mounted) _updateSafetyState(next);
+    } on ApiException catch (e) {
+      if (mounted) _toast(_amber(e.message));
+    }
+  }
+
+  Future<void> _openSafetyDialog() async {
+    await _loadSafety();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => GigSafetyDialog(
+        client: _client,
+        initial: _safety,
+        onUpdated: (snap) {
+          if (mounted) setState(() => _safety = snap);
+          unawaited(_app.refresh());
+        },
+      ),
+    );
   }
 
   void _schedule(Duration d) {
@@ -282,6 +409,29 @@ class _LabScreenState extends State<LabScreen> {
       }
       final before = _ev;
       _event(r.event);
+      if (r.status?.safety case final liveSafety?) {
+        final now = DateTime.now();
+        final mergedDimmers = Map<String, double>.of(liveSafety.groupDimmers);
+        for (final MapEntry(:key, value: at) in _grpDimTouched.entries) {
+          if (now.difference(at).inMilliseconds < 600) {
+            final local = _safety.safety.groupDimmers[key];
+            if (local == null) {
+              mergedDimmers.remove(key);
+            } else {
+              mergedDimmers[key] = local;
+            }
+          }
+        }
+        final synced = liveSafety.copyWith(groupDimmers: Map.unmodifiable(mergedDimmers));
+        if (synced.mcDuck != _safety.safety.mcDuck ||
+            synced.photoLock != _safety.safety.photoLock ||
+            synced.flash != _safety.safety.flash ||
+            synced.speed != _safety.safety.speed ||
+            synced.breakdownHolding != _safety.safety.breakdownHolding ||
+            synced.parkedIds.length != _safety.safety.parkedIds.length) {
+          _updateSafetyState(synced);
+        }
+      }
       if (was != _running) {
         if (was && _ev == before) _err = _amber('The player stopped. SX Studio lost it.');
         setState(() {});
@@ -1140,42 +1290,52 @@ class _LabScreenState extends State<LabScreen> {
                 ? const <String, PlacedPage>{}
                 : {for (final page in placedPages(boardData, _lay, arranging: true)) page.page.id: page};
             final body = ScreenBody(
-              bar: _arranging || sxPhone(context) && _running
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_arranging && grid != null) ...[
-                          LabGridTray(grid, gridPages),
-                          Material(
-                            color: Sx.panel,
-                            child: SizedBox(
-                              width: double.infinity,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                child: Wrap(
-                                  alignment: WrapAlignment.end,
-                                  spacing: 7,
-                                  runSpacing: 5,
-                                  children: [
-                                    MiniButton('Undo', onPressed: _gridUndo.isEmpty ? null : () => _gridStep(_gridUndo, _gridRedo)),
-                                    MiniButton('Redo', onPressed: _gridRedo.isEmpty ? null : () => _gridStep(_gridRedo, _gridUndo)),
-                                    MiniButton('Cancel', onPressed: _endGrid),
-                                    MiniButton('Save layout', primary: true, onPressed: _saveGrid),
-                                  ],
-                                ),
-                              ),
-                            ),
+              bar: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_arranging && grid != null) ...[
+                    LabGridTray(grid, gridPages),
+                    Material(
+                      color: Sx.panel,
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          child: Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 7,
+                            runSpacing: 5,
+                            children: [
+                              MiniButton('Undo', onPressed: _gridUndo.isEmpty ? null : () => _gridStep(_gridUndo, _gridRedo)),
+                              MiniButton('Redo', onPressed: _gridRedo.isEmpty ? null : () => _gridStep(_gridRedo, _gridUndo)),
+                              MiniButton('Cancel', onPressed: _endGrid),
+                              MiniButton('Save layout', primary: true, onPressed: _saveGrid),
+                            ],
                           ),
-                        ],
-                        if (sxPhone(context) && _running) _phonePlayback(),
-                      ],
-                    )
-                  : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (!_arranging)
+                    BuskingStrip(
+                      snapshot: _safety,
+                      onMcDuck: () => unawaited(_toggleMcDuck()),
+                      onPhotoLock: () => unawaited(_togglePhotoLock()),
+                      onFlash: (m) => unawaited(_setFlashMode(m)),
+                      onSpeed: (s) => unawaited(_setSpeedMaster(s)),
+                      onGroupDimmer: _setGroupDimmer,
+                      onResetDimmers: () => unawaited(_resetGroupDimmers()),
+                      onOpenSafety: () => unawaited(_openSafetyDialog()),
+                    ),
+                  if (sxPhone(context) && _running) _phonePlayback(),
+                ],
+              ),
               children: [
                 if (!_arranging && sxPhone(context)) const DropCard(),
                 if (!_arranging || !sxPhone(context)) _top(),
                 if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
+                if (!_arranging && boardData != null) const NightRail(tab: 'lab'),
                 if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
                 if (grid != null && boardData != null)

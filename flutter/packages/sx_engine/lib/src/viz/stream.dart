@@ -38,6 +38,7 @@ class VizStream {
     this.library,
     this.gdtf,
     this.network,
+    this.parkedIds,
     VizInputSettings input = const VizInputSettings(),
   }) : _show = show,
        _player = player,
@@ -54,6 +55,7 @@ class VizStream {
   final FixtureLibrary? library;
   final VizGdtfStore? gdtf;
   final VizNetworkInput? network;
+  final Set<String> Function()? parkedIds;
   final ShowEnv Function() _show;
   final SxPlayer? Function() _player;
   final void Function() _touch;
@@ -166,7 +168,7 @@ class VizStream {
       // The profile still provides a usable approximation offline.
     }
     try {
-      return VizPatch.read(_show(), library: local, gdtf: gdtf);
+      return VizPatch.read(_show(), library: local, gdtf: gdtf, parkedIds: parkedIds?.call() ?? const {});
     } on ToolError catch (e) {
       return VizPatch.empty(e.message);
     } on Exception {
@@ -188,6 +190,8 @@ class VizStream {
       ]..sort((a, b) => a.path.compareTo(b.path));
       final result = StringBuffer(env.root);
       result.writeln(gdtf?.generation ?? 0);
+      final parked = [...?parkedIds?.call()]..sort();
+      result.writeln(parked.join(','));
       for (final file in files) {
         final info = file.statSync();
         result.write('${file.path}:${info.modified.microsecondsSinceEpoch}:${info.size}\n');

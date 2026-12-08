@@ -8,6 +8,7 @@ import '../apc40/runner.dart';
 import '../audio/music_runner.dart';
 import '../dmx/default_dmx.dart';
 import '../dmx/output_settings.dart';
+import '../player/gig_safety_control.dart';
 import '../player/sx_show.dart';
 import '../show/file_edits.dart';
 import '../show/find_show.dart';
@@ -19,6 +20,7 @@ import '../sx/pending_presses.dart';
 import '../tools/cues.dart';
 import '../tools/drop_control.dart';
 import '../tools/effects.dart';
+import '../tools/night.dart';
 import '../viz/stream.dart';
 import 'engine.dart';
 
@@ -178,7 +180,9 @@ class WorkspaceHub {
   Future<void> _reloadControllers() async {
     if (engine.config.dmx == null) engine.dmx.spec = dmxSpecFor(readDmxOutput(dmxOutputFile(preferences)), defaultDmxSpec());
     engine.find<CueControl>()?.reloadWorkspace();
+    engine.find<NightControl>()?.reloadWorkspace();
     engine.find<EffectsControl>()?.reloadWorkspace();
+    engine.find<GigSafetyControl>()?.reloadWorkspace();
     await engine.find<Apc40Runner>()?.reloadWorkspace();
   }
 

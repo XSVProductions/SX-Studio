@@ -24,7 +24,20 @@ final hotkeyKeys = [
   for (var d = 0; d <= 9; d++) '$d',
   'space',
   for (var f = 1; f <= 12; f++) 'f$f',
+  // what foot pedals and page turners send
+  'pagedown', 'pageup', 'right', 'left', 'down', 'up', 'enter',
 ];
+
+final _pedalKeys = <LogicalKeyboardKey, String>{
+  LogicalKeyboardKey.pageDown: 'pagedown',
+  LogicalKeyboardKey.pageUp: 'pageup',
+  LogicalKeyboardKey.arrowRight: 'right',
+  LogicalKeyboardKey.arrowLeft: 'left',
+  LogicalKeyboardKey.arrowDown: 'down',
+  LogicalKeyboardKey.arrowUp: 'up',
+  LogicalKeyboardKey.enter: 'enter',
+  LogicalKeyboardKey.numpadEnter: 'enter',
+};
 
 const _fKeys = [
   LogicalKeyboardKey.f1,
@@ -51,6 +64,7 @@ String? hotkeyOf(KeyEvent e) {
   if (l == LogicalKeyboardKey.space) return 'space';
   final f = _fKeys.indexOf(l);
   if (f >= 0) return 'f${f + 1}';
+  if (_pedalKeys[l] case final k?) return k;
   final c = (e.character ?? '').toLowerCase();
   return RegExp(r'^[a-z0-9]$').hasMatch(c) ? c : null;
 }
@@ -80,6 +94,69 @@ Map<double, String> fadeItems(double v) => {
 Map<double, String> waitItems(double v) => {
   for (final w in {...cueWaits, v}.toList()..sort()) w: w == 0 ? 'Waits for GO' : 'After ${secsText(w)}',
 };
+
+/// Waits for the user to press a key or a foot pedal, and answers its hotkey
+/// name. Keys in [taken] are refused with a note. Null when cancelled.
+Future<String?> learnHotkey(BuildContext context, Set<String> taken) => showDialog<String>(
+  context: context,
+  builder: (context) => _LearnDialog(taken: taken),
+);
+
+class _LearnDialog extends StatefulWidget {
+  const _LearnDialog({required this.taken});
+
+  final Set<String> taken;
+
+  @override
+  State<_LearnDialog> createState() => _LearnDialogState();
+}
+
+class _LearnDialogState extends State<_LearnDialog> {
+  var _note = '';
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    super.dispose();
+  }
+
+  bool _onKey(KeyEvent e) {
+    if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) return false;
+    final k = hotkeyOf(e);
+    if (k == null) return e is KeyDownEvent;
+    if (widget.taken.contains(k)) {
+      setState(() => _note = '${hotkeyText(k)} is already a hotkey. Press another.');
+    } else {
+      Navigator.pop(context, k);
+    }
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Press your pedal', style: Sx.title),
+    content: SizedBox(
+      width: 380,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Press the foot pedal, page turner or key this hotkey should use.', style: Sx.sub),
+          const SizedBox(height: 8),
+          Text('Letters, digits, Space, F1 to F12, Page Up, Page Down, the arrows and Enter work.', style: Sx.sub),
+          if (_note.isNotEmpty) ...[const SizedBox(height: 10), Text(_note, style: TextStyle(color: Sx.amber, fontSize: 13))],
+        ],
+      ),
+    ),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+  );
+}
 
 /// Lets the user pick buttons by title from the show's pages and the
 /// player's own. Null when cancelled.
@@ -230,6 +307,10 @@ String hotkeyLabel(Hotkey k, List<CueList> lists, [List<FxSlot> effects = const 
     'release' => 'Release cues',
     'dropArm' => 'Arm Drop',
     'dropFire' => 'Fire Drop Now',
+    'nightNext' => 'Next Moment',
+    'nightBack' => 'Previous Moment',
+    'mcDuck' => 'MC Duck',
+    'photoLock' => 'Photo Lock',
     'effect' => fxKinds[effects.where((s) => s.id == k.effectId).firstOrNull?.kind] ?? 'Unassigned effect',
     _ => [...k.looks, for (final ref in k.presets) presets[ref.preset] ?? 'Missing preset'].join(', '),
   };
@@ -447,9 +528,15 @@ class HotkeyPad extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                hotkeyText(hotkey.key),
-                style: TextStyle(fontFamily: Sx.display, fontSize: 18, fontWeight: FontWeight.w700, color: onTap == null ? Sx.dim : color),
+              // "Page Down" and "Right arrow" shrink to fit the pad
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  hotkeyText(hotkey.key),
+                  maxLines: 1,
+                  style: TextStyle(fontFamily: Sx.display, fontSize: 18, fontWeight: FontWeight.w700, color: onTap == null ? Sx.dim : color),
+                ),
               ),
               const Spacer(),
               Text(

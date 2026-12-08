@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../../library/fixture_library.dart';
+import '../../player/gig_safety_control.dart';
 import '../../player/lab_player.dart';
 import '../../show/show_env.dart';
 import '../../show/text_files.dart';
@@ -42,6 +43,7 @@ void registerVizRoutes(Engine e) {
     gdtf: gdtf,
     input: _readInput(settingsFile),
     network: network,
+    parkedIds: () => e.find<GigSafetyControl>()?.parkedIds ?? const {},
   );
   e.provide(stream);
   final rigLayout = VizRigLayout(

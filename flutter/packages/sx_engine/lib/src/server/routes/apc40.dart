@@ -2,6 +2,7 @@ import 'dart:io';
 
 import '../../apc40/player_link.dart';
 import '../../apc40/runner.dart';
+import '../../player/gig_safety_control.dart';
 import '../../player/lab_player.dart';
 import '../../player/midi_mac.dart' show macMidiAvailable;
 import '../../player/player_commands.dart';
@@ -57,6 +58,28 @@ void registerApc40Routes(Engine e) {
 /// The show's button colours by title (lower case), read again when live.ini changes.
 ({String key, Map<String, String> colors})? _colorCache;
 
+/// The show's ShowXpress master fader indexes from live.ini, cached on path and mtime.
+({String key, Set<int> faders})? _faderCache;
+
+Set<int> _usedMasterFaders(ShowEnv env) {
+  final f = env.file('Live/live.ini');
+  final stat = f.existsSync() ? f.statSync() : null;
+  final key = '${env.root}|${stat?.modified.microsecondsSinceEpoch ?? 0}|${stat?.size ?? 0}';
+  final c = _faderCache;
+  if (c != null && c.key == key) return c.faders;
+  final faders = <int>{};
+  try {
+    for (final mf in LiveInfo.read(env).faders) {
+      faders.add(mf.k);
+    }
+  } on Object {
+    // If live.ini cannot be read, treat as regular speed/master fader.
+  }
+  final out = Set<int>.unmodifiable(faders);
+  _faderCache = (key: key, faders: out);
+  return out;
+}
+
 Map<String, String> _buttonColors(ShowEnv env) {
   final f = env.file('Live/live.ini');
   final key = '${env.root}|${f.existsSync() ? f.lastModifiedSync().microsecondsSinceEpoch : 0}';
@@ -109,7 +132,12 @@ void _onPlayer(Engine e, Apc40PlayerAction a) {
         pl?.titleOff(title);
       }
     case Apc40PlayerFader(:final k, :final v):
-      if (pl is LabPlayer) pl.send(FaderCommand(k, double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4))));
+      final clamped = double.parse(v.clamp(0.0, 1.0).toStringAsFixed(4));
+      if (pl is LabPlayer) {
+        final usedFaders = _usedMasterFaders(e.show());
+        final handled = usedFaders.isNotEmpty && (e.find<GigSafetyControl>()?.apc40Fader(k, clamped, usedFaders) ?? false);
+        if (!handled) pl.send(FaderCommand(k, clamped));
+      }
     case Apc40FxToggle(:final slot):
       fx?.change(slot, (s) => s.copyWith(on: !s.on));
     case Apc40FxKnob(:final slot, :final what, :final v):

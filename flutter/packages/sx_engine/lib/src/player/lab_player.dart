@@ -14,6 +14,7 @@ import '../show/show_env.dart';
 import '../tools/drop_control.dart';
 import '../tools/preset_player.dart';
 import 'effects.dart';
+import 'gig_safety_control.dart';
 import 'player_commands.dart';
 import 'player_files.dart' show PlayerError;
 import 'player_links.dart';
@@ -265,6 +266,7 @@ class LabPlayer implements PlayerControl, LabPlayerHooks {
         e.find<PresetPlayer>()?.playerStarted();
         e.find<DropControl>()?.playerStarted(root);
         e.find<PlayerCuesLink>()?.playerStarted();
+        e.find<GigSafetyControl>()?.playerStarted();
         if (pl.dmxWarning.isNotEmpty) _setEvent('warn', pl.dmxWarning);
         return {'ok': true, 'iface': pl.iface, if (pl.dmxWarning.isNotEmpty) 'warning': pl.dmxWarning, 'out': '', 'error': ''};
       } on DmxError catch (err) {

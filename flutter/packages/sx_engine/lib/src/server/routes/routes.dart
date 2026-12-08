@@ -6,6 +6,7 @@ import 'phone.dart';
 import 'settings.dart';
 import 'move.dart';
 import 'music.dart';
+import 'night.dart';
 import 'lab.dart';
 import 'color.dart';
 import 'looks.dart';
@@ -70,6 +71,7 @@ void registerRoutes(Engine e) {
   registerEffectsRoutes(e);
   registerPresetRoutes(e);
   registerCuesRoutes(e);
+  registerNightRoutes(e);
   registerFixtureLibraryRoutes(e);
   registerVizRoutes(e);
   registerVizWindowRoutes(e);

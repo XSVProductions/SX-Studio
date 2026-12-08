@@ -36,7 +36,7 @@ class VizPatch {
   VizPatch._(this.binding, this.revision, this.addresses, this.slots, this.diagnostics);
 
   /// Loads just the patch and the fixture definition channels used by it.
-  factory VizPatch.read(ShowEnv env, {OflLibrary? library, VizGdtfStore? gdtf}) {
+  factory VizPatch.read(ShowEnv env, {OflLibrary? library, VizGdtfStore? gdtf, Set<String> parkedIds = const {}}) {
     final diagnostics = <String>[], slots = <VizSlot>[];
     final ini = env.file('fixtures.ini');
     if (!ini.existsSync()) return VizPatch.empty('No fixture patch was found.');
@@ -73,7 +73,7 @@ class VizPatch {
         );
       });
       final managedMover = key == model140.toLowerCase() || key == model251.toLowerCase();
-      final visible = hung == null || !managedMover || hung.contains(row.id);
+      final visible = (hung == null || !managedMover || hung.contains(row.id)) && !parkedIds.contains(row.id);
       final remaining = vizMaxFixtures - slots.length;
       final requested = math.max(1, row.quantity);
       for (var member = 0; member < math.min(remaining, requested); member++) {
@@ -94,6 +94,7 @@ class VizPatch {
       profileTexts,
       [for (final MapEntry(:key, :value) in profiles.entries) value.modelJson(key)],
       (hung?.toList() ?? [])..sort(),
+      parkedIds.toList()..sort(),
       for (final row in rows) [row.id, row.name, row.groups, row.address, row.quantity],
     ]);
     return VizPatch._(binding, int.parse(fingerprint.substring(0, 8), radix: 16), addresses, slots, diagnostics);

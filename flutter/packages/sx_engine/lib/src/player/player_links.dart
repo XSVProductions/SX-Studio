@@ -168,3 +168,10 @@ abstract interface class LabPlayerHooks {
   /// (`Sync-PlayerExtras`). Does nothing when the player isn't running.
   void syncExtras();
 }
+
+/// Gig safety hooks (MC duck, Photographer-safe lock) called by hotkeys, foot
+/// pedals, and Next moment rail steps. Found with `e.find<GigSafetyLink>()`.
+abstract interface class GigSafetyLink {
+  void mcDuck({bool? on});
+  void photoLock({bool? on});
+}

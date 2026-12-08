@@ -87,7 +87,7 @@ void main() {
     expect(tester.getTopLeft(dock).dy, closeTo(tester.getTopLeft(board).dy, 24));
     expect(tester.getTopLeft(dock).dx, greaterThan(tester.getTopRight(board).dx));
     expect(find.text('Quality Auto'), findsOneWidget);
-    await tester.tap(find.text('Pause'));
+    await tester.tap(find.descendant(of: dock, matching: find.text('Pause')));
     await tester.pumpAndSettle();
     expect(find.text('Resume'), findsOneWidget);
     expect(dock, findsOneWidget);

@@ -53,6 +53,9 @@ void registerMusicRoutes(Engine e) {
       e.find<PlayerControl>()?.send(DropMusicCommand(event));
       e.find<DropControl>()?.music(event);
     },
+    onLevel: (levelDb) {
+      e.find<PlayerControl>()?.send(AudioLevelCommand(levelDb));
+    },
   );
   e.provide<MusicRunner>(runner);
   e.onStop(runner.stop);

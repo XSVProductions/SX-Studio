@@ -125,7 +125,29 @@ class _Header extends StatelessWidget {
     final stateText = open ? Sx.amberText : Sx.green;
     final modeColor = app.workspace != null && !app.standalone ? Sx.amberText : Sx.accent;
     final auto = app.status?.auto;
+    final photoLock = app.status?.photoLock ?? false;
     final waiting = app.status?.queue.items.length ?? 0;
+    Widget photoBadge({bool compact = false}) => Tooltip(
+      message: 'Photographer-safe lock is ON (clean white, no strobe). Tap to open SX Player.',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(99),
+        onTap: () => app.go('lab'),
+        child: Container(
+          height: compact ? 32 : null,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 11, vertical: compact ? 0 : 6),
+          decoration: BoxDecoration(
+            color: Sx.amber.withValues(alpha: .16),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: Sx.amber, width: 1.5),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            'PHOTO LOCK',
+            style: TextStyle(color: Sx.amberText, fontSize: compact ? 10.5 : 12, fontWeight: FontWeight.w700, letterSpacing: .4),
+          ),
+        ),
+      ),
+    );
     Widget settings() => Tooltip(
       message: 'Settings',
       child: InkWell(
@@ -157,6 +179,7 @@ class _Header extends StatelessWidget {
               spacing: 5,
               children: [
                 Expanded(child: WorkspaceSwitch(app.workspace!)),
+                if (photoLock) photoBadge(compact: true),
                 if (!app.standalone)
                   Tooltip(
                     message: open ? 'Close ShowXpress' : 'Launch ShowXpress',
@@ -219,6 +242,7 @@ class _Header extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    if (photoLock) photoBadge(compact: phone),
                     if (auto != null && auto.running)
                       Tooltip(
                         message: 'Auto Show is playing',

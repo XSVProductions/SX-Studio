@@ -49,6 +49,14 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
       return -1;
     }
 
+    int openWheelSlot() {
+      for (final slot in caps.slots) {
+        final name = slot.n.toLowerCase();
+        if (name.contains('open') || name.contains('white')) return slot.v;
+      }
+      return 0;
+    }
+
     List<int> all(String n) => [...?byName[n]];
     final head = FxHead(
       id: h.id,
@@ -62,7 +70,9 @@ File effectsFile(String settingsFolder) => File(p.join(settingsFolder, 'effects.
       focus: caps.focus < 0 ? -1 : h.addr - 1 + caps.focus,
       prism: caps.prisms.isEmpty ? -1 : h.addr - 1 + caps.prisms.first.ix,
       colourWheel: caps.wheel < 0 ? -1 : h.addr - 1 + caps.wheel,
+      colourWheelOpen: openWheelSlot(),
       shutter: caps.shut == null ? one(['shutter']) : h.addr - 1 + caps.shut!.ix,
+      shutterOpen: caps.shut?.open ?? 255,
       shutterClosed: caps.shut?.closed ?? 0,
       strobe: one(['strobe', 'strobe_dimmer', 'strobe_effect']),
       dim: one(['dimmer', 'master_dimmer', 'intensity']),

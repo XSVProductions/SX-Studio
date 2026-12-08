@@ -59,13 +59,6 @@ abstract interface class PlayerCuesLink {
 
 /// The Effects area, as the player sees it. Provided with
 /// `e.provide<PlayerEffectsLink>(...)`. New in SX Studio.
-/// Gig safety (MC duck, photo lock) for hotkeys, foot pedals and moments of
-/// the night. [on] null toggles. Provided by the gig safety layer.
-abstract interface class GigSafetyLink {
-  void mcDuck({bool? on});
-  void photoLock({bool? on});
-}
-
 abstract interface class PlayerEffectsLink {
   /// The player has just started: send it the effects.
   void playerStarted();
@@ -174,4 +167,11 @@ abstract interface class LabPlayerHooks {
   /// Sends the player the buttons on its own pages that changed
   /// (`Sync-PlayerExtras`). Does nothing when the player isn't running.
   void syncExtras();
+}
+
+/// Gig safety hooks (MC duck, Photographer-safe lock) called by hotkeys, foot
+/// pedals, and Next moment rail steps. Found with `e.find<GigSafetyLink>()`.
+abstract interface class GigSafetyLink {
+  void mcDuck({bool? on});
+  void photoLock({bool? on});
 }

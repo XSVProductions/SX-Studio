@@ -8,6 +8,7 @@ import '../apc40/runner.dart';
 import '../audio/music_runner.dart';
 import '../dmx/default_dmx.dart';
 import '../dmx/output_settings.dart';
+import '../player/gig_safety_control.dart';
 import '../player/sx_show.dart';
 import '../show/file_edits.dart';
 import '../show/find_show.dart';
@@ -181,6 +182,7 @@ class WorkspaceHub {
     engine.find<CueControl>()?.reloadWorkspace();
     engine.find<NightControl>()?.reloadWorkspace();
     engine.find<EffectsControl>()?.reloadWorkspace();
+    engine.find<GigSafetyControl>()?.reloadWorkspace();
     await engine.find<Apc40Runner>()?.reloadWorkspace();
   }
 

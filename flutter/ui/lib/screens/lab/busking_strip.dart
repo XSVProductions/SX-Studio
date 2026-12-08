@@ -1,0 +1,462 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:sx_api/sx_api.dart';
+
+import '../../theme.dart';
+import '../../widgets/sx_widgets.dart';
+
+/// Always-visible Busking & Gig Safety strip pinned above the SX Player board
+/// on both laptop and phone (390 px).
+///
+/// Controls:
+/// - F1.1 Park bad head (+ safety settings dialog)
+/// - F1.2 MC duck toggle
+/// - F1.3 Photographer-safe lock toggle
+/// - F1.4 Breakdown auto-hold indicator (and toggle in dialog)
+/// - F1.5 Hold-to-fire Flash & Blinder, Speed Master (Pause, 1/2x, 1x, 2x),
+///        and per-group dimmers
+class BuskingStrip extends StatelessWidget {
+  const BuskingStrip({
+    super.key,
+    required this.snapshot,
+    required this.onMcDuck,
+    required this.onPhotoLock,
+    required this.onFlash,
+    required this.onSpeed,
+    required this.onGroupDimmer,
+    required this.onResetDimmers,
+    required this.onOpenSafety,
+  });
+
+  final GigSafetySnapshot snapshot;
+  final VoidCallback onMcDuck;
+  final VoidCallback onPhotoLock;
+  final ValueChanged<String> onFlash;
+  final ValueChanged<double> onSpeed;
+  final void Function(String group, double level) onGroupDimmer;
+  final VoidCallback onResetDimmers;
+  final VoidCallback onOpenSafety;
+
+  static const _speeds = <(double, String)>[(0.0, 'Pause'), (0.5, '1/2x'), (1.0, '1x'), (2.0, '2x')];
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = sxPhone(context);
+    final safety = snapshot.safety;
+    final parked = safety.parkedIds.length;
+    final groups = _orderedGroups(snapshot.groups);
+    final anyDimmed = safety.groupDimmers.values.any((v) => v < 0.999);
+
+    return Material(
+      color: Sx.panel,
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: safety.photoLock || safety.mcDuck ? Sx.amber : Sx.line)),
+        ),
+        padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 14, vertical: phone ? 6 : 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck),
+                _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock),
+                _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
+                _HoldButton(label: 'Blinder', active: safety.flash == 'blinder', warm: true, onDown: () => onFlash('blinder'), onUp: () => onFlash('off')),
+                _SpeedBar(speed: safety.speed, onPick: onSpeed),
+                _AmberToggle(label: parked > 0 ? 'Park ($parked)' : 'Park', active: parked > 0, onPressed: onOpenSafety),
+                if (safety.breakdownHolding)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: Sx.tint(Sx.amber, radius: 99),
+                    child: Text(
+                      'Auto-hold',
+                      style: TextStyle(color: Sx.amberText, fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+              ],
+            ),
+            if (groups.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final g in groups)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: _GroupDimmerSlider(
+                          label: g.name,
+                          level: safety.groupDimmers[g.key] ?? 1.0,
+                          compact: phone,
+                          onChanged: (v) => onGroupDimmer(g.key, v),
+                        ),
+                      ),
+                    if (anyDimmed) MiniButton('Reset dimmers', onPressed: onResetDimmers),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Prioritizes Movers, Colour mixing / Washes / Uplights, and model groups
+  /// ahead of the full-rig 'all' group so the strip shows the most useful faders first.
+  static List<SafetyGroupInfo> _orderedGroups(List<SafetyGroupInfo> groups) {
+    int rank(SafetyGroupInfo g) {
+      if (g.key == 'movers') return 0;
+      if (g.key == 'color') return 1;
+      if (g.key.startsWith('model:')) return 2;
+      if (g.key == 'all') return 3;
+      return 4;
+    }
+
+    final sorted = [...groups]..sort((a, b) => rank(a).compareTo(rank(b)));
+    return sorted.take(5).toList();
+  }
+}
+
+class _AmberToggle extends StatelessWidget {
+  const _AmberToggle({required this.label, required this.active, required this.onPressed});
+
+  final String label;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!active) return MiniButton(label, onPressed: onPressed);
+    return InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Sx.amber.withValues(alpha: .18),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Sx.amber, width: 1.5),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(color: Sx.amberText, fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+      ),
+    );
+  }
+}
+
+class _HoldButton extends StatelessWidget {
+  const _HoldButton({required this.label, required this.active, required this.warm, required this.onDown, required this.onUp});
+
+  final String label;
+  final bool active;
+  final bool warm;
+  final VoidCallback onDown;
+  final VoidCallback onUp;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = warm ? Sx.amber : Sx.accent;
+    final fg = active ? (warm ? Sx.amberText : Sx.accent) : Sx.text;
+    return Listener(
+      onPointerDown: (_) => onDown(),
+      onPointerUp: (_) => onUp(),
+      onPointerCancel: (_) => onUp(),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? tone.withValues(alpha: .22) : Sx.hover,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: active ? tone : Sx.line, width: active ? 1.5 : 1),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(color: fg, fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpeedBar extends StatelessWidget {
+  const _SpeedBar({required this.speed, required this.onPick});
+
+  final double speed;
+  final ValueChanged<double> onPick;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(2),
+    decoration: BoxDecoration(
+      color: Sx.well,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: Sx.line),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (value, label) in BuskingStrip._speeds)
+          InkWell(
+            onTap: () => onPick(value),
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              decoration: BoxDecoration(
+                color: (speed - value).abs() < 0.05 ? (value == 0 ? Sx.amber.withValues(alpha: .2) : Sx.hover) : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: (speed - value).abs() < 0.05 ? Border.all(color: value == 0 ? Sx.amber : Sx.accent) : null,
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: (speed - value).abs() < 0.05 ? (value == 0 ? Sx.amberText : Sx.accent) : Sx.dim,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _GroupDimmerSlider extends StatelessWidget {
+  const _GroupDimmerSlider({required this.label, required this.level, required this.compact, required this.onChanged});
+
+  final String label;
+  final double level;
+  final bool compact;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (level * 100).round();
+    return Container(
+      width: compact ? 168 : 196,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: Sx.well,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: pct < 100 ? Sx.amber : Sx.line),
+      ),
+      child: Row(
+        children: [
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: compact ? 64 : 78),
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Sx.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                activeTrackColor: pct < 100 ? Sx.amber : Sx.accent,
+                inactiveTrackColor: Sx.line,
+                thumbColor: pct < 100 ? Sx.amber : Sx.accent,
+              ),
+              child: Slider(value: level.clamp(0.0, 1.0), onChanged: onChanged),
+            ),
+          ),
+          SizedBox(
+            width: 34,
+            child: Text(
+              '$pct%',
+              textAlign: TextAlign.right,
+              style: TextStyle(color: pct < 100 ? Sx.amberText : Sx.dim, fontSize: 11),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Modal sheet/dialog for F1.1 Park bad head and F1.2/F1.3/F1.4 safety settings.
+class GigSafetyDialog extends StatefulWidget {
+  const GigSafetyDialog({super.key, required this.client, required this.initial, required this.onUpdated});
+
+  final SxClient client;
+  final GigSafetySnapshot initial;
+  final ValueChanged<GigSafetySnapshot> onUpdated;
+
+  @override
+  State<GigSafetyDialog> createState() => _GigSafetyDialogState();
+}
+
+class _GigSafetyDialogState extends State<GigSafetyDialog> {
+  late GigSafetySnapshot _snap = widget.initial;
+  var _positionPresets = <String, String>{'': 'Keep current position'};
+  var _busy = false;
+  var _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadPresets());
+  }
+
+  Future<void> _loadPresets() async {
+    try {
+      final book = await widget.client.presets();
+      if (!mounted) return;
+      setState(() {
+        _positionPresets = {
+          '': 'Keep current position',
+          for (final p in book.presets)
+            if (p.kind == 'position') p.id: p.name,
+        };
+      });
+    } on ApiException {
+      // Position presets are optional.
+    }
+  }
+
+  void _applyState(GigSafetyState next) {
+    final parked = next.parkedIds.toSet();
+    final updated = GigSafetySnapshot(
+      safety: next,
+      groups: _snap.groups,
+      heads: [for (final h in _snap.heads) SafetyHeadInfo(id: h.id, name: h.name, model: h.model, addr: h.addr, parked: parked.contains(h.id))],
+    );
+    setState(() {
+      _snap = updated;
+      _error = '';
+    });
+    widget.onUpdated(updated);
+  }
+
+  Future<void> _run(Future<GigSafetyState> Function() call) async {
+    setState(() => _busy = true);
+    try {
+      final next = await call();
+      if (mounted) _applyState(next);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _snap.safety.settings;
+    return AlertDialog(
+      title: const Text('Gig Safety and Park Heads'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_error.isNotEmpty) ...[ErrorBox(_error), const SizedBox(height: 10)],
+              Row(
+                children: [
+                  Expanded(child: Text('PARK BAD HEADS', style: Sx.label)),
+                  if (s.parkedIds.isNotEmpty) MiniButton('Clear all', onPressed: _busy ? null : () => unawaited(_run(() => widget.client.clearParkedHeads()))),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text('Parked heads stay at dimmer 0 / shutter closed above every layer and are skipped by spread math. Saved per project.', style: Sx.sub),
+              const SizedBox(height: 8),
+              if (_snap.heads.isEmpty)
+                Text('No patched heads found in this show.', style: Sx.sub)
+              else
+                for (final h in _snap.heads)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${h.name} (${h.model}, DMX ${h.addr})',
+                            style: TextStyle(color: h.parked ? Sx.amberText : Sx.text, fontSize: 13),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _AmberToggle(
+                          label: h.parked ? 'Parked' : 'Park',
+                          active: h.parked,
+                          onPressed: _busy ? () {} : () => unawaited(_run(() => widget.client.parkHead(h.id, parked: !h.parked))),
+                        ),
+                      ],
+                    ),
+                  ),
+              const Divider(height: 22),
+              Text('MC DUCK SPEECH WASH', style: Sx.label),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('Mover position preset', style: TextStyle(color: Sx.text, fontSize: 13)),
+                  ),
+                  SizedBox(
+                    width: 210,
+                    child: SxMenu<String>(
+                      items: _positionPresets,
+                      value: _positionPresets.containsKey(s.mcDuckPositionPresetId) ? s.mcDuckPositionPresetId : '',
+                      onPick: _busy
+                          ? null
+                          : (id) => unawaited(
+                              _run(
+                                () => widget.client.saveGigSafetySettings({
+                                  'mcDuck': {'positionPresetId': id},
+                                }),
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Mic gate (music detector input)', style: TextStyle(color: Sx.text, fontSize: 13)),
+                subtitle: Text('Enters after 0.5 s speech above threshold, leaves after 3 s quiet.', style: Sx.sub),
+                value: s.mcDuckMicGate,
+                onChanged: _busy
+                    ? null
+                    : (v) => unawaited(
+                        _run(
+                          () => widget.client.saveGigSafetySettings({
+                            'mcDuck': {'micGate': v},
+                          }),
+                        ),
+                      ),
+              ),
+              const Divider(height: 22),
+              Text('BREAKDOWN AUTO-HOLD', style: Sx.label),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Ease effect speed to 0 on breakdowns', style: TextStyle(color: Sx.text, fontSize: 13)),
+                subtitle: Text('When OS2L/BPM goes stale (> 1.5 s) or audio drops, eases to 0 in 1 s and resumes on the next beat.', style: Sx.sub),
+                value: s.breakdownHoldEnabled,
+                onChanged: _busy ? null : (v) => unawaited(_run(() => widget.client.setBreakdownHold(enabled: v))),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))],
+    );
+  }
+}

@@ -1,5 +1,6 @@
 import 'package:sx_api/sx_api.dart';
 
+import '../../player/gig_safety_control.dart';
 import '../../sx/auto_player.dart';
 import '../../sx/pending_presses.dart';
 import '../../settings/settings_store.dart';
@@ -11,11 +12,15 @@ import '../ps_body.dart';
 void registerSxRoutes(Engine e) {
   e.api.get('/api/sx', (req) {
     final pending = e.find<PendingPresses>();
+    final safety = e.find<GigSafetyControl>();
     return SxStatus(
       open: e.sx.running,
       queue: QueueInfo.fromJson(e.queue.info()),
       live: e.dmx.liveOn,
       play: e.dmx.playerOn(),
+      photoLock: safety?.photoLockOn ?? false,
+      mcDuck: safety?.mcDuckOn ?? false,
+      parkedCount: safety?.parkedCount ?? 0,
       auto: e.find<AutoShow>()?.status(),
       pend: pending?.pending ?? false,
       rem: pending?.last,

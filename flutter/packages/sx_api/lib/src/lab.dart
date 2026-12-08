@@ -1,4 +1,5 @@
 import 'client.dart';
+import 'gig_safety.dart';
 import 'json.dart';
 import 'player_grid.dart';
 import 'speed.dart';
@@ -215,6 +216,7 @@ class LabPlayerStatus {
     this.iface = 'ok',
     this.reconn = 0,
     this.warn = const [],
+    this.safety,
   });
 
   factory LabPlayerStatus.fromJson(Json j) => LabPlayerStatus(
@@ -237,6 +239,10 @@ class LabPlayerStatus {
     iface: j.str('iface'),
     reconn: j.integer('reconn'),
     warn: j.strList('warn'),
+    safety: switch (j.objOrNull('safety')) {
+      final s? => GigSafetyState.fromJson(s),
+      null => null,
+    },
   );
 
   /// Blackout is on.
@@ -279,6 +285,9 @@ class LabPlayerStatus {
   /// Show check problems found at start.
   final List<String> warn;
 
+  /// Live F1 Gig Safety and Busking Strip snapshot, or null on older engines.
+  final GigSafetyState? safety;
+
   bool get lost => iface == 'lost';
 
   Json toJson() => {
@@ -299,6 +308,7 @@ class LabPlayerStatus {
     'iface': iface,
     'reconn': reconn,
     'warn': warn,
+    if (safety != null) 'safety': safety!.toJson(),
   };
 }
 

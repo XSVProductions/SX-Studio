@@ -117,6 +117,7 @@ void main() {
         '/api/show-file/undo-restore',
         '/api/show-file/undo-restore/preview',
         // Show transfers inspect laptop paths, write reviewed exports and manage recovery journals.
+        '/api/workspace/copy-setup',
         '/api/workspace/transfer/review',
         '/api/workspace/transfer/apply',
         '/api/workspace/transfer/journals',

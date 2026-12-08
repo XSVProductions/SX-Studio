@@ -1098,7 +1098,7 @@ class PlayerCore {
     if (_dropEngine.settings.on) 'drop': _dropEngine.state.toJson(),
     if (presetLayers.hotkeysOn.isNotEmpty) 'presetKeysOn': presetLayers.hotkeysOn,
     if (presetLayers.playing.isNotEmpty) 'playingPresets': presetLayers.playing.map((ref) => ref.toJson()).toList(),
-    'safety': gigSafety.statusJson(),
+    if (!gigSafety.idle) 'safety': gigSafety.statusJson(),
   };
 
   // ---------------------------------------------------------------- commands

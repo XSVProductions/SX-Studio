@@ -190,7 +190,7 @@ class VizStream {
       ]..sort((a, b) => a.path.compareTo(b.path));
       final result = StringBuffer(env.root);
       result.writeln(gdtf?.generation ?? 0);
-      final parked = (parkedIds?.call().toList() ?? const <String>[])..sort();
+      final parked = [...?parkedIds?.call()]..sort();
       result.writeln(parked.join(','));
       for (final file in files) {
         final info = file.statSync();

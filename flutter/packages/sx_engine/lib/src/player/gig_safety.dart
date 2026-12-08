@@ -488,6 +488,20 @@ class GigSafetyLayer {
     if (index >= 0 && index < f.length) f[index] = value.clamp(0, 255);
   }
 
+  /// Nothing is on: no duck (or duck still fading), no lock, flash, speed
+  /// change, group dimmer, breakdown hold or parked head. The status then
+  /// leaves `safety` out, so it stays the old player's status.
+  bool get idle =>
+      !_mcDuckOn &&
+      _mcDuckMix == 0.0 &&
+      !_photoLock &&
+      _flashMode == 'off' &&
+      _speedMaster == 1.0 &&
+      _groupDimmers.isEmpty &&
+      !_breakdownHolding &&
+      _breakdownFactor == 1.0 &&
+      _parkedIds.isEmpty;
+
   /// Snapshot included in `PlayerCore.status()['safety']`.
   Json statusJson() => GigSafetyState(
     settings: _settings,

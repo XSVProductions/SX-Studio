@@ -43,9 +43,23 @@ class VizVenueGeometry {
     _indexed(venue.cameras, (c) => c.id);
     _indexed(venue.objects, (object) => object.id);
     _indexed(venue.mvrFixtures, (fixture) => fixture.uuid);
+    final tierIds = {for (final tier in venue.effectiveTiers) tier.id};
+    void checkTier(String? tier) {
+      if (tier != null && tier.isNotEmpty && !tierIds.contains(tier)) {
+        throw FormatException('Unknown package tier $tier.');
+      }
+    }
+
+    for (final structure in venue.structures) {
+      checkTier(structure.tier);
+    }
+    for (final object in venue.objects) {
+      checkTier(object.tier);
+    }
     for (final rig in venue.rigs) {
       for (final placement in rig.placements.values) {
         placementPose(placement);
+        checkTier(placement.tier);
       }
     }
   }

@@ -47,6 +47,7 @@ import {
   type InboundMessage,
   type LabelMode,
   type LedScreenSpec,
+  type PackageTierSpec,
   type PerfMessage,
   type QualityTier,
   type RenderFormat,
@@ -324,6 +325,15 @@ class VizApp {
   private resizeCount = 0;
   private statusText = '';
   private statusTone: 'neutral' | 'live' | 'warn' = 'neutral';
+  private tierBarEl: HTMLElement | null = null;
+  private fpCalibBannerEl: HTMLElement | null = null;
+  private packageTiers: PackageTierSpec[] = [];
+  private activePackageTierId: string | null = null;
+  private floorPlanCalibrating = false;
+  private floorPlanPointA: [number, number] | null = null;
+  private floorPlanPointB: [number, number] | null = null;
+  private readonly floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly floorHitVec = new THREE.Vector3();
 
   constructor() {
     const config = parseVizQueryConfig(window.location.search);
@@ -695,8 +705,11 @@ class VizApp {
     // Ensure clicking the 3D canvas always gives it keyboard focus (WebView2 + popped-out window)
     this.canvas3d.addEventListener(
       'pointerdown',
-      () => {
+      (ev) => {
         this.focusCanvasForKeys();
+        if (this.floorPlanCalibrating && ev.button === 0) {
+          this.handleFloorPlanCalibrateClick(ev);
+        }
       },
       { capture: true }
     );
@@ -1119,6 +1132,17 @@ class VizApp {
       this.setupTools.setVenueContext(spec.room, spec.trusses);
       this.syncSetupAttachment();
     }
+
+    this.packageTiers = spec.tiers ? [...spec.tiers] : [];
+    if (
+      this.activePackageTierId &&
+      !this.packageTiers.some((t) => t.id === this.activePackageTierId)
+    ) {
+      this.activePackageTierId = null;
+    }
+    this.venue?.setFloorPlan(spec.floorPlan ?? null, this.presentationMode);
+    this.applyPackageTierVisibility();
+    this.updateTierBarUi();
   }
 
   private fallbackTo2DOnFailure(reason: string): void {
@@ -1564,6 +1588,25 @@ class VizApp {
       }
       case 'render.cancel': {
         this.cancelOfflineRender(msg.jobId);
+        break;
+      }
+      case 'floorplan.set': {
+        this.currentSceneSpec = {
+          ...this.currentSceneSpec,
+          floorPlan: msg.floorPlan,
+        };
+        this.venue?.setFloorPlan(msg.floorPlan, this.presentationMode);
+        break;
+      }
+      case 'floorplan.calibrate': {
+        this.setFloorPlanCalibrating(msg.active);
+        break;
+      }
+      case 'view.packageTier': {
+        if (msg.tiers) {
+          this.packageTiers = [...msg.tiers];
+        }
+        this.setPackageTier(msg.tierId, false);
         break;
       }
     }
@@ -3236,11 +3279,143 @@ class VizApp {
         // Ignore fullscreen exit errors
       });
     }
+    this.venue?.setFloorPlanPresentationMode(this.presentationMode);
+    if (this.presentationMode && this.floorPlanCalibrating) {
+      this.setFloorPlanCalibrating(false);
+    }
     this.updateChromeVisibility();
     this.bridge.send({
       type: 'view.presentationChanged',
       enabled: this.presentationMode,
     });
+  }
+
+  private setPackageTier(tierId: string | null, emit = true): void {
+    const next =
+      tierId && this.packageTiers.some((t) => t.id === tierId) ? tierId : null;
+    this.activePackageTierId = next;
+    this.applyPackageTierVisibility();
+    this.updateTierBarUi();
+    if (emit) {
+      this.bridge.send({
+        type: 'view.packageTierChanged',
+        tierId: this.activePackageTierId,
+      });
+    }
+  }
+
+  private applyPackageTierVisibility(): void {
+    this.venue?.setPackageTierVisibility(
+      this.activePackageTierId,
+      this.packageTiers
+    );
+    this.rig?.setPackageTierVisibility(
+      this.activePackageTierId,
+      this.packageTiers
+    );
+    this.venueObjects?.setPackageTierVisibility(
+      this.activePackageTierId,
+      this.packageTiers
+    );
+    this.lightSystem?.shadowAtlas.invalidateAll();
+  }
+
+  private updateTierBarUi(): void {
+    const el = this.tierBarEl ?? document.getElementById('viz-tier-bar');
+    if (!el) return;
+    this.tierBarEl = el;
+    const show =
+      this.presentationMode && !this.contextLost && this.packageTiers.length > 0;
+    if (!show) {
+      el.style.display = 'none';
+      return;
+    }
+    el.innerHTML = '';
+    for (const tier of this.packageTiers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tier-pill-btn';
+      btn.textContent = tier.name;
+      const isLast = tier.id === this.packageTiers[this.packageTiers.length - 1]?.id;
+      const active =
+        this.activePackageTierId === tier.id ||
+        (this.activePackageTierId === null && isLast);
+      btn.classList.toggle('active', active);
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        this.setPackageTier(tier.id, true);
+      };
+      el.appendChild(btn);
+    }
+    el.style.display = 'flex';
+  }
+
+  private setFloorPlanCalibrating(active: boolean): void {
+    this.floorPlanCalibrating = active;
+    this.floorPlanPointA = null;
+    this.floorPlanPointB = null;
+    this.venue?.setFloorPlanCalibrationMarkers(null, null);
+    this.updateFloorPlanCalibBanner();
+  }
+
+  private updateFloorPlanCalibBanner(): void {
+    const el =
+      this.fpCalibBannerEl ?? document.getElementById('viz-fp-calib-banner');
+    if (!el) return;
+    this.fpCalibBannerEl = el;
+    if (!this.floorPlanCalibrating || this.presentationMode || this.contextLost) {
+      el.style.display = 'none';
+      return;
+    }
+    el.textContent = !this.floorPlanPointA
+      ? 'Floor plan scale: click first point on a known wall or length'
+      : !this.floorPlanPointB
+        ? 'Floor plan scale: click second point on the plan'
+        : 'Floor plan scale: 2 points picked - enter distance in Setup';
+    el.style.display = 'block';
+  }
+
+  private handleFloorPlanCalibrateClick(ev: PointerEvent): void {
+    if (!this.cameraRig || !this.venue) return;
+    const rect = this.canvas3d.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    this.dblClickNdc.set(nx, ny);
+    const cam = this.cameraRig.camera;
+    this.dblClickRaycaster.setFromCamera(this.dblClickNdc, cam);
+    const hit = this.dblClickRaycaster.ray.intersectPlane(
+      this.floorPlane,
+      this.floorHitVec
+    );
+    if (!hit) return;
+    ev.stopPropagation();
+    const pt: [number, number] = [hit.x, hit.z];
+    if (!this.floorPlanPointA || this.floorPlanPointB) {
+      this.floorPlanPointA = pt;
+      this.floorPlanPointB = null;
+      this.venue.setFloorPlanCalibrationMarkers(this.floorPlanPointA, null);
+      this.updateFloorPlanCalibBanner();
+      return;
+    }
+    this.floorPlanPointB = pt;
+    this.venue.setFloorPlanCalibrationMarkers(
+      this.floorPlanPointA,
+      this.floorPlanPointB
+    );
+    const measuredM = Math.hypot(
+      this.floorPlanPointB[0] - this.floorPlanPointA[0],
+      this.floorPlanPointB[1] - this.floorPlanPointA[1]
+    );
+    this.updateFloorPlanCalibBanner();
+    if (measuredM > 1e-4) {
+      this.bridge.send({
+        type: 'floorplan.calibrated',
+        pointA: this.floorPlanPointA,
+        pointB: this.floorPlanPointB,
+        measuredM,
+      });
+    }
   }
 
   private updateChromeVisibility(): void {
@@ -3290,6 +3465,8 @@ class VizApp {
       this.recPillEl.style.display = 'none';
     }
     this.updateQuadChrome();
+    this.updateTierBarUi();
+    this.updateFloorPlanCalibBanner();
   }
 
   private isQuadLayoutEffective(): boolean {

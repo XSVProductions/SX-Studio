@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import {
   createDefaultFixtureState,
   fixtureKeyString,
+  isVisibleInPackageTier,
   type FixtureDynamicState,
   type FixtureKey,
   type FixturePosePatch,
   type FixtureSpec,
   type LabelMode,
+  type PackageTierSpec,
   type QualityTier,
 } from '../protocol';
 import {
@@ -249,6 +251,8 @@ export class FixtureRig {
   private labelMode: LabelMode = 'off';
   private setupMode = false;
   private rigGeneration = 0;
+  private activeTierId: string | null = null;
+  private packageTiers: PackageTierSpec[] = [];
 
   private readonly chassisMat: THREE.MeshStandardMaterial;
   private readonly accentMat: THREE.MeshStandardMaterial;
@@ -348,7 +352,9 @@ export class FixtureRig {
     for (const spec of specs) {
       const instance = this.buildFixture(spec);
       instance.frontArrow.visible = this.setupMode && this.selectedKeys.has(instance.key);
-      instance.root.visible = !spec.hiddenByRig;
+      instance.root.visible =
+        !spec.hiddenByRig &&
+        isVisibleInPackageTier(spec.tier, this.activeTierId, this.packageTiers);
       this.fixtures.push(instance);
       this.byKey.set(instance.key, instance);
       this.group.add(instance.root);
@@ -408,7 +414,9 @@ export class FixtureRig {
       }
       if (patch.hiddenByRig !== undefined) {
         fx.spec.hiddenByRig = patch.hiddenByRig;
-        fx.root.visible = !patch.hiddenByRig;
+        fx.root.visible =
+          !patch.hiddenByRig &&
+          isVisibleInPackageTier(fx.spec.tier, this.activeTierId, this.packageTiers);
         anyChanged = true;
       }
       if (patch.throwsLight !== undefined) {
@@ -508,6 +516,22 @@ export class FixtureRig {
         }
       }
     }
+  }
+
+  public setPackageTierVisibility(
+    activeTierId: string | null,
+    tiers: ReadonlyArray<PackageTierSpec>
+  ): void {
+    this.activeTierId = activeTierId;
+    this.packageTiers = [...tiers];
+    for (const fx of this.fixtures) {
+      fx.root.visible =
+        !fx.spec.hiddenByRig &&
+        isVisibleInPackageTier(fx.spec.tier, this.activeTierId, this.packageTiers);
+      fx.poseDirty = true;
+    }
+    this.group.updateMatrixWorld(true);
+    this.syncInstancedBatches();
   }
 
   public setOverlaysVisibleForReflection(visible: boolean): void {

@@ -48,7 +48,7 @@ extension _VizObjects on _VizScreenState {
     if (venue.objects.isEmpty) Text('No objects yet.', style: Sx.sub),
     for (final object in venue.objects)
       if (object.id == _openObject)
-        ..._objectFields(object, venue.room)
+        ..._objectFields(object, venue)
       else
         Align(
           alignment: Alignment.centerLeft,
@@ -151,7 +151,8 @@ extension _VizObjects on _VizScreenState {
     }, preview: false);
   }
 
-  List<Widget> _objectFields(VizObject object, VizRoom room) {
+  List<Widget> _objectFields(VizObject object, VizVenue venue) {
+    final room = venue.room;
     final id = object.id, position = vizVectorJson(object.pose.position), scale = vizVectorJson(object.scale);
     const axes = ['X', 'Y', 'Z'];
     final forward = vizRotate(object.pose.rotation, (x: 0, y: 0, z: 1));
@@ -196,6 +197,8 @@ extension _VizObjects on _VizScreenState {
         value: object.color ?? '',
         onPick: (color) => _changeObject(id, {'color': color.isEmpty ? null : color}),
       ),
+      const SizedBox(height: 6),
+      _tierPicker(venue, value: object.tier, onPick: (tier) => _changeObject(id, {'tier': tier})),
       const SizedBox(height: 8),
       Wrap(
         spacing: 8,

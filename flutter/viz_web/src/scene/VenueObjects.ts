@@ -4,7 +4,9 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import type { ActiveBeamSlot } from '../lighting/StageLightSystem';
 import {
   CROWD_DENSITY_VALUES,
+  isVisibleInPackageTier,
   type CrowdDensityPreset,
+  type PackageTierSpec,
   type QualityTier,
   type Vec3,
   type VenueObjectSpec,
@@ -366,6 +368,8 @@ export class VenueObjectsManager {
   private readonly zAxis = new THREE.Vector3(0, 0, 1);
 
   private currentObjects: VenueObjectSpec[] = [];
+  private activeTierId: string | null = null;
+  private packageTiers: PackageTierSpec[] = [];
   private crowdDensity: CrowdDensityPreset | number = 'off';
   private tier: QualityTier = 'balanced';
   private roomBounds: RoomBounds = {
@@ -440,6 +444,24 @@ export class VenueObjectsManager {
 
   public getObjectCount(): number {
     return this.currentObjects.filter((o) => o.visible).length;
+  }
+
+  public setPackageTierVisibility(
+    activeTierId: string | null,
+    tiers: ReadonlyArray<PackageTierSpec>
+  ): void {
+    this.activeTierId = activeTierId;
+    this.packageTiers = [...tiers];
+    for (const child of this.objectsGroup.children) {
+      const id = child.userData?.venueObjectId;
+      if (typeof id !== 'string') continue;
+      const spec = this.currentObjects.find((o) => o.id === id);
+      if (!spec) continue;
+      child.visible =
+        spec.visible &&
+        isVisibleInPackageTier(spec.tier, this.activeTierId, this.packageTiers);
+    }
+    this.callbacks.onContentChanged();
   }
 
   public getCrowdInstanceCount(): number {
@@ -574,6 +596,9 @@ export class VenueObjectsManager {
         spec.rotation[3]
       ).normalize();
       container.scale.set(spec.scale[0], spec.scale[1], spec.scale[2]);
+      container.visible =
+        spec.visible &&
+        isVisibleInPackageTier(spec.tier, this.activeTierId, this.packageTiers);
       this.objectsGroup.add(container);
 
       const tint = parseObjectTint(spec.color);

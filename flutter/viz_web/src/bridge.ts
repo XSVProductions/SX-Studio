@@ -1,10 +1,12 @@
 import {
   HAZE_PRESET_VALUES,
+  isSafeFloorPlanUrl,
   type AimInteractionMode,
   type CameraPresetName,
   type CrowdDensityPreset,
   type FixtureKey,
   type FixturePosePatch,
+  type FloorPlanSpec,
   type HazePreset,
   type InboundMessage,
   type LabelMode,
@@ -14,6 +16,7 @@ import {
   type LaserPattern,
   type MountKind,
   type OutboundMessage,
+  type PackageTierSpec,
   type PreviewGhostItem,
   type RenderFormat,
   type RenderKind,
@@ -881,6 +884,92 @@ export function validateInboundMessage(value: unknown): InboundMessage | null {
       const out: InboundMessage = { type: 'render.cancel' };
       if (typeof obj.jobId === 'string' && obj.jobId.trim().length > 0) {
         out.jobId = obj.jobId.trim().slice(0, 128);
+      }
+      return out;
+    }
+    case 'floorplan.set': {
+      if (obj.floorPlan === null) {
+        return { type: 'floorplan.set', floorPlan: null };
+      }
+      if (!obj.floorPlan || typeof obj.floorPlan !== 'object') return null;
+      const fp = obj.floorPlan as Record<string, unknown>;
+      if (!isSafeFloorPlanUrl(fp.url)) return null;
+      if (
+        typeof fp.widthM !== 'number' ||
+        !Number.isFinite(fp.widthM) ||
+        typeof fp.lengthM !== 'number' ||
+        !Number.isFinite(fp.lengthM)
+      ) {
+        return null;
+      }
+      const parsed: FloorPlanSpec = {
+        imageRef: typeof fp.imageRef === 'string' ? fp.imageRef.trim().slice(0, 160) : '',
+        url: fp.url.trim(),
+        name: typeof fp.name === 'string' && fp.name.trim().length > 0 ? fp.name.trim().slice(0, 160) : 'Floor plan',
+        imageWidth:
+          typeof fp.imageWidth === 'number' && Number.isFinite(fp.imageWidth) && fp.imageWidth >= 1
+            ? Math.round(fp.imageWidth)
+            : undefined,
+        imageHeight:
+          typeof fp.imageHeight === 'number' && Number.isFinite(fp.imageHeight) && fp.imageHeight >= 1
+            ? Math.round(fp.imageHeight)
+            : undefined,
+        widthM: Math.max(0.1, Math.min(500, fp.widthM)),
+        lengthM: Math.max(0.1, Math.min(500, fp.lengthM)),
+        offsetX:
+          typeof fp.offsetX === 'number' && Number.isFinite(fp.offsetX)
+            ? Math.max(-500, Math.min(500, fp.offsetX))
+            : 0,
+        offsetZ:
+          typeof fp.offsetZ === 'number' && Number.isFinite(fp.offsetZ)
+            ? Math.max(-500, Math.min(500, fp.offsetZ))
+            : 0,
+        rotationDeg:
+          typeof fp.rotationDeg === 'number' && Number.isFinite(fp.rotationDeg)
+            ? Math.max(-180, Math.min(180, fp.rotationDeg))
+            : 0,
+        opacity:
+          typeof fp.opacity === 'number' && Number.isFinite(fp.opacity)
+            ? Math.max(0.05, Math.min(1, fp.opacity))
+            : 0.65,
+        visible: fp.visible !== false,
+        showInPresentation: fp.showInPresentation === true,
+      };
+      return { type: 'floorplan.set', floorPlan: parsed };
+    }
+    case 'floorplan.calibrate': {
+      if (typeof obj.active !== 'boolean') return null;
+      return { type: 'floorplan.calibrate', active: obj.active };
+    }
+    case 'view.packageTier': {
+      let tierId: string | null = null;
+      if (obj.tierId === null || obj.tierId === undefined) {
+        tierId = null;
+      } else if (typeof obj.tierId === 'string') {
+        const trimmed = obj.tierId.trim();
+        if (trimmed.length === 0) {
+          tierId = null;
+        } else if (trimmed.length <= 80 && /^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+          tierId = trimmed;
+        } else {
+          return null;
+        }
+      } else {
+        return null;
+      }
+      const out: InboundMessage = { type: 'view.packageTier', tierId };
+      if (Array.isArray(obj.tiers)) {
+        const tiers: PackageTierSpec[] = [];
+        for (const raw of obj.tiers.slice(0, 12)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const r = raw as Record<string, unknown>;
+          if (typeof r.id !== 'string' || typeof r.name !== 'string') continue;
+          const id = r.id.trim();
+          const name = r.name.trim();
+          if (!id || id.length > 80 || !/^[a-zA-Z0-9._-]+$/.test(id) || !name) continue;
+          tiers.push({ id, name: name.slice(0, 80) });
+        }
+        out.tiers = tiers;
       }
       return out;
     }

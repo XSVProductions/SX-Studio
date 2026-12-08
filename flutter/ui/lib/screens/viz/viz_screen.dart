@@ -21,6 +21,7 @@ import 'viz_units.dart';
 import 'viz_venue_edit.dart';
 
 part 'viz_setup_panel.dart';
+part 'viz_floorplan_panel.dart';
 part 'viz_paperwork.dart';
 part 'viz_aim_actions.dart';
 part 'viz_objects.dart';
@@ -143,6 +144,12 @@ class _VizScreenState extends State<VizScreen> {
   String? _openTruss;
   String? _openObject;
   var _importingObject = false;
+  var _importingFloorPlan = false;
+  var _calibratingFloorPlan = false;
+  double? _calibMeasuredM;
+  double? _calibTargetM;
+  var _presentation = false;
+  String? _activeTierId;
   var _exchangeBusy = false;
 
   // what the hang a row form holds
@@ -359,6 +366,9 @@ class _VizScreenState extends State<VizScreen> {
     });
     _host.send({'type': 'mode.set', 'mode': _setup ? 'setup' : 'live'});
     _host.send({'type': 'tool.set', 'tool': _tool});
+    if (_presentation) _host.send({'type': 'view.presentation', 'enabled': true});
+    if (_activeTierId != null || _presentation) _sendPackageTier();
+    if (_draft?.floorPlan case final fp?) _sendFloorPlan(fp);
     if (_dirty) _sendPreview();
     _sendSelection();
     if (_setup) _sendSetupSelection();
@@ -438,6 +448,25 @@ class _VizScreenState extends State<VizScreen> {
         }
       case 'object.transform':
         _objectTransform(m);
+      case 'floorplan.calibrated':
+        final measured = (m['measuredM'] as num?)?.toDouble();
+        if (measured != null && measured.isFinite && measured > 0) {
+          setState(() {
+            _calibratingFloorPlan = false;
+            _calibMeasuredM = measured;
+            _calibTargetM = measured;
+          });
+        }
+      case 'view.presentationChanged':
+        final enabled = m['enabled'] == true;
+        if (enabled != _presentation) {
+          setState(() => _presentation = enabled);
+        }
+      case 'view.packageTierChanged':
+        final tierId = m.strOrNull('tierId');
+        if (tierId != _activeTierId) {
+          setState(() => _activeTierId = tierId);
+        }
       case 'view.layoutChanged':
         final layout = m.strOrNull('layout');
         final pane = m.strOrNull('activePane');
@@ -802,6 +831,10 @@ class _VizScreenState extends State<VizScreen> {
         _saved = _draft = null;
         _markDirty(false);
         _setup = false;
+        _calibratingFloorPlan = false;
+        _calibMeasuredM = null;
+        _calibTargetM = null;
+        _activeTierId = null;
       });
       _host.send({'type': 'mode.set', 'mode': 'live'});
     } else {
@@ -814,6 +847,10 @@ class _VizScreenState extends State<VizScreen> {
           _saved = _draft = v;
           _markDirty(false);
           _openTruss = null;
+          _calibratingFloorPlan = false;
+          _calibMeasuredM = null;
+          _calibTargetM = null;
+          _activeTierId = null;
         });
       } on Object catch (e) {
         if (mounted) setState(() => _error = _why(e, 'That venue could not be read.'));
@@ -834,6 +871,10 @@ class _VizScreenState extends State<VizScreen> {
       _draft = v;
       _setup = true;
       _openTruss = null;
+      _calibratingFloorPlan = false;
+      _calibMeasuredM = null;
+      _calibTargetM = null;
+      _activeTierId = null;
       _markDirty(true);
     });
     _host.send({'type': 'mode.set', 'mode': 'setup'});
@@ -970,6 +1011,11 @@ class _VizScreenState extends State<VizScreen> {
 
   void _setSetup(bool on) {
     if (on && _tool == 'aim') _setAim(false);
+    if (on && _presentation) {
+      setState(() => _presentation = false);
+      _host.send({'type': 'view.presentation', 'enabled': false});
+    }
+    if (!on && _calibratingFloorPlan) _setCalibrateFloorPlan(false);
     if (on && _draft == null) {
       unawaited(_startNewVenue());
       return;
@@ -1027,6 +1073,7 @@ class _VizScreenState extends State<VizScreen> {
           if (_error.isNotEmpty) ...[ErrorBox(_error), const SizedBox(height: 10)],
           if (_dirty) ...[_saveBar(), const SizedBox(height: 10)],
           if (_blind) ...[_blindBar(), const SizedBox(height: 10)],
+          if (_presentation && !_poppedOut) ...[_presentationBar(), const SizedBox(height: 10)],
           Expanded(
             child: wide
                 ? Row(
@@ -1130,6 +1177,7 @@ class _VizScreenState extends State<VizScreen> {
             child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
         MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad')),
+        MiniButton('Present', on: _presentation, onPressed: _poppedOut ? null : _togglePresentation),
         _blindToggleButton(),
         MiniButton(
           'Labels',
@@ -1502,6 +1550,8 @@ class _VizScreenState extends State<VizScreen> {
         VizFact('Faces', '${turn.round()} deg${turn.round() == 0 ? ', the stage' : ''}'),
         VizFact('Mounted', standing ? 'Standing' : 'Hung'),
         if (truss != null && a != null) VizFact('On truss', '${truss.name}, ${_len(a.distance)} from its left end'),
+        if (p?.tier case final tierId? when tierId.isNotEmpty)
+          VizFact('Package tier', _effectiveTiers.where((t) => t.id == tierId).firstOrNull?.name ?? tierId),
         VizFact('Position', switch ((p != null, f.placement)) {
           (true, _) => 'Set in this venue',
           (_, 'placed') => 'Set in this venue',

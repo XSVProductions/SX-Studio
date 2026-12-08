@@ -258,6 +258,7 @@ class VizScene {
         'groups': _groups(slot.row.groups),
         'placement': placement == null ? 'approximate' : (bound ? 'placed' : 'needsReview'),
         'visible': slot.visible,
+        if (placement?.tier case final tier? when tier.isNotEmpty) 'tier': tier,
         if (pxLayout != null) 'pixelShape': pxLayout.shape,
         if (pxLayout != null && pxLayout.cols > 0) 'pixelCols': pxLayout.cols,
         if (pxLayout != null && pxLayout.rows > 0) 'pixelRows': pxLayout.rows,
@@ -266,6 +267,12 @@ class VizScene {
         ...pose.toJson(),
       });
     }
+    final hasAnyTierTag =
+        venue != null &&
+        (venue.tiers.isNotEmpty ||
+            venue.structures.any((s) => s.tier != null && s.tier!.isNotEmpty) ||
+            venue.objects.any((o) => o.tier != null && o.tier!.isNotEmpty) ||
+            (rig?.placements.values.any((p) => p.tier != null && p.tier!.isNotEmpty) ?? false));
     return {
       'type': 'scene',
       'version': vizProtocolVersion,
@@ -285,6 +292,8 @@ class VizScene {
         'focusPoints': [for (final point in venue?.focusPoints ?? const <VizFocusPoint>[]) point.toJson()],
         'cameras': [for (final camera in venue?.cameras ?? _sampleCameras) camera.toJson()],
         if (venue case final v? when v.objects.isNotEmpty) 'objects': [for (final object in v.objects) object.toJson()],
+        if (venue?.floorPlan case final floorPlan?) 'floorPlan': floorPlan.sceneJson(),
+        if (hasAnyTierTag) 'tiers': [for (final tier in venue.effectiveTiers) tier.toJson()],
         'patchBinding': patch.binding,
         'diagnostics': [
           ...patch.diagnostics,

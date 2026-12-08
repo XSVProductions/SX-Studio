@@ -933,6 +933,54 @@
       border-color: rgba(163, 230, 53, 0.85);
       color: #ecfccb;
     }
+    #viz-tier-bar {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: 999px;
+      background: rgba(13, 17, 25, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.52);
+      z-index: 22;
+    }
+    .tier-pill-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .tier-pill-btn.active {
+      background: rgba(132, 204, 22, 0.24);
+      border-color: rgba(163, 230, 53, 0.88);
+      color: #ecfccb;
+    }
+    #viz-fp-calib-banner {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      padding: 6px 12px;
+      border-radius: 7px;
+      background: rgba(13, 17, 25, 0.92);
+      border: 1px solid rgba(163, 230, 53, 0.78);
+      color: #ecfccb;
+      font-size: 12px;
+      font-weight: 600;
+      pointer-events: none;
+      white-space: nowrap;
+      z-index: 22;
+    }
   </style>
 </head>
 <body>
@@ -949,6 +997,8 @@
       <span class="quad-pane-tag" data-pane="perspective">3D</span>
     </div>
     <div id="viz-quad-phone-bar" role="group" aria-label="4-view switcher"></div>
+    <div id="viz-tier-bar" role="group" aria-label="Package tiers"></div>
+    <div id="viz-fp-calib-banner" aria-live="polite"></div>
     <div id="viz-fallback-banner">
       <span id="viz-fallback-text">2D plan fallback active</span>
     </div>

@@ -141,14 +141,23 @@ class VizMount {
 
 /// A structure measured in its parent's space, or in the room if unparented.
 class VizStructure {
-  const VizStructure(this.id, this.name, this.kind, this.parentId, this.pose, this.size, this.mounts);
+  const VizStructure(this.id, this.name, this.kind, this.parentId, this.pose, this.size, this.mounts, {this.tier});
 
   factory VizStructure.fromJson(Json j) {
     final size = vizVector(j, 'size');
     if ([size.x, size.y, size.z].any((v) => v <= 0 || v > 1000)) throw const FormatException('A structure needs positive dimensions.');
     final kind = VizStructureKind.values.asNameMap()[j.str('kind')];
     if (kind == null) throw const FormatException('Unknown structure kind.');
-    return VizStructure(_name(j, 'id'), _name(j, 'name'), kind, j.strOrNull('parentId'), VizPose.fromJson(j), size, _list(j, 'mounts', VizMount.fromJson));
+    return VizStructure(
+      _name(j, 'id'),
+      _name(j, 'name'),
+      kind,
+      j.strOrNull('parentId'),
+      VizPose.fromJson(j),
+      size,
+      _list(j, 'mounts', VizMount.fromJson),
+      tier: _optionalTier(j),
+    );
   }
 
   final String id, name;
@@ -157,6 +166,9 @@ class VizStructure {
   final VizPose pose;
   final VizVec size;
   final List<VizMount> mounts;
+
+  /// Lowest package tier ID this structure belongs to, or null for the base tier.
+  final String? tier;
 
   /// Both styles of box truss can be edited in the truss inspector.
   bool get isTruss => kind == VizStructureKind.truss || kind == VizStructureKind.totem;
@@ -167,7 +179,14 @@ class VizStructure {
   /// Length along the main axis, including trusses imported along local Z.
   double get span => upright ? size.y : math.max(size.x, size.z);
 
-  Json worldJson(VizPose world) => {'id': id, 'name': name, 'kind': kind.name, 'size': vizVectorJson(size), ...world.toJson()};
+  Json worldJson(VizPose world) => {
+    'id': id,
+    'name': name,
+    'kind': kind.name,
+    'size': vizVectorJson(size),
+    if (tier != null && tier!.isNotEmpty) 'tier': tier,
+    ...world.toJson(),
+  };
 
   Json toJson() => {
     ...worldJson(pose),
@@ -190,13 +209,14 @@ class VizAttachment {
 
 /// A member's measured mount, local pose and optional visual calibration.
 class VizPlacement {
-  const VizPlacement(this.member, this.pose, this.attachment, this.calibration);
+  const VizPlacement(this.member, this.pose, this.attachment, this.calibration, {this.tier});
 
   factory VizPlacement.fromJson(Json j) => VizPlacement(
     _whole(j, 'member', max: 8191),
     VizPose.fromJson(j),
     j.objOrNull('attachment') == null ? null : VizAttachment.fromJson(j.obj('attachment')),
     j.objOrNull('calibration') == null ? null : VizPose.fromJson(j.obj('calibration')),
+    tier: _optionalTier(j),
   );
 
   final int member;
@@ -204,7 +224,16 @@ class VizPlacement {
   final VizAttachment? attachment;
   final VizPose? calibration;
 
-  Json toJson() => {'member': member, ...pose.toJson(), 'attachment': attachment?.toJson(), 'calibration': calibration?.toJson()};
+  /// Lowest package tier ID this placed fixture belongs to, or null for base.
+  final String? tier;
+
+  Json toJson() => {
+    'member': member,
+    ...pose.toJson(),
+    'attachment': attachment?.toJson(),
+    'calibration': calibration?.toJson(),
+    if (tier != null && tier!.isNotEmpty) 'tier': tier,
+  };
 }
 
 /// The venue geometry is reusable across show patches and rig configurations.
@@ -284,7 +313,7 @@ class VizCamera {
 
 /// The revisioned venue's independent model, placement and optional tint.
 class VizObject {
-  const VizObject(this.id, this.name, this.modelRef, this.pose, this.scale, {this.color, this.visible = true, this.preserveModelOrigin = false});
+  const VizObject(this.id, this.name, this.modelRef, this.pose, this.scale, {this.color, this.visible = true, this.preserveModelOrigin = false, this.tier});
 
   factory VizObject.fromJson(Json j) {
     final ref = _name(j, 'modelRef');
@@ -310,6 +339,7 @@ class VizObject {
       color: (color as String?)?.toLowerCase(),
       visible: visible != false,
       preserveModelOrigin: j.boolean('preserveModelOrigin'),
+      tier: _optionalTier(j),
     );
   }
 
@@ -320,6 +350,7 @@ class VizObject {
   final String? color;
   final bool visible;
   final bool preserveModelOrigin;
+  final String? tier;
 
   Json toJson() => {
     'id': id,
@@ -330,8 +361,148 @@ class VizObject {
     'color': ?color,
     if (!visible) 'visible': false,
     if (preserveModelOrigin) 'preserveModelOrigin': true,
+    if (tier != null && tier!.isNotEmpty) 'tier': tier,
   };
 }
+
+String? _optionalTier(Json j) {
+  final raw = j['tier'];
+  if (raw == null) return null;
+  if (raw is! String) throw const FormatException('Package tier must be text.');
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.length > 80) throw const FormatException('Package tier ID is too long.');
+  return trimmed;
+}
+
+/// A relative reference to an engine-owned floor-plan image upload.
+final vizFloorPlanRef = RegExp(r'^floorplan/([a-f0-9]{32}\.(?:png|jpg|jpeg|webp))$');
+
+/// Maximum floor-plan image upload size in bytes (fits within 4 MB phone limit after base64).
+const vizFloorPlanMaxBytes = 2816 * 1024;
+
+/// A portable imported floor-plan image returned by `POST /api/viz/floorplan/import`.
+class VizFloorPlanFile {
+  const VizFloorPlanFile(this.imageRef, this.name, this.imageWidth, this.imageHeight);
+
+  factory VizFloorPlanFile.fromJson(Json j) {
+    final ref = _name(j, 'imageRef');
+    if (!vizFloorPlanRef.hasMatch(ref)) throw const FormatException('Invalid floor-plan image reference.');
+    return VizFloorPlanFile(ref, _name(j, 'name'), _whole(j, 'imageWidth', min: 1, max: 32768), _whole(j, 'imageHeight', min: 1, max: 32768));
+  }
+
+  final String imageRef, name;
+  final int imageWidth, imageHeight;
+
+  Json toJson() => {'imageRef': imageRef, 'name': name, 'imageWidth': imageWidth, 'imageHeight': imageHeight};
+}
+
+/// Floor-plan image underlay aligned beneath the 3D venue floor (F4.1).
+class VizFloorPlan {
+  const VizFloorPlan({
+    required this.imageRef,
+    required this.name,
+    this.imageWidth = 1000,
+    this.imageHeight = 1000,
+    required this.widthM,
+    required this.lengthM,
+    this.offsetX = 0.0,
+    this.offsetZ = 0.0,
+    this.rotationDeg = 0.0,
+    this.opacity = 0.65,
+    this.visible = true,
+    this.showInPresentation = false,
+  });
+
+  factory VizFloorPlan.fromJson(Json j) {
+    final ref = _name(j, 'imageRef');
+    if (!vizFloorPlanRef.hasMatch(ref)) throw const FormatException('Invalid floor-plan image reference.');
+    return VizFloorPlan(
+      imageRef: ref,
+      name: _name(j, 'name'),
+      imageWidth: j.containsKey('imageWidth') ? _whole(j, 'imageWidth', min: 1, max: 32768) : 1000,
+      imageHeight: j.containsKey('imageHeight') ? _whole(j, 'imageHeight', min: 1, max: 32768) : 1000,
+      widthM: _range(j, 'widthM', 0.1, 500),
+      lengthM: _range(j, 'lengthM', 0.1, 500),
+      offsetX: j.containsKey('offsetX') ? _range(j, 'offsetX', -500, 500) : 0.0,
+      offsetZ: j.containsKey('offsetZ') ? _range(j, 'offsetZ', -500, 500) : 0.0,
+      rotationDeg: j.containsKey('rotationDeg') ? _range(j, 'rotationDeg', -180, 180) : 0.0,
+      opacity: j.containsKey('opacity') ? _range(j, 'opacity', 0.05, 1.0) : 0.65,
+      visible: j['visible'] is bool ? j.boolean('visible') : true,
+      showInPresentation: j.boolean('showInPresentation'),
+    );
+  }
+
+  final String imageRef, name;
+  final int imageWidth, imageHeight;
+  final double widthM, lengthM, offsetX, offsetZ, rotationDeg, opacity;
+  final bool visible, showInPresentation;
+
+  /// Public engine URL used by the embedded or standalone 3D renderer.
+  String get url => '/viz/floorplans/${imageRef.substring('floorplan/'.length)}';
+
+  VizFloorPlan copyWith({
+    String? name,
+    double? widthM,
+    double? lengthM,
+    double? offsetX,
+    double? offsetZ,
+    double? rotationDeg,
+    double? opacity,
+    bool? visible,
+    bool? showInPresentation,
+  }) => VizFloorPlan(
+    imageRef: imageRef,
+    name: name ?? this.name,
+    imageWidth: imageWidth,
+    imageHeight: imageHeight,
+    widthM: widthM ?? this.widthM,
+    lengthM: lengthM ?? this.lengthM,
+    offsetX: offsetX ?? this.offsetX,
+    offsetZ: offsetZ ?? this.offsetZ,
+    rotationDeg: rotationDeg ?? this.rotationDeg,
+    opacity: opacity ?? this.opacity,
+    visible: visible ?? this.visible,
+    showInPresentation: showInPresentation ?? this.showInPresentation,
+  );
+
+  Json toJson() => {
+    'imageRef': imageRef,
+    'name': name,
+    'imageWidth': imageWidth,
+    'imageHeight': imageHeight,
+    'widthM': widthM,
+    'lengthM': lengthM,
+    'offsetX': offsetX,
+    'offsetZ': offsetZ,
+    'rotationDeg': rotationDeg,
+    'opacity': opacity,
+    'visible': visible,
+    'showInPresentation': showInPresentation,
+  };
+
+  Json sceneJson() => {...toJson(), 'url': url};
+}
+
+/// Named package visibility tier (lowest to highest, cumulative) for F4.2.
+class VizPackageTier {
+  const VizPackageTier(this.id, this.name);
+
+  factory VizPackageTier.fromJson(Json j) => VizPackageTier(_name(j, 'id'), _name(j, 'name'));
+
+  final String id, name;
+
+  Json toJson() => {'id': id, 'name': name};
+
+  @override
+  bool operator ==(Object other) => other is VizPackageTier && other.id == id && other.name == name;
+
+  @override
+  int get hashCode => Object.hash(id, name);
+}
+
+/// Default cumulative package tiers for a venue.
+const vizDefaultTiers = [VizPackageTier('base', 'Base'), VizPackageTier('gold', 'Gold'), VizPackageTier('platinum', 'Platinum')];
 
 /// A relative reference to an engine-owned upload.
 final vizUploadRef = RegExp(r'^upload/([a-f0-9]{32}\.(?:glb|gltf|obj))$');
@@ -423,10 +594,18 @@ class VizVenue {
     this.cameras, {
     this.objects = const [],
     this.mvrFixtures = const [],
+    this.floorPlan,
+    this.tiers = const [],
   });
 
   factory VizVenue.fromJson(Json j) {
     _whole(j, 'schemaVersion', min: 1, max: 1);
+    final rawTiers = j.containsKey('tiers') ? _list(j, 'tiers', VizPackageTier.fromJson) : const <VizPackageTier>[];
+    if (rawTiers.length > 12) throw const FormatException('A venue can have at most 12 package tiers.');
+    final seenTiers = <String>{};
+    for (final t in rawTiers) {
+      if (!seenTiers.add(t.id)) throw FormatException('Duplicate package tier ID ${t.id}.');
+    }
     return VizVenue(
       _name(j, 'id'),
       _name(j, 'name'),
@@ -438,6 +617,8 @@ class VizVenue {
       _list(j, 'cameras', VizCamera.fromJson),
       objects: j.containsKey('objects') ? _list(j, 'objects', VizObject.fromJson) : const [],
       mvrFixtures: j.containsKey('mvrFixtures') ? _list(j, 'mvrFixtures', VizMvrFixture.fromJson) : const [],
+      floorPlan: j.objOrNull('floorPlan') == null ? null : VizFloorPlan.fromJson(j.obj('floorPlan')),
+      tiers: rawTiers,
     );
   }
 
@@ -450,9 +631,15 @@ class VizVenue {
   final List<VizCamera> cameras;
   final List<VizObject> objects;
   final List<VizMvrFixture> mvrFixtures;
+  final VizFloorPlan? floorPlan;
+  final List<VizPackageTier> tiers;
+
+  /// Effective ordered package tiers (defaults to Base, Gold, Platinum).
+  List<VizPackageTier> get effectiveTiers => tiers.isEmpty ? vizDefaultTiers : tiers;
 
   /// A copy with the revision assigned by the laptop.
-  VizVenue atRevision(int value) => VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras, objects: objects, mvrFixtures: mvrFixtures);
+  VizVenue atRevision(int value) =>
+      VizVenue(id, name, value, room, structures, rigs, focusPoints, cameras, objects: objects, mvrFixtures: mvrFixtures, floorPlan: floorPlan, tiers: tiers);
 
   Json toJson() => {
     'schemaVersion': 1,
@@ -466,6 +653,8 @@ class VizVenue {
     'cameras': [for (final c in cameras) c.toJson()],
     if (objects.isNotEmpty) 'objects': [for (final object in objects) object.toJson()],
     if (mvrFixtures.isNotEmpty) 'mvrFixtures': [for (final fixture in mvrFixtures) fixture.toJson()],
+    if (floorPlan != null) 'floorPlan': floorPlan!.toJson(),
+    if (tiers.isNotEmpty) 'tiers': [for (final tier in tiers) tier.toJson()],
   };
 }
 
@@ -542,6 +731,10 @@ extension VizClient on SxClient {
   /// Copies a portable, self-contained model into the laptop's model library.
   Future<VizModelFile> importVizModel(String name, List<int> bytes) =>
       post('/api/viz/models/import', {'name': name, 'data': base64Encode(bytes)}, (j) => VizModelFile.fromJson(j.obj('model')));
+
+  /// Copies a PNG, JPG, or WebP floor plan image into the venue floor-plan library.
+  Future<VizFloorPlanFile> importVizFloorPlan(String name, List<int> bytes) =>
+      post('/api/viz/floorplan/import', {'name': name, 'data': base64Encode(bytes)}, (j) => VizFloorPlanFile.fromJson(j.obj('floorPlan')));
 }
 
 /// Authenticated calls for shared fixture selection and the aim programmer.

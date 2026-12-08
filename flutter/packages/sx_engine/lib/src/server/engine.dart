@@ -20,6 +20,7 @@ import '../sx/live_hold.dart';
 import '../sx/sx_app.dart';
 import '../tools/drop_control.dart';
 import '../ps_compat.dart';
+import '../viz/floorplan_store.dart';
 import '../viz/model_store.dart';
 import '../viz/stream.dart';
 import 'api.dart';
@@ -298,6 +299,9 @@ class Engine {
       if (find<VizModelStore>() case final models? when path.startsWith(VizModelStore.publicPath)) {
         return fromPhone && !phones.on ? _text(403, 'Phone access is turned off in SX Studio.') : models.serve(req);
       }
+      if (find<VizFloorPlanStore>() case final plans? when path.startsWith(VizFloorPlanStore.publicPath)) {
+        return fromPhone && !phones.on ? _text(403, 'Phone access is turned off in SX Studio.') : plans.serve(req);
+      }
       // the old server's `switch ($path)` ignored case
       if (path.toLowerCase().startsWith('api/') || psEq(path, _brandPath)) return api(req);
       if (fromPhone && psEq(path, kioskPagePath) && req.method == 'GET') {
@@ -371,6 +375,7 @@ class Engine {
       final String text;
       final requestLimit = switch (route.path) {
         VizModelStore.importPath => VizModelStore.maxRequestBytes,
+        VizFloorPlanStore.importPath => VizFloorPlanStore.maxRequestBytes,
         '/api/viz/gdtf/import' || '/api/viz/mvr/import' => ((vizExchangeMaxBytes + 2) ~/ 3) * 4 + 4096,
         _ => null,
       };

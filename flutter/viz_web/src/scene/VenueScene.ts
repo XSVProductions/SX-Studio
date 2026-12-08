@@ -1,13 +1,16 @@
 import * as THREE from 'three';
-import type {
-  CrowdDensityPreset,
-  FocusPointSpec,
-  QualityTier,
-  RoomSpec,
-  StructurePropSpec,
-  TrussSpec,
-  Vec3,
-  VenueSceneSpec,
+import {
+  isVisibleInPackageTier,
+  type CrowdDensityPreset,
+  type FloorPlanSpec,
+  type FocusPointSpec,
+  type PackageTierSpec,
+  type QualityTier,
+  type RoomSpec,
+  type StructurePropSpec,
+  type TrussSpec,
+  type Vec3,
+  type VenueSceneSpec,
 } from '../protocol';
 import { buildStylizedPersonGeometry } from './PeopleProps';
 import {
@@ -236,6 +239,19 @@ export class VenueScene {
   private readonly peopleGroup = new THREE.Group();
   private readonly ceilingRiggingGroup = new THREE.Group();
   private readonly setupGuidesGroup = new THREE.Group();
+  private readonly floorPlanPivot = new THREE.Group();
+  private readonly floorPlanCalibGroup = new THREE.Group();
+  private readonly floorPlanLoader = new THREE.TextureLoader();
+  private floorPlanMesh: THREE.Mesh | null = null;
+  private floorPlanGeo: THREE.PlaneGeometry | null = null;
+  private floorPlanMat: THREE.MeshBasicMaterial | null = null;
+  private floorPlanTex: THREE.Texture | null = null;
+  private floorPlanSpec: FloorPlanSpec | null = null;
+  private floorPlanLoadedUrl = '';
+  private floorPlanPresentationMode = false;
+  private floorPlanLoadSeq = 0;
+  private activePackageTierId: string | null = null;
+  private packageTiers: PackageTierSpec[] = [];
   private readonly shadowProxyMat = new THREE.MeshBasicMaterial();
   private shadowProxyMesh: THREE.Mesh | null = null;
   private shadowProxyVersion = -1;
@@ -258,6 +274,11 @@ export class VenueScene {
     this.contentGroup.name = 'VenueContent';
     this.peopleGroup.name = 'VenuePeople';
     this.ceilingRiggingGroup.name = 'VenueCeilingRigging';
+    this.floorPlanPivot.name = 'VenueFloorPlan';
+    this.floorPlanPivot.visible = false;
+    this.floorPlanCalibGroup.name = 'VenueFloorPlanCalibration';
+    this.floorPlanCalibGroup.visible = false;
+    this.group.add(this.floorPlanPivot, this.floorPlanCalibGroup);
     this.setupGuidesGroup.name = 'VenueSetupGuides';
     this.setupGuidesGroup.visible = false;
 
@@ -326,6 +347,13 @@ export class VenueScene {
     this.peopleGroup.visible = this.showPeople;
     this.buildSetupGuides(this.room, this.trusses, spec.focusPoints ?? []);
     this.setupGuidesGroup.visible = this.setupMode;
+    this.setFloorPlan(spec.floorPlan ?? null, this.floorPlanPresentationMode);
+    if (spec.tiers && spec.tiers.length > 0) {
+      this.packageTiers = [...spec.tiers];
+    }
+    if (this.activePackageTierId && this.packageTiers.length > 0) {
+      this.setPackageTierVisibility(this.activePackageTierId, this.packageTiers);
+    }
     this.sceneVersion++;
   }
 
@@ -377,6 +405,160 @@ export class VenueScene {
     group.visible = visible;
     this.sceneVersion++;
     return true;
+  }
+
+  public setPackageTierVisibility(
+    activeTierId: string | null,
+    tiers: ReadonlyArray<PackageTierSpec>
+  ): void {
+    this.activePackageTierId = activeTierId;
+    this.packageTiers = [...tiers];
+    let changed = false;
+    for (const [id, group] of this.structureGroups.entries()) {
+      const spec = this.structureSpecs.get(id);
+      const next = isVisibleInPackageTier(
+        spec?.tier,
+        this.activePackageTierId,
+        this.packageTiers
+      );
+      if (group.visible !== next) {
+        group.visible = next;
+        changed = true;
+      }
+    }
+    if (changed) this.sceneVersion++;
+  }
+
+  public getFloorPlanSpec(): FloorPlanSpec | null {
+    return this.floorPlanSpec ? { ...this.floorPlanSpec } : null;
+  }
+
+  public isFloorPlanVisible(): boolean {
+    return this.floorPlanPivot.visible;
+  }
+
+  public setFloorPlan(
+    spec: FloorPlanSpec | null,
+    presentationMode = this.floorPlanPresentationMode
+  ): void {
+    this.floorPlanPresentationMode = presentationMode;
+    this.floorPlanSpec = spec ? { ...spec } : null;
+    if (!spec) {
+      this.floorPlanPivot.visible = false;
+      this.floorPlanLoadedUrl = '';
+      if (this.floorPlanTex) {
+        this.floorPlanTex.dispose();
+        this.floorPlanTex = null;
+      }
+      if (this.floorPlanMat) {
+        this.floorPlanMat.map = null;
+        this.floorPlanMat.needsUpdate = true;
+      }
+      return;
+    }
+
+    if (!this.floorPlanMesh || !this.floorPlanMat || !this.floorPlanGeo) {
+      this.floorPlanGeo = new THREE.PlaneGeometry(1, 1);
+      this.floorPlanMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: spec.opacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      this.floorPlanMesh = new THREE.Mesh(this.floorPlanGeo, this.floorPlanMat);
+      this.floorPlanMesh.name = 'FloorPlanPlane';
+      this.floorPlanMesh.rotation.x = -Math.PI * 0.5;
+      this.floorPlanMesh.renderOrder = 3;
+      this.floorPlanPivot.add(this.floorPlanMesh);
+    }
+
+    this.floorPlanPivot.position.set(spec.offsetX, 0.008, spec.offsetZ);
+    this.floorPlanPivot.rotation.set(0, (spec.rotationDeg * Math.PI) / 180, 0);
+    this.floorPlanMesh.scale.set(spec.widthM, spec.lengthM, 1);
+    this.floorPlanMat.opacity = Math.max(0.05, Math.min(1, spec.opacity));
+    this.floorPlanMat.needsUpdate = true;
+    this.floorPlanPivot.visible =
+      spec.visible && (!presentationMode || spec.showInPresentation);
+
+    if (spec.url && spec.url !== this.floorPlanLoadedUrl) {
+      this.floorPlanLoadedUrl = spec.url;
+      const seq = ++this.floorPlanLoadSeq;
+      if (typeof document !== 'undefined') {
+        this.floorPlanLoader.load(
+          spec.url,
+          (tex) => {
+            if (seq !== this.floorPlanLoadSeq || !this.floorPlanMat) {
+              tex.dispose();
+              return;
+            }
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.anisotropy = this.tier === 'lite' ? 1 : 4;
+            tex.needsUpdate = true;
+            if (this.floorPlanTex) this.floorPlanTex.dispose();
+            this.floorPlanTex = tex;
+            this.floorPlanMat.map = tex;
+            this.floorPlanMat.needsUpdate = true;
+          },
+          undefined,
+          () => {
+            // Keep plane gracefully unmapped if image fails to load offline.
+          }
+        );
+      }
+    }
+  }
+
+  public setFloorPlanPresentationMode(presentationMode: boolean): void {
+    this.floorPlanPresentationMode = presentationMode;
+    if (!this.floorPlanSpec) {
+      this.floorPlanPivot.visible = false;
+      return;
+    }
+    this.floorPlanPivot.visible =
+      this.floorPlanSpec.visible &&
+      (!presentationMode || this.floorPlanSpec.showInPresentation);
+  }
+
+  public setFloorPlanCalibrationMarkers(
+    pointA: [number, number] | null,
+    pointB: [number, number] | null
+  ): void {
+    while (this.floorPlanCalibGroup.children.length > 0) {
+      const child = this.floorPlanCalibGroup.children.pop()!;
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+        child.geometry.dispose();
+        if (child.material instanceof THREE.Material) child.material.dispose();
+      }
+    }
+    if (!pointA) {
+      this.floorPlanCalibGroup.visible = false;
+      return;
+    }
+    const markerGeo = new THREE.SphereGeometry(0.11, 12, 12);
+    const markerMat = new THREE.MeshBasicMaterial({ color: 0xbef264 });
+    const aMesh = new THREE.Mesh(markerGeo, markerMat);
+    aMesh.position.set(pointA[0], 0.06, pointA[1]);
+    aMesh.renderOrder = 20;
+    this.floorPlanCalibGroup.add(aMesh);
+
+    if (pointB) {
+      const bMesh = new THREE.Mesh(markerGeo.clone(), markerMat.clone());
+      bMesh.position.set(pointB[0], 0.06, pointB[1]);
+      bMesh.renderOrder = 20;
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(pointA[0], 0.06, pointA[1]),
+        new THREE.Vector3(pointB[0], 0.06, pointB[1]),
+      ]);
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xbef264 });
+      const line = new THREE.Line(lineGeo, lineMat);
+      line.renderOrder = 20;
+      this.floorPlanCalibGroup.add(bMesh, line);
+    }
+    this.floorPlanCalibGroup.visible = true;
   }
 
   public getContentGroup(): THREE.Group {
@@ -649,6 +831,10 @@ export class VenueScene {
 
   public dispose(): void {
     this.clearContent();
+    this.setFloorPlan(null);
+    this.setFloorPlanCalibrationMarkers(null, null);
+    this.floorPlanGeo?.dispose();
+    this.floorPlanMat?.dispose();
     this.shadowProxyMat.dispose();
     this.pbrAssets.dispose();
     this.ambientLight.dispose();

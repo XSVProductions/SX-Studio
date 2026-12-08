@@ -18,6 +18,7 @@ export 'src/move_edit.dart';
 export 'src/music.dart';
 export 'src/lab.dart';
 export 'src/gig_safety.dart';
+export 'src/load_in.dart';
 export 'src/looks.dart';
 export 'src/movement_presets.dart';
 export 'src/gdrive.dart';

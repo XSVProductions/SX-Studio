@@ -49,6 +49,7 @@ export 'src/tools/move_edit.dart';
 export 'src/tools/color.dart';
 export 'src/tools/looks.dart';
 export 'src/tools/cues.dart';
+export 'src/tools/load_in.dart';
 export 'src/tools/night.dart';
 export 'src/tools/effects.dart';
 export 'src/tools/presets.dart';

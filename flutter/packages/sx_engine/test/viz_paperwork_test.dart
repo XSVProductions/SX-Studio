@@ -34,6 +34,28 @@ void main() {
     );
   });
 
+  test('the mains, breaker and circuit names are checked', () {
+    expect(vizPaperPower(null), isNull);
+    final p = vizPaperPower({
+      'volts': 120,
+      'breakerAmps': 20,
+      'circuits': {'front': ' A ', 'rear': ''},
+    })!;
+    expect((p.volts, p.breakerAmps), (120, 20));
+    expect(p.circuits, {'front': 'A'});
+    expect(() => vizPaperPower({'volts': 12, 'breakerAmps': 20}), throwsFormatException);
+    expect(() => vizPaperPower({'volts': 230, 'breakerAmps': 100}), throwsFormatException);
+    expect(() => vizPaperPower({'volts': 230, 'breakerAmps': 16.5}), throwsFormatException);
+    expect(
+      () => vizPaperPower({
+        'volts': 230,
+        'breakerAmps': 16,
+        'circuits': {'front': 'x' * 25},
+      }),
+      throwsFormatException,
+    );
+  });
+
   test('prints selected rig geometry, DMX patch and rated truss totals', () async {
     final scratch = Directory.systemTemp.createTempSync('sx_viz_paperwork_');
     final fixtures = Directory(p.join(scratch.path, 'fixtures'))..createSync();
@@ -115,6 +137,34 @@ quantity = 1
     expect(pdf, contains('(Missing power)'));
     expect(pdf, contains('(No truss assignment)'));
     expect(pdf, contains('(3 of 3)'));
+    expect(pdf, isNot(contains('Circuits and amps')));
+
+    // Amps by circuit: the front truss (and its drop bar) on circuit A, the rest on the floor.
+    final amps = await laptop.vizPaperwork(venueId: _venue, rigId: 'main', power: (volts: 120, breakerAmps: 15, circuits: {'front': 'A'}));
+    final circuits = utf8.decode(amps.bytes);
+    expect(circuits, contains('/Count 4'));
+    expect(circuits, contains('(Circuits and amps)'));
+    expect(circuits, contains('(4 of 4)'));
+    expect(circuits, contains('(5.2)'));
+    expect(circuits, contains('(34)'));
+    expect(circuits, contains('(1 not rated)'));
+    expect(circuits, contains('(Floor)'));
+
+    // 2 x 1000 W at 120 V is 16.7 A: over a 15 A breaker, and over 80 percent of a 20 A one.
+    final heavy = {'beam': (weightKg: null, powerWatts: 1000.0)};
+    final over = utf8.decode(
+      (await laptop.vizPaperwork(venueId: _venue, rigId: 'main', ratings: heavy, power: (volts: 120, breakerAmps: 15, circuits: const {}))).bytes,
+    );
+    expect(over, contains('(Over the breaker)'));
+    expect(over, contains('(Front truss)'));
+    final near = utf8.decode(
+      (await laptop.vizPaperwork(venueId: _venue, rigId: 'main', ratings: heavy, power: (volts: 120, breakerAmps: 20, circuits: const {}))).bytes,
+    );
+    expect(near, contains('(Over 80 percent)'));
+    final mains = utf8.decode(
+      (await laptop.vizPaperwork(venueId: _venue, rigId: 'main', ratings: heavy, power: (volts: 230, breakerAmps: 16, circuits: const {}))).bytes,
+    );
+    expect(mains, isNot(contains('Over')));
     expect(ini.readAsBytesSync(), original);
   });
 }

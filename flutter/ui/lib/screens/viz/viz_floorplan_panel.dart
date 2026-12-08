@@ -121,7 +121,7 @@ extension _VizFloorPlanPanel on _VizScreenState {
         ),
         if (_calibratingFloorPlan) ...[
           const SizedBox(height: 6),
-          Text('Click two points on the floor plan in 3D, then enter the real distance.', style: TextStyle(color: Sx.amber, fontSize: 12)),
+          Text('Tap or click two points on the floor plan in 3D, then enter the real distance.', style: TextStyle(color: Sx.amber, fontSize: 12)),
         ],
         if (_calibMeasuredM case final measured?) ...[
           const SizedBox(height: 6),
@@ -148,7 +148,7 @@ extension _VizFloorPlanPanel on _VizScreenState {
         const SizedBox(height: 8),
         VizNumField.length(
           key: const ValueKey('fp-offset-x'),
-          label: 'Offset left/right',
+          label: 'Move left or right',
           metres: fp.offsetX,
           feet: _feet,
           min: -500,
@@ -157,7 +157,7 @@ extension _VizFloorPlanPanel on _VizScreenState {
         ),
         VizNumField.length(
           key: const ValueKey('fp-offset-z'),
-          label: 'Offset front/back',
+          label: 'Move front or back',
           metres: fp.offsetZ,
           feet: _feet,
           min: -500,
@@ -200,7 +200,7 @@ extension _VizFloorPlanPanel on _VizScreenState {
         ),
         Row(
           children: [
-            Text('Opacity ${(fp.opacity * 100).round()}%', style: TextStyle(color: Sx.text2, fontSize: 13)),
+            Text('Opacity ${(fp.opacity * 100).round()} percent', style: TextStyle(color: Sx.text2, fontSize: 13)),
             Expanded(
               child: Slider(
                 value: fp.opacity.clamp(0.05, 1.0),

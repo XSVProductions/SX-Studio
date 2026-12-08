@@ -13,6 +13,7 @@ import '../../show/text_files.dart';
 import '../../tools/pixel_map.dart';
 import '../../viz/aim.dart';
 import '../../viz/blind_preview.dart';
+import '../../viz/floorplan_store.dart';
 import '../../viz/frame.dart';
 import '../../viz/gdtf.dart';
 import '../../viz/model_store.dart';
@@ -30,9 +31,11 @@ void registerVizRoutes(Engine e) {
   registerVizRenderRoutes(e);
   final venues = VizVenueStore(e.settingsFolder);
   final models = VizModelStore(e.settingsFolder);
+  final floorPlans = VizFloorPlanStore(e.settingsFolder);
   final gdtf = VizGdtfStore(e.settingsFolder, models);
   final mvr = VizMvr(e.settingsFolder, venues, models, gdtf, webDir: e.config.webDir);
   e.provide(models);
+  e.provide(floorPlans);
   final settingsFile = File(p.join(e.settingsFolder, 'viz', 'input.json'));
   final network = VizNetworkInput(ownsArtNetPort: e.dmx.artNetOrigins.contains);
   final stream = VizStream(
@@ -73,6 +76,7 @@ void registerVizRoutes(Engine e) {
   e.api.get('/api/viz/venues', (_) => venues.list());
   e.api.get('/api/viz/models', (_) => {'ok': true, 'models': models.list()});
   e.api.post(VizModelStore.importPath, (req) => _validate(() => {'ok': true, 'model': models.import(req.body).toJson()}));
+  e.api.post(VizFloorPlanStore.importPath, (req) => _validate(() => {'ok': true, 'floorPlan': floorPlans.import(req.body).toJson()}));
   e.api.post(
     '/api/viz/gdtf/import',
     phone: false,

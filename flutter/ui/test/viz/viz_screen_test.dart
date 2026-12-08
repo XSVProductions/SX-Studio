@@ -53,6 +53,7 @@ class _Engine {
         ],
         'diagnostics': <Object>[],
       },
+      '/api/viz/venue' => {'ok': saved != null, 'venue': saved},
       '/api/viz/scene' => () {
         scenes.add(r.url.queryParameters);
         return {
@@ -634,5 +635,189 @@ void main() {
     expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsNothing);
     expect(tester.takeException(), isNull);
     await end(tester, app);
+  });
+
+  testWidgets('F4.1 floor-plan setup rotates, toggles Presentation visibility, and calibrates scale from two points', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    const fpRef = 'floorplan/0123456789abcdef0123456789abcdef.png';
+    final engine = _Engine()
+      ..saved = {
+        'schemaVersion': 1,
+        'id': 'venue-fp-1',
+        'name': 'Grand Ballroom',
+        'revision': 1,
+        'room': {'width': 18, 'length': 24, 'height': 4.5, 'danceFloorWidth': 8, 'danceFloorLength': 8},
+        'structures': <Object>[],
+        'rigs': [
+          {'id': 'rig-1', 'name': 'Main rig', 'patchBinding': 'abc', 'placements': <String, Object?>{}},
+        ],
+        'focusPoints': <Object>[],
+        'cameras': <Object>[],
+        'objects': <Object>[],
+        'floorPlan': {
+          'imageRef': fpRef,
+          'name': 'Ballroom.png',
+          'imageWidth': 1200,
+          'imageHeight': 800,
+          'widthM': 10.0,
+          'lengthM': 8.0,
+          'offsetX': 0.0,
+          'offsetZ': 0.0,
+          'rotationDeg': 0.0,
+          'opacity': 0.6,
+          'visible': true,
+          'showInPresentation': false,
+        },
+      };
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    // Pick saved venue and open Setup
+    await tap(tester, 'Sample room');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Grand Ballroom');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Setup');
+    await tester.pumpAndSettle();
+
+    expect(find.text('FLOOR PLAN'), findsOneWidget);
+    expect(find.textContaining('Ballroom.png'), findsOneWidget);
+
+    final setupScroll = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+
+    // Toggle Show in Presentation on
+    await tester.scrollUntilVisible(find.text('Show in Presentation'), 150, scrollable: setupScroll);
+    await tap(tester, 'Show in Presentation');
+    final presMsg = webView.sent.lastWhere((m) => m['type'] == 'floorplan.set');
+    expect((presMsg['floorPlan'] as Json)['showInPresentation'], isTrue);
+
+    // 2-point scale calibration: start -> page returns measuredM: 4.0 -> user enters 26.25 ft (~8.001 m) -> Apply scale
+    await tester.scrollUntilVisible(find.text('Calibrate scale'), 150, scrollable: setupScroll);
+    await tap(tester, 'Calibrate scale');
+    expect(webView.sent.any((m) => m['type'] == 'floorplan.calibrate' && m['active'] == true), isTrue);
+
+    await webView.post({'type': 'floorplan.calibrated', 'measuredM': 4.0});
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Apply scale'), 150, scrollable: setupScroll);
+    expect(find.text('Apply scale'), findsOneWidget);
+
+    final realField = find.descendant(of: find.byKey(const ValueKey('fp-calib-4.000')), matching: find.byType(TextField));
+    await tester.ensureVisible(realField);
+    await tester.enterText(realField, '26.25');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Apply scale'));
+    await tap(tester, 'Apply scale');
+    final scaledMsg = webView.sent.lastWhere((m) => m['type'] == 'floorplan.set');
+    final scaledFp = scaledMsg['floorPlan'] as Json;
+    expect((scaledFp['widthM'] as num).toDouble(), closeTo(20.0, 0.05));
+    expect((scaledFp['lengthM'] as num).toDouble(), closeTo(16.0, 0.05));
+
+    // Rotate +90 deg -> floorplan.set sent with rotationDeg: 90
+    await tester.scrollUntilVisible(find.text('+90 deg'), 200, scrollable: setupScroll);
+    await tap(tester, '+90 deg');
+    final rotMsg = webView.sent.lastWhere((m) => m['type'] == 'floorplan.set');
+    expect((rotMsg['floorPlan'] as Json)['rotationDeg'], 90.0);
+
+    // Save persists the updated floorPlan to the venue
+    await tap(tester, 'Save');
+    await tester.pumpAndSettle();
+    final savedFp = engine.saved?['floorPlan'] as Json?;
+    expect(savedFp, isNotNull);
+    expect(savedFp?['rotationDeg'], 90.0);
+    expect(savedFp?['showInPresentation'], isTrue);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('F4.2 package tiers rename/add, tag truss, and Presentation mode switcher works on desktop and 390px phone', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final engine = _Engine()
+      ..saved = {
+        'schemaVersion': 1,
+        'id': 'venue-tier-1',
+        'name': 'Tier Hall',
+        'revision': 1,
+        'room': {'width': 18, 'length': 24, 'height': 4.5, 'danceFloorWidth': 8, 'danceFloorLength': 8},
+        'structures': <Object>[],
+        'rigs': [
+          {'id': 'rig-1', 'name': 'Main rig', 'patchBinding': 'abc', 'placements': <String, Object?>{}},
+        ],
+        'focusPoints': <Object>[],
+        'cameras': <Object>[],
+        'objects': <Object>[],
+      };
+    final webView = _WindowsVizBridge(tester);
+    final app = await pump(tester, engine, size: const Size(1400, 900));
+    await webView.ready();
+    await tester.pump();
+
+    await tap(tester, 'Sample room');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Tier Hall');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Setup');
+    await tester.pumpAndSettle();
+
+    // Scroll down to PACKAGE TIERS in Setup panel
+    final setupScroll = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(find.text('PACKAGE TIERS'), 250, scrollable: setupScroll);
+    await tester.pumpAndSettle();
+    expect(find.text('PACKAGE TIERS'), findsOneWidget);
+
+    // Add a 4th tier
+    await tester.ensureVisible(find.text('Add tier'));
+    await tap(tester, 'Add tier');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tier-tier_4')), findsOneWidget);
+
+    // Rename Gold tier to Signature
+    final goldField = find.descendant(of: find.byKey(const ValueKey('tier-gold')), matching: find.byType(TextField));
+    await tester.ensureVisible(goldField);
+    await tester.enterText(goldField, 'Signature');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    // Enter Presentation mode -> shows tier switcher, switches package without moving camera
+    final camCountBefore = webView.sent.where((m) => m['type'] == 'camera.preset').length;
+    await tap(tester, 'Present');
+    await tester.pumpAndSettle();
+    expect(find.text('PRESENTATION'), findsOneWidget);
+    expect(find.text('Base'), findsOneWidget);
+    expect(find.text('Signature'), findsOneWidget);
+    expect(find.text('Platinum'), findsOneWidget);
+    expect(find.text('Package 4'), findsOneWidget);
+    expect(webView.sent.any((m) => m['type'] == 'view.presentation' && m['enabled'] == true), isTrue);
+
+    await tap(tester, 'Signature');
+    await tester.pumpAndSettle();
+    final tierMsg = webView.sent.lastWhere((m) => m['type'] == 'view.packageTier');
+    expect(tierMsg['tierId'], 'gold');
+    expect(webView.sent.where((m) => m['type'] == 'camera.preset').length, camCountBefore);
+
+    await tap(tester, 'Exit');
+    await tester.pumpAndSettle();
+    expect(find.text('PRESENTATION'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+
+    // Verify Presentation tier switcher fits 390px phone width with zero overflow
+    final phoneApp = await pump(tester, engine, size: const Size(390, 844));
+    await webView.ready();
+    await tester.pump();
+    await tap(tester, 'Present');
+    await tester.pumpAndSettle();
+    expect(find.text('PRESENTATION'), findsOneWidget);
+    expect(find.text('Base'), findsOneWidget);
+    expect(find.text('Gold'), findsOneWidget);
+    expect(find.text('Platinum'), findsOneWidget);
+    await tap(tester, 'Gold');
+    await tester.pumpAndSettle();
+    expect(webView.sent.lastWhere((m) => m['type'] == 'view.packageTier')['tierId'], 'gold');
+    expect(tester.takeException(), isNull);
+    await end(tester, phoneApp);
   });
 }

@@ -151,6 +151,7 @@ export interface ProtocolStructure {
   position: Vec3;
   rotation: Quaternion;
   size: Vec3;
+  tier?: string | null;
 }
 
 export interface ProtocolFixturePlacement {
@@ -164,6 +165,7 @@ export interface ProtocolFixturePlacement {
   rotation: Quaternion;
   placement: 'placed' | 'approximate' | 'needsReview';
   visible: boolean;
+  tier?: string | null;
   pixelShape?: PixelShapeKind;
   pixelCols?: number;
   pixelRows?: number;
@@ -192,6 +194,86 @@ export interface ProtocolVenueObject {
   color?: string | Vec3 | null;
   visible?: boolean;
   preserveModelOrigin?: boolean;
+  tier?: string | null;
+}
+
+export interface PackageTierSpec {
+  id: string;
+  name: string;
+}
+
+export interface FloorPlanSpec {
+  imageRef: string;
+  url: string;
+  name: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  widthM: number;
+  lengthM: number;
+  offsetX: number;
+  offsetZ: number;
+  rotationDeg: number;
+  opacity: number;
+  visible: boolean;
+  showInPresentation: boolean;
+}
+
+const SAFE_FLOORPLAN_URL_RE = /^\/viz\/floorplans\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp)$/i;
+const SAFE_FLOORPLAN_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validates that a floor-plan texture URL is either an engine-served relative
+ * `/viz/floorplans/<id>.<ext>` URL or a safe inline `data:image/...;base64,` URI.
+ */
+export function isSafeFloorPlanUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('\\')) return false;
+  return SAFE_FLOORPLAN_URL_RE.test(trimmed) || SAFE_FLOORPLAN_DATA_URL_RE.test(trimmed);
+}
+
+/**
+ * Cumulative package tier visibility: an item tagged with `itemTierId`
+ * (or untagged / lowest tier) is visible whenever `itemIndex <= activeIndex`.
+ */
+export function isVisibleInPackageTier(
+  itemTierId: string | null | undefined,
+  activeTierId: string | null | undefined,
+  tiers: ReadonlyArray<PackageTierSpec>
+): boolean {
+  if (!activeTierId || tiers.length === 0) return true;
+  const activeIdx = tiers.findIndex((t) => t.id === activeTierId);
+  if (activeIdx < 0) return true;
+  if (!itemTierId) return true;
+  const itemIdx = tiers.findIndex((t) => t.id === itemTierId);
+  if (itemIdx < 0) return true;
+  return itemIdx <= activeIdx;
+}
+
+/**
+ * Scales a floor plan's dimensions proportionally so two picked points
+ * separated by `measuredM` metres match `realDistanceM` metres.
+ */
+export function scaleFloorPlanFromDistance(
+  widthM: number,
+  lengthM: number,
+  measuredM: number,
+  realDistanceM: number
+): { widthM: number; lengthM: number } | null {
+  if (
+    !Number.isFinite(widthM) ||
+    !Number.isFinite(lengthM) ||
+    !Number.isFinite(measuredM) ||
+    !Number.isFinite(realDistanceM) ||
+    measuredM <= 1e-4 ||
+    realDistanceM <= 1e-4
+  ) {
+    return null;
+  }
+  const factor = realDistanceM / measuredM;
+  const nextW = Math.max(0.1, Math.min(500, widthM * factor));
+  const nextL = Math.max(0.1, Math.min(500, lengthM * factor));
+  return { widthM: nextW, lengthM: nextL };
 }
 
 export type LedScreenMode = 'pixels' | 'image' | 'video' | 'pattern';
@@ -243,6 +325,8 @@ export interface ProtocolSceneBody {
   };
   structures: ProtocolStructure[];
   objects?: ProtocolVenueObject[];
+  floorPlan?: FloorPlanSpec | null;
+  tiers?: PackageTierSpec[];
   crowdDensity?: CrowdDensityPreset | number;
   screens?: LedScreenSpec[];
   fixtures: ProtocolFixturePlacement[];
@@ -469,6 +553,22 @@ export interface RenderCancelMessage {
   jobId?: string;
 }
 
+export interface FloorPlanSetMessage {
+  type: 'floorplan.set';
+  floorPlan: FloorPlanSpec | null;
+}
+
+export interface FloorPlanCalibrateMessage {
+  type: 'floorplan.calibrate';
+  active: boolean;
+}
+
+export interface ViewPackageTierMessage {
+  type: 'view.packageTier';
+  tierId: string | null;
+  tiers?: PackageTierSpec[];
+}
+
 export type InboundMessage =
   | ActiveSetMessage
   | ViewOptionsMessage
@@ -491,7 +591,10 @@ export type InboundMessage =
   | ScreenSetMessage
   | AtmosphereSetMessage
   | RenderStartMessage
-  | RenderCancelMessage;
+  | RenderCancelMessage
+  | FloorPlanSetMessage
+  | FloorPlanCalibrateMessage
+  | ViewPackageTierMessage;
 
 export interface ReadyMessage {
   type: 'ready';
@@ -682,6 +785,18 @@ export interface ViewLayoutChangedMessage {
   phoneMode: boolean;
 }
 
+export interface FloorPlanCalibratedMessage {
+  type: 'floorplan.calibrated';
+  pointA: [number, number];
+  pointB: [number, number];
+  measuredM: number;
+}
+
+export interface ViewPackageTierChangedMessage {
+  type: 'view.packageTierChanged';
+  tierId: string | null;
+}
+
 export type OutboundMessage =
   | ReadyMessage
   | PerfMessage
@@ -706,7 +821,9 @@ export type OutboundMessage =
   | RenderRequestMessage
   | RenderProgressMessage
   | StructurePickMessage
-  | StructureTransformMessage;
+  | StructureTransformMessage
+  | FloorPlanCalibratedMessage
+  | ViewPackageTierChangedMessage;
 
 // ---------------------------------------------------------------------------
 // Internal Venue & Fixture representations (used by VenueScene, FixtureRig, Fallback2D)
@@ -735,6 +852,7 @@ export interface TrussSpec {
   length: number;
   orientation: 'x' | 'z' | 'vertical';
   size: number;
+  tier?: string | null;
 }
 
 export interface StructurePropSpec {
@@ -746,6 +864,7 @@ export interface StructurePropSpec {
   width: number;
   height: number;
   depth: number;
+  tier?: string | null;
 }
 
 export interface FocusPointSpec {
@@ -784,6 +903,7 @@ export interface FixtureSpec {
   castsShadow: boolean;
   throwsLight: boolean;
   hiddenByRig?: boolean;
+  tier?: string | null;
   locked?: boolean;
   pixelCount?: number;
   pixelShape?: PixelShapeKind;
@@ -833,6 +953,7 @@ export interface VenueObjectSpec {
   color?: string | Vec3 | null;
   visible: boolean;
   preserveModelOrigin?: boolean;
+  tier?: string | null;
 }
 
 export interface VenueSceneSpec {
@@ -846,6 +967,8 @@ export interface VenueSceneSpec {
   trusses: TrussSpec[];
   props?: StructurePropSpec[];
   objects?: VenueObjectSpec[];
+  floorPlan?: FloorPlanSpec | null;
+  tiers?: PackageTierSpec[];
   crowdDensity?: CrowdDensityPreset | number;
   screens?: LedScreenSpec[];
   focusPoints?: FocusPointSpec[];
@@ -933,6 +1056,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
         length: Math.max(0.5, length),
         orientation,
         size: cross,
+        ...(typeof st.tier === 'string' && st.tier.trim().length > 0 ? { tier: st.tier.trim() } : {}),
       });
     } else {
       const kind =
@@ -960,6 +1084,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
         width: Math.max(0.1, sx),
         height: Math.max(0.05, sy),
         depth: Math.max(0.1, sz),
+        ...(typeof st.tier === 'string' && st.tier.trim().length > 0 ? { tier: st.tier.trim() } : {}),
       });
     }
   }
@@ -990,6 +1115,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
       castsShadow: model?.castsShadow ?? true,
       throwsLight: model?.throwsLight ?? true,
       hiddenByRig: f.visible === false,
+      ...(typeof f.tier === 'string' && f.tier.trim().length > 0 ? { tier: f.tier.trim() } : {}),
       pixelCount: model?.pixelCount ?? 1,
       pixelShape: f.pixelShape ?? model?.pixelShape,
       pixelCols: f.pixelCols ?? model?.pixelCols,
@@ -1036,6 +1162,7 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
             color: o.color ?? null,
             visible: o.visible !== false,
             ...(o.preserveModelOrigin === true ? { preserveModelOrigin: true } : {}),
+            ...(typeof o.tier === 'string' && o.tier.trim().length > 0 ? { tier: o.tier.trim() } : {}),
           };
         })
         .filter((o) => o.modelRef.length > 0)
@@ -1071,6 +1198,59 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
         }))
     : [];
 
+  const rawPlan = s.floorPlan;
+  const floorPlan: FloorPlanSpec | null =
+    rawPlan &&
+    typeof rawPlan === 'object' &&
+    isSafeFloorPlanUrl(rawPlan.url) &&
+    typeof rawPlan.widthM === 'number' &&
+    Number.isFinite(rawPlan.widthM) &&
+    typeof rawPlan.lengthM === 'number' &&
+    Number.isFinite(rawPlan.lengthM)
+      ? {
+          imageRef: typeof rawPlan.imageRef === 'string' ? rawPlan.imageRef : '',
+          url: rawPlan.url.trim(),
+          name: typeof rawPlan.name === 'string' ? rawPlan.name : 'Floor plan',
+          imageWidth: typeof rawPlan.imageWidth === 'number' ? rawPlan.imageWidth : undefined,
+          imageHeight: typeof rawPlan.imageHeight === 'number' ? rawPlan.imageHeight : undefined,
+          widthM: Math.max(0.1, Math.min(500, rawPlan.widthM)),
+          lengthM: Math.max(0.1, Math.min(500, rawPlan.lengthM)),
+          offsetX:
+            typeof rawPlan.offsetX === 'number' && Number.isFinite(rawPlan.offsetX)
+              ? Math.max(-500, Math.min(500, rawPlan.offsetX))
+              : 0,
+          offsetZ:
+            typeof rawPlan.offsetZ === 'number' && Number.isFinite(rawPlan.offsetZ)
+              ? Math.max(-500, Math.min(500, rawPlan.offsetZ))
+              : 0,
+          rotationDeg:
+            typeof rawPlan.rotationDeg === 'number' && Number.isFinite(rawPlan.rotationDeg)
+              ? Math.max(-180, Math.min(180, rawPlan.rotationDeg))
+              : 0,
+          opacity:
+            typeof rawPlan.opacity === 'number' && Number.isFinite(rawPlan.opacity)
+              ? Math.max(0.05, Math.min(1, rawPlan.opacity))
+              : 0.65,
+          visible: rawPlan.visible !== false,
+          showInPresentation: rawPlan.showInPresentation === true,
+        }
+      : null;
+
+  const tiers: PackageTierSpec[] = Array.isArray(s.tiers)
+    ? s.tiers
+        .filter(
+          (t): t is PackageTierSpec =>
+            Boolean(t) &&
+            typeof t === 'object' &&
+            typeof t.id === 'string' &&
+            t.id.trim().length > 0 &&
+            typeof t.name === 'string' &&
+            t.name.trim().length > 0
+        )
+        .slice(0, 12)
+        .map((t) => ({ id: t.id.trim(), name: t.name.trim() }))
+    : [];
+
   return {
     venueId: s.venueId,
     rigId: s.rigId,
@@ -1082,6 +1262,8 @@ export function adaptSceneEnvelope(envelope: SceneEnvelope): VenueSceneSpec {
     trusses,
     props,
     objects,
+    ...(floorPlan ? { floorPlan } : {}),
+    ...(tiers.length > 0 ? { tiers } : {}),
     crowdDensity: s.crowdDensity,
     screens,
     focusPoints: (s.focusPoints ?? []).map((fp) => ({

@@ -232,6 +232,9 @@ VizVenue vizCopy(
   List<VizRig>? rigs,
   List<VizCamera>? cameras,
   List<VizObject>? objects,
+  VizFloorPlan? floorPlan,
+  bool clearFloorPlan = false,
+  List<VizPackageTier>? tiers,
 }) => VizVenue(
   v.id,
   name ?? v.name,
@@ -243,7 +246,43 @@ VizVenue vizCopy(
   cameras ?? v.cameras,
   objects: objects ?? v.objects,
   mvrFixtures: v.mvrFixtures,
+  floorPlan: clearFloorPlan ? null : (floorPlan ?? v.floorPlan),
+  tiers: tiers ?? v.tiers,
 );
+
+/// Removes package tier [tierId] from [v] (keeping at least one tier) and
+/// resets any structure, object, or placed fixture tagged with [tierId] to base.
+VizVenue vizRemoveTier(VizVenue v, String tierId) {
+  final current = v.effectiveTiers;
+  if (current.length <= 1) return v;
+  final nextTiers = [
+    for (final t in current)
+      if (t.id != tierId) t,
+  ];
+  if (nextTiers.isEmpty) return v;
+  final structures = [for (final s in v.structures) s.tier == tierId ? VizStructure(s.id, s.name, s.kind, s.parentId, s.pose, s.size, s.mounts) : s];
+  final objects = [
+    for (final o in v.objects)
+      o.tier == tierId
+          ? VizObject(o.id, o.name, o.modelRef, o.pose, o.scale, color: o.color, visible: o.visible, preserveModelOrigin: o.preserveModelOrigin)
+          : o,
+  ];
+  final rigs = [
+    for (final r in v.rigs)
+      _rigWith(r, {
+        for (final MapEntry(key: k, value: p) in r.placements.entries) k: p.tier == tierId ? VizPlacement(p.member, p.pose, p.attachment, p.calibration) : p,
+      }),
+  ];
+  return vizCopy(v, structures: structures, objects: objects, rigs: rigs, tiers: nextTiers);
+}
+
+/// Scales [plan] proportionally so [measuredM] on the current underlay matches
+/// [realDistanceM] metres.
+VizFloorPlan vizScaleFloorPlan(VizFloorPlan plan, {required double measuredM, required double realDistanceM}) {
+  if (!measuredM.isFinite || !realDistanceM.isFinite || measuredM <= 1e-4 || realDistanceM <= 1e-4) return plan;
+  final factor = realDistanceM / measuredM;
+  return plan.copyWith(widthM: (plan.widthM * factor).clamp(0.1, 500.0).toDouble(), lengthM: (plan.lengthM * factor).clamp(0.1, 500.0).toDouble());
+}
 
 /// [v] with a new room. The default cameras follow the room; the dance floor
 /// shrinks to fit when the room gets smaller than it.
@@ -337,7 +376,7 @@ double vizTrussHalfHeight(VizVec size, VizQuaternion rotation) =>
 /// Replaces only the structure's local pose; mounts and attachment IDs follow.
 VizStructure vizTrussAt(VizVenue v, VizStructure t, VizPose world) {
   final parent = t.parentId == null ? null : vizStructureWorld(v, t.parentId!);
-  return VizStructure(t.id, t.name, t.kind, t.parentId, parent == null ? world : vizRelative(parent, world), t.size, t.mounts);
+  return VizStructure(t.id, t.name, t.kind, t.parentId, parent == null ? world : vizRelative(parent, world), t.size, t.mounts, tier: t.tier);
 }
 
 /// Adjusts a truss by world measurements. For a totem, height is the base.
@@ -352,6 +391,8 @@ VizStructure vizEditTruss(
   double? turn,
   double? tilt,
   bool? upright,
+  String? tier,
+  bool clearTier = false,
 }) {
   final world = vizStructureWorld(v, t.id) ?? t.pose;
   final standing = upright ?? t.upright;
@@ -399,7 +440,7 @@ VizStructure vizEditTruss(
   final kind = standing ? VizStructureKind.totem : VizStructureKind.truss;
   return vizTrussAt(
     v,
-    VizStructure(t.id, name ?? t.name, kind, t.parentId, t.pose, size, mounts),
+    VizStructure(t.id, name ?? t.name, kind, t.parentId, t.pose, size, mounts, tier: clearTier ? null : (tier ?? t.tier)),
     VizPose((x: x ?? world.position.x, y: y, z: z ?? world.position.z), rotation),
   );
 }
@@ -446,10 +487,10 @@ VizPlacement _resizeMount(VizVenue v, VizStructure old, VizStructure t, VizPlace
   if (attachment == null || attachment.structureId != t.id) return p;
   final before = old.mounts.where((m) => m.id == attachment.mountId).firstOrNull;
   final after = t.mounts.where((m) => m.id == attachment.mountId).firstOrNull;
-  if (after == null) return VizPlacement(p.member, vizPlacementWorld(v, p) ?? p.pose, null, null);
+  if (after == null) return VizPlacement(p.member, vizPlacementWorld(v, p) ?? p.pose, null, null, tier: p.tier);
   if (before?.length == after.length) return p;
   final fraction = before == null || before.length == 0 ? 0.0 : attachment.distance / before.length;
-  return VizPlacement(p.member, p.pose, VizAttachment(t.id, after.id, (after.length * fraction).clamp(0, after.length)), p.calibration);
+  return VizPlacement(p.member, p.pose, VizAttachment(t.id, after.id, (after.length * fraction).clamp(0, after.length)), p.calibration, tier: p.tier);
 }
 
 /// [v] without the structure [id]. Fixtures hung on it stay where they are
@@ -459,7 +500,7 @@ VizVenue vizRemoveStructure(VizVenue v, String id) {
     for (final r in v.rigs)
       _rigWith(r, {
         for (final MapEntry(key: k, value: p) in r.placements.entries)
-          k: p.attachment?.structureId == id ? VizPlacement(p.member, vizPlacementWorld(v, p) ?? p.pose, null, null) : p,
+          k: p.attachment?.structureId == id ? VizPlacement(p.member, vizPlacementWorld(v, p) ?? p.pose, null, null, tier: p.tier) : p,
       }),
   ];
   return vizCopy(
@@ -551,7 +592,7 @@ VizRig vizHangRow(
   final placements = Map.of(rig.placements);
   for (var i = 0; i < n; i++) {
     final id = order[i];
-    placements[id] = VizPlacement(id.member, pose, VizAttachment(structureId, bar.id, at[i]), null);
+    placements[id] = VizPlacement(id.member, pose, VizAttachment(structureId, bar.id, at[i]), null, tier: rig.placements[id]?.tier);
   }
   return _rigWith(rig, placements);
 }
@@ -559,7 +600,15 @@ VizRig vizHangRow(
 /// [rig] with [id] set at an exact room position and rotation, attached to
 /// nothing.
 VizRig vizPlaceAt(VizRig rig, VizMemberId id, VizVec position, VizQuaternion rotation) =>
-    _rigWith(rig, {...rig.placements, id: VizPlacement(id.member, VizPose(position, rotation), null, null)});
+    _rigWith(rig, {...rig.placements, id: VizPlacement(id.member, VizPose(position, rotation), null, null, tier: rig.placements[id]?.tier)});
+
+/// [rig] with [id]'s lowest package tier updated (null or empty for base tier).
+VizRig vizSetPlacementTier(VizRig rig, VizMemberId id, String? tier) {
+  final p = rig.placements[id];
+  if (p == null) return rig;
+  final clean = tier == null || tier.trim().isEmpty ? null : tier.trim();
+  return _rigWith(rig, {...rig.placements, id: VizPlacement(p.member, p.pose, p.attachment, p.calibration, tier: clean)});
+}
 
 /// [rig] with [id], hung on a truss, moved to [distance] along its bar and
 /// [drop] below it, turned [turnDeg] relative to the truss.
@@ -574,6 +623,7 @@ VizRig vizSetHung(VizRig rig, VizMemberId id, {required double distance, require
       VizPose((x: p.pose.position.x, y: -drop, z: p.pose.position.z), vizFixtureRotation(turnDeg, standing: vizIsStanding(p.pose.rotation))),
       VizAttachment(a.structureId, a.mountId, math.max(0, distance)),
       p.calibration,
+      tier: p.tier,
     ),
   });
 }
@@ -597,7 +647,10 @@ VizRig vizFromGizmo(VizVenue v, VizRig rig, VizMemberId id, VizPose world, {Stri
       final d = math.min(bar.length, math.max(0.0, distanceAlong));
       final at = vizMountPoint(v, parentId, bar.id, d);
       if (at != null) {
-        return _rigWith(rig, {...rig.placements, id: VizPlacement(id.member, vizRelative(at, world), VizAttachment(parentId, bar.id, d), null)});
+        return _rigWith(rig, {
+          ...rig.placements,
+          id: VizPlacement(id.member, vizRelative(at, world), VizAttachment(parentId, bar.id, d), null, tier: rig.placements[id]?.tier),
+        });
       }
     }
   }
@@ -619,24 +672,47 @@ Json vizPreviewEnvelope(Json base, VizVenue v, VizRig? rig) {
     final id = (fixtureId: f.str('fixtureId'), member: f.integerOrNull('member') ?? 0);
     final p = rig?.placements[id];
     final world = p == null ? null : vizPlacementWorld(v, p);
-    fixtures.add(world == null ? f : {...f, ...world.toJson(), 'placement': 'placed'});
+    if (world == null) {
+      fixtures.add(f);
+    } else {
+      final next = <String, Object?>{...f, ...world.toJson(), 'placement': 'placed'};
+      if (p?.tier case final tier? when tier.isNotEmpty) {
+        next['tier'] = tier;
+      } else {
+        next.remove('tier');
+      }
+      fixtures.add(next);
+    }
   }
-  return {
-    ...base,
-    'scene': {
-      ...s,
-      'venueId': v.id,
-      'rigId': rig?.id,
-      'name': v.name,
-      'room': v.room.toJson(),
-      'structures': [
-        for (final st in v.structures)
-          if (vizStructureWorld(v, st.id) case final w?) st.worldJson(w),
-      ],
-      'fixtures': fixtures,
-      'objects': [for (final object in v.objects) object.toJson()],
-      'focusPoints': [for (final f in v.focusPoints) f.toJson()],
-      'cameras': [for (final c in v.cameras) c.toJson()],
-    },
+  final hasAnyTierTag =
+      v.tiers.isNotEmpty ||
+      v.structures.any((st) => st.tier != null && st.tier!.isNotEmpty) ||
+      v.objects.any((o) => o.tier != null && o.tier!.isNotEmpty) ||
+      (rig?.placements.values.any((p) => p.tier != null && p.tier!.isNotEmpty) ?? false);
+  final nextScene = <String, Object?>{
+    ...s,
+    'venueId': v.id,
+    'rigId': rig?.id,
+    'name': v.name,
+    'room': v.room.toJson(),
+    'structures': [
+      for (final st in v.structures)
+        if (vizStructureWorld(v, st.id) case final w?) st.worldJson(w),
+    ],
+    'fixtures': fixtures,
+    'objects': [for (final object in v.objects) object.toJson()],
+    'focusPoints': [for (final f in v.focusPoints) f.toJson()],
+    'cameras': [for (final c in v.cameras) c.toJson()],
   };
+  if (v.floorPlan case final fp?) {
+    nextScene['floorPlan'] = fp.sceneJson();
+  } else {
+    nextScene.remove('floorPlan');
+  }
+  if (hasAnyTierTag) {
+    nextScene['tiers'] = [for (final tier in v.effectiveTiers) tier.toJson()];
+  } else {
+    nextScene.remove('tiers');
+  }
+  return {...base, 'scene': nextScene};
 }

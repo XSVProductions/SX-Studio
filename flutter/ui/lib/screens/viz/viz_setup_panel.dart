@@ -53,6 +53,8 @@ extension _SetupPanel on _VizScreenState {
           ),
           Text('Length runs from the back of the room to the stage.', style: TextStyle(color: Sx.dim, fontSize: 11.5)),
           gap,
+          ..._floorPlanPanel(v),
+          gap,
           Wrap(
             spacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -67,6 +69,8 @@ extension _SetupPanel on _VizScreenState {
           for (final t in trusses) ..._trussRows(v, t),
           gap,
           ..._objectsPanel(v),
+          gap,
+          ..._tiersPanel(v),
           if (picked.isNotEmpty && bars.isNotEmpty) ...[gap, ..._hangForm(v, bars, picked)],
           if (picked.length == 1) ...[gap, ..._placeForm(v, picked.single)],
           if (picked.isEmpty) ...[gap, Text('Pick fixtures in the list or the view to hang them on a truss or set where they are.', style: Sx.sub)],
@@ -132,11 +136,36 @@ extension _SetupPanel on _VizScreenState {
     if (!upright) _set(() => _hangTruss ??= id);
   }
 
-  void _changeTruss(VizStructure t, {String? name, double? length, double? height, double? x, double? z, double? turn, double? tilt, bool? upright}) {
+  void _changeTruss(
+    VizStructure t, {
+    String? name,
+    double? length,
+    double? height,
+    double? x,
+    double? z,
+    double? turn,
+    double? tilt,
+    bool? upright,
+    String? tier,
+    bool clearTier = false,
+  }) {
     _edit(
       (v) => vizPutTruss(
         v,
-        vizEditTruss(v, vizStructure(v, t.id) ?? t, name: name, length: length, height: height, x: x, z: z, turn: turn, tilt: tilt, upright: upright),
+        vizEditTruss(
+          v,
+          vizStructure(v, t.id) ?? t,
+          name: name,
+          length: length,
+          height: height,
+          x: x,
+          z: z,
+          turn: turn,
+          tilt: tilt,
+          upright: upright,
+          tier: tier,
+          clearTier: clearTier,
+        ),
       ),
     );
   }
@@ -229,6 +258,11 @@ extension _SetupPanel on _VizScreenState {
                 deg: angles.tilt,
                 limit: 89,
                 onCommit: (d) => _changeTruss(t, tilt: d),
+              ),
+              _tierPicker(
+                v,
+                value: t.tier,
+                onPick: (tier) => _changeTruss(t, tier: tier, clearTier: tier == null),
               ),
               Text('Left and front positions are measured from the room centre.', style: TextStyle(color: Sx.dim, fontSize: 11.5)),
               const SizedBox(height: 6),
@@ -358,6 +392,7 @@ extension _SetupPanel on _VizScreenState {
           deg: turn,
           onCommit: (d) => hung(deg: d),
         ),
+        _tierPicker(v, value: p.tier, onPick: (tier) => _editRig((v, r) => vizSetPlacementTier(r, f.id, tier))),
         const SizedBox(height: 6),
         Wrap(
           spacing: 8,
@@ -399,6 +434,7 @@ extension _SetupPanel on _VizScreenState {
           onChanged: (b) => at(stand: b),
         ),
       ),
+      _tierPicker(v, value: p.tier, onPick: (tier) => _editRig((v, r) => vizSetPlacementTier(r, f.id, tier))),
       Align(alignment: Alignment.centerLeft, child: forget),
     ];
   }

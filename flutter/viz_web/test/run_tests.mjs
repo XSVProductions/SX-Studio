@@ -2690,7 +2690,7 @@ runTest('Perf draw-call batching: mergeStaticGeometries, FixtureRig instancing, 
     {},
     {
       get: (_t, prop) => {
-        if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
         return () => {};
       },
     }
@@ -2873,7 +2873,7 @@ runTest('Room polish: ceiling stays cool and excludes uplight/gobo light, banque
     {},
     {
       get: (_t, prop) => {
-        if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
         return () => {};
       },
     }
@@ -3693,6 +3693,358 @@ runTest('F3.2 binary pixel tail round-trip, validation, and multi-cell 3D Fixtur
   assert.ok(list[0].pixelMaterials[1].color.r < 0.1);
   assert.ok(list[0].pixelMaterials[2].color.b > 1.5);
   rig.dispose();
+});
+
+runTest('F4.1 protocol and bridge validate floorplan.set, floorplan.calibrate, and safe URLs', () => {
+  const sampleUrl = '/viz/floorplans/0123456789abcdef0123456789abcdef.png';
+  assert.equal(protocol.isSafeFloorPlanUrl(sampleUrl), true);
+  assert.equal(protocol.isSafeFloorPlanUrl('data:image/png;base64,AAAA'), true);
+  assert.equal(protocol.isSafeFloorPlanUrl('data:image/jpeg;base64,AAAA'), true);
+  assert.equal(protocol.isSafeFloorPlanUrl('data:image/webp;base64,AAAA'), true);
+  assert.equal(protocol.isSafeFloorPlanUrl('https://evil.example/plan.png'), false);
+  assert.equal(protocol.isSafeFloorPlanUrl('/viz/floorplans/../secret.png'), false);
+  assert.equal(protocol.isSafeFloorPlanUrl('data:image/svg+xml;base64,AAAA'), false);
+
+  const scaled = protocol.scaleFloorPlanFromDistance(10, 20, 2, 5);
+  assert.ok(scaled);
+  assert.ok(Math.abs(scaled.widthM - 25) < 1e-6);
+  assert.ok(Math.abs(scaled.lengthM - 50) < 1e-6);
+
+  const validSet = bridge.validateInboundMessage({
+    type: 'floorplan.set',
+    floorPlan: {
+      imageRef: '0123456789abcdef0123456789abcdef.png',
+      url: sampleUrl,
+      name: 'Ballroom',
+      widthM: 18,
+      lengthM: 24,
+      offsetX: 1.25,
+      offsetZ: -0.75,
+      rotationDeg: 90,
+      opacity: 2.0,
+      visible: true,
+      showInPresentation: false,
+    },
+  });
+  assert.ok(validSet);
+  assert.equal(validSet.type, 'floorplan.set');
+  assert.equal(validSet.floorPlan.opacity, 1);
+  assert.equal(validSet.floorPlan.rotationDeg, 90);
+  assert.equal(validSet.floorPlan.showInPresentation, false);
+
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'floorplan.set', floorPlan: null }), {
+    type: 'floorplan.set',
+    floorPlan: null,
+  });
+  assert.equal(
+    bridge.validateInboundMessage({
+      type: 'floorplan.set',
+      floorPlan: { url: 'https://evil.example/a.png', widthM: 10, lengthM: 10 },
+    }),
+    null
+  );
+
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'floorplan.calibrate', active: true }), {
+    type: 'floorplan.calibrate',
+    active: true,
+  });
+  assert.equal(bridge.validateInboundMessage({ type: 'floorplan.calibrate', active: 'yes' }), null);
+
+  // Scene envelope preserves floorPlan, tiers, and item tier when present, and omits when absent
+  const legacyEnv = {
+    type: 'scene',
+    version: 1,
+    generation: 1,
+    patchRevision: 1,
+    sceneRevision: 1,
+    scene: {
+      name: 'Legacy',
+      room: { width: 12, length: 16, height: 4, danceFloorWidth: 6, danceFloorLength: 6 },
+      structures: [],
+      fixtures: [],
+      models: [],
+    },
+  };
+  const adaptedLegacy = protocol.adaptSceneEnvelope(legacyEnv);
+  assert.equal(adaptedLegacy.floorPlan, undefined);
+  assert.equal(adaptedLegacy.tiers, undefined);
+
+  const f4Env = {
+    ...legacyEnv,
+    scene: {
+      ...legacyEnv.scene,
+      floorPlan: {
+        imageRef: '0123456789abcdef0123456789abcdef.png',
+        url: sampleUrl,
+        name: 'Ballroom',
+        widthM: 12,
+        lengthM: 16,
+        offsetX: 0,
+        offsetZ: 0,
+        rotationDeg: 0,
+        opacity: 0.65,
+        visible: true,
+        showInPresentation: false,
+      },
+      tiers: [
+        { id: 'base', name: 'Base' },
+        { id: 'gold', name: 'Gold' },
+        { id: 'platinum', name: 'Platinum' },
+      ],
+      structures: [
+        {
+          id: 't-gold',
+          name: 'Gold Truss',
+          kind: 'truss',
+          position: [0, 3.5, 0],
+          rotation: [0, 0, 0, 1],
+          size: [4, 0.3, 0.3],
+          tier: 'gold',
+        },
+      ],
+      fixtures: [
+        {
+          fixtureId: 'fx-plat',
+          member: 0,
+          name: 'Spot',
+          modelId: 'm1',
+          address: 1,
+          groups: [],
+          position: [0, 3, 0],
+          rotation: [0, 0, 0, 1],
+          tier: 'platinum',
+        },
+      ],
+      objects: [
+        {
+          id: 'obj-gold',
+          name: 'LED Wall',
+          modelRef: 'led_wall',
+          position: [0, 0, 3],
+          rotation: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+          tier: 'gold',
+        },
+      ],
+    },
+  };
+  const adaptedF4 = protocol.adaptSceneEnvelope(f4Env);
+  assert.equal(adaptedF4.floorPlan?.url, sampleUrl);
+  assert.equal(adaptedF4.tiers?.length, 3);
+  assert.equal(adaptedF4.trusses[0].tier, 'gold');
+  assert.equal(adaptedF4.fixtures[0].tier, 'platinum');
+  assert.equal(adaptedF4.objects?.[0].tier, 'gold');
+});
+
+runTest('F4.1 VenueScene floor-plan underlay works on Lite tier and hides in Presentation mode by default', () => {
+  const prevDoc = globalThis.document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+    createElementNS: () => ({ addEventListener() {}, removeEventListener() {} }),
+  };
+  try {
+    const baseSpec = mockMod.createMockVenueSpec();
+    const venue = new venueSceneMod.VenueScene(
+      {
+        ...baseSpec,
+        floorPlan: {
+          imageRef: '0123456789abcdef0123456789abcdef.png',
+          url: '/viz/floorplans/0123456789abcdef0123456789abcdef.png',
+          name: 'Ballroom',
+          widthM: 16,
+          lengthM: 22,
+          offsetX: 1.5,
+          offsetZ: -2.0,
+          rotationDeg: 90,
+          opacity: 0.55,
+          visible: true,
+          showInPresentation: false,
+        },
+      },
+      'lite'
+    );
+    assert.equal(venue.isFloorPlanVisible(), true);
+    assert.equal(venue.getFloorPlanSpec()?.rotationDeg, 90);
+
+    // Presentation mode hides floor plan unless toggled on
+    venue.setFloorPlanPresentationMode(true);
+    assert.equal(venue.isFloorPlanVisible(), false);
+
+    // Toggling showInPresentation on makes it visible in Presentation mode
+    venue.setFloorPlan({
+      ...venue.getFloorPlanSpec(),
+      showInPresentation: true,
+    });
+    assert.equal(venue.isFloorPlanVisible(), true);
+
+    // Exiting Presentation mode keeps it visible; clearing removes it
+    venue.setFloorPlanPresentationMode(false);
+    assert.equal(venue.isFloorPlanVisible(), true);
+    venue.setFloorPlan(null);
+    assert.equal(venue.isFloorPlanVisible(), false);
+    venue.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDoc;
+    }
+  }
+});
+
+runTest('F4.2 package tiers cumulative visibility across VenueScene, FixtureRig, and VenueObjects', () => {
+  const tiers = [
+    { id: 'base', name: 'Base' },
+    { id: 'gold', name: 'Gold' },
+    { id: 'platinum', name: 'Platinum' },
+  ];
+
+  // Pure cumulative visibility checks
+  assert.equal(protocol.isVisibleInPackageTier(undefined, 'base', tiers), true);
+  assert.equal(protocol.isVisibleInPackageTier('base', 'base', tiers), true);
+  assert.equal(protocol.isVisibleInPackageTier('gold', 'base', tiers), false);
+  assert.equal(protocol.isVisibleInPackageTier('gold', 'gold', tiers), true);
+  assert.equal(protocol.isVisibleInPackageTier('gold', 'platinum', tiers), true);
+  assert.equal(protocol.isVisibleInPackageTier('platinum', 'gold', tiers), false);
+  assert.equal(protocol.isVisibleInPackageTier('platinum', 'platinum', tiers), true);
+  assert.equal(protocol.isVisibleInPackageTier('platinum', null, tiers), true);
+
+  // Bridge validation for view.packageTier
+  const validTier = bridge.validateInboundMessage({
+    type: 'view.packageTier',
+    tierId: 'gold',
+    tiers,
+  });
+  assert.deepEqual(validTier, { type: 'view.packageTier', tierId: 'gold', tiers });
+  assert.deepEqual(bridge.validateInboundMessage({ type: 'view.packageTier', tierId: null }), {
+    type: 'view.packageTier',
+    tierId: null,
+  });
+  assert.equal(bridge.validateInboundMessage({ type: 'view.packageTier', tierId: '<bad>' }), null);
+
+  const prevDoc = globalThis.document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+    }
+  );
+  globalThis.document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+    createElementNS: () => ({ addEventListener() {}, removeEventListener() {} }),
+  };
+  try {
+    const baseSpec = mockMod.createMockVenueSpec();
+    const venue = new venueSceneMod.VenueScene(
+      {
+        ...baseSpec,
+        tiers,
+        trusses: [
+          { id: 't-base', name: 'Base Truss', position: [0, 3.5, 2], length: 4, orientation: 'x', size: 0.3 },
+          { id: 't-gold', name: 'Gold Truss', position: [0, 3.5, 0], length: 4, orientation: 'x', size: 0.3, tier: 'gold' },
+          { id: 't-plat', name: 'Plat Truss', position: [0, 3.5, -2], length: 4, orientation: 'x', size: 0.3, tier: 'platinum' },
+        ],
+      },
+      'lite'
+    );
+
+    const rig = new rigMod.FixtureRig();
+    const baseFxSpec = {
+      category: 'wash_par',
+      position: [0, 3, 0],
+      rotation: [0, 0, 0, 1],
+      mount: 'world',
+      panRangeDeg: 0,
+      tiltRangeDeg: 0,
+      minBeamDeg: 25,
+      maxBeamDeg: 25,
+      maxFlux: 10,
+      rangeM: 12,
+      castsShadow: false,
+      throwsLight: true,
+    };
+    rig.loadFixtures([
+      { ...baseFxSpec, fixtureId: 'fx-base', member: 0, name: 'Base Par' },
+      { ...baseFxSpec, fixtureId: 'fx-gold', member: 0, name: 'Gold Par', tier: 'gold' },
+      { ...baseFxSpec, fixtureId: 'fx-plat', member: 0, name: 'Plat Par', tier: 'platinum' },
+    ]);
+
+    const objs = new venueObjectsMod.VenueObjectsManager({
+      onPatchMaterials: () => {},
+      onContentChanged: () => {},
+    });
+    const bounds = { minX: -8, maxX: 8, minY: 0, maxY: 4.5, minZ: -10, maxZ: 10 };
+    objs.loadObjects(
+      [
+        { id: 'o-base', name: 'DJ Booth', modelRef: 'dj_booth', position: [0, 0, 4], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true },
+        { id: 'o-gold', name: 'Table', modelRef: 'banquet_table_round', position: [-2, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true, tier: 'gold' },
+        { id: 'o-plat', name: 'LED Wall', modelRef: 'led_wall', position: [0, 0, 5], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true, tier: 'platinum' },
+      ],
+      'lite',
+      bounds
+    );
+
+    const findTruss = (id) => venue.getStructureTarget(id);
+    const findFx = (id) => rig.fixtures.find((f) => f.spec.fixtureId === id);
+
+    // Base tier: only Base visible
+    venue.setPackageTierVisibility('base', tiers);
+    rig.setPackageTierVisibility('base', tiers);
+    objs.setPackageTierVisibility('base', tiers);
+    assert.equal(findTruss('t-base')?.group.visible, true);
+    assert.equal(findTruss('t-gold')?.group.visible, false);
+    assert.equal(findTruss('t-plat')?.group.visible, false);
+    assert.equal(findFx('fx-base')?.root.visible, true);
+    assert.equal(findFx('fx-gold')?.root.visible, false);
+    assert.equal(findFx('fx-plat')?.root.visible, false);
+    assert.equal(objs.getObjectTarget('o-base')?.group.visible, true);
+    assert.equal(objs.getObjectTarget('o-gold')?.group.visible, false);
+    assert.equal(objs.getObjectTarget('o-plat')?.group.visible, false);
+
+    // Gold tier: Base + Gold visible, Platinum hidden
+    venue.setPackageTierVisibility('gold', tiers);
+    rig.setPackageTierVisibility('gold', tiers);
+    objs.setPackageTierVisibility('gold', tiers);
+    assert.equal(findTruss('t-base')?.group.visible, true);
+    assert.equal(findTruss('t-gold')?.group.visible, true);
+    assert.equal(findTruss('t-plat')?.group.visible, false);
+    assert.equal(findFx('fx-base')?.root.visible, true);
+    assert.equal(findFx('fx-gold')?.root.visible, true);
+    assert.equal(findFx('fx-plat')?.root.visible, false);
+    assert.equal(objs.getObjectTarget('o-base')?.group.visible, true);
+    assert.equal(objs.getObjectTarget('o-gold')?.group.visible, true);
+    assert.equal(objs.getObjectTarget('o-plat')?.group.visible, false);
+
+    // Platinum tier: all visible
+    venue.setPackageTierVisibility('platinum', tiers);
+    rig.setPackageTierVisibility('platinum', tiers);
+    objs.setPackageTierVisibility('platinum', tiers);
+    assert.equal(findTruss('t-plat')?.group.visible, true);
+    assert.equal(findFx('fx-plat')?.root.visible, true);
+    assert.equal(objs.getObjectTarget('o-plat')?.group.visible, true);
+
+    venue.dispose();
+    rig.dispose();
+    objs.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDoc;
+    }
+  }
 });
 
 console.log(`\nTests finished: ${passed} passed, ${failed} failed`);

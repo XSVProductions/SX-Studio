@@ -12,7 +12,7 @@ const roomW = 896, roomD = 592;
 /// and its picked ring, inside the box.
 ({double k, double rad, double pad}) roomGridFit(double width) {
   final double rad = math.max(9.0, 13 * math.min(1.0, width / roomW * 1.6));
-  final pad = rad + 7;
+  final pad = rad + 9;
   return (k: math.max(0.0, width - 2 * pad) / roomW, rad: rad, pad: pad);
 }
 
@@ -105,21 +105,22 @@ class _GridPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final f = roomGridFit(size.width);
     final k = f.k, rad = f.rad;
-    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)), Paint()..color = Sx.well);
-    // the room itself, inset so a head on its edge stays in the box
-    final room = Rect.fromLTWH(f.pad, f.pad, roomW * k, roomD * k);
-    Offset at(int x, int y) => room.topLeft + Offset(x * k, y * k);
+    // The grid's border is the whole box. Head centres sit inset by pad, so
+    // a head on the room's edge or corner is drawn fully inside the border.
+    final box = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8));
+    canvas.drawRRect(box, Paint()..color = Sx.well);
+    Offset at(int x, int y) => Offset(f.pad + x * k, f.pad + y * k);
     final line = Paint()
       ..color = Sx.line
       ..strokeWidth = 1;
     for (var x = 64; x < roomW; x += 64) {
-      canvas.drawLine(at(x, 0), at(x, roomD), line);
+      canvas.drawLine(Offset(at(x, 0).dx, 0), Offset(at(x, 0).dx, size.height), line);
     }
     for (var y = 64; y < roomD; y += 64) {
-      canvas.drawLine(at(0, y), at(roomW, y), line);
+      canvas.drawLine(Offset(0, at(0, y).dy), Offset(size.width, at(0, y).dy), line);
     }
-    canvas.drawRect(
-      room,
+    canvas.drawRRect(
+      box.deflate(.5),
       Paint()
         ..color = Sx.line2
         ..style = PaintingStyle.stroke,

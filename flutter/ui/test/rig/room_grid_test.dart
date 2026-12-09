@@ -9,8 +9,8 @@ void main() {
       final box = Rect.fromLTWH(0, 0, width, roomD * f.k + 2 * f.pad);
       for (final (x, y) in [(0, 0), (roomW, 0), (0, roomD), (roomW, roomD)]) {
         final c = roomGridAt(box, x, y);
-        // the picked ring is rad + 4 out, drawn 2 wide
-        final ring = Rect.fromCircle(center: c, radius: f.rad + 5);
+        // the picked ring is rad + 4 out, drawn 2 wide, with a gap to the border
+        final ring = Rect.fromCircle(center: c, radius: f.rad + 7);
         expect(box.contains(ring.topLeft) && box.contains(ring.bottomRight - const Offset(.01, .01)), isTrue, reason: 'width $width, $x,$y');
       }
     }

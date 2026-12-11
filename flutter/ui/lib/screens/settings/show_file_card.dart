@@ -197,10 +197,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
             ),
           if (i != null) ...[
             const SizedBox(height: 10),
-            _playCopy.wrap(
-              LinkCheck('Play the SX Player from the show file', value: i.play, onChanged: _busy ? null : (v) => _run((c) => c.showFileSave(v))),
-              touch: true,
-            ),
+            _playCopy.wrap(LinkCheck('Play the SX Player from the show file', value: i.play, onChanged: _busy ? null : (v) => _run((c) => c.showFileSave(v)))),
             _line(i.play ? 'On, the default. Turn it off to play from the ShowXpress files instead.' : 'Off. The SX Player plays from the ShowXpress files.'),
             _line(
               i.built.isEmpty
@@ -210,7 +207,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
                         '${i.stale && !i.master ? ' A ShowXpress file changed since, so it is made again when the player starts.' : ''}',
             ),
             const SizedBox(height: 10),
-            _masterCopy.wrap(LinkCheck('Keep the show in the show file (master copy)', value: i.master, onChanged: _busy ? null : _master), touch: true),
+            _masterCopy.wrap(LinkCheck('Keep the show in the show file (master copy)', value: i.master, onChanged: _busy ? null : _master)),
             _line(
               i.master
                   ? "On. The show file in the show folder is the show. SX Studio's saves go into it and into the ShowXpress files."

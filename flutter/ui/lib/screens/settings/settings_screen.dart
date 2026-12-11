@@ -366,7 +366,6 @@ class _SxCardState extends State<_SxCard> {
                 if (mounted) setState(() => _error = err);
               },
             ),
-            touch: true,
           ),
           const SizedBox(height: 12),
           Wrap(

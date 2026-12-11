@@ -322,7 +322,7 @@ extension _SetupPanel on _VizScreenState {
             const ControlTip(
               'Right to left',
               'Reverse the order of the fixtures along this truss.',
-            ).wrap(MiniButton('Right to left', on: _hangReverse, onPressed: () => _set(() => _hangReverse = !_hangReverse)), touch: true),
+            ).wrap(MiniButton('Right to left', on: _hangReverse, onPressed: () => _set(() => _hangReverse = !_hangReverse))),
         ],
       ),
       const SizedBox(height: 8),
@@ -361,7 +361,7 @@ extension _SetupPanel on _VizScreenState {
     final forget = const ControlTip(
       'Back to rough spot',
       'Clear the saved placement so the fixture returns to its default spot.',
-    ).wrap(MiniButton('Back to rough spot', onPressed: () => _editRig((v, r) => vizUnplace(r, f.id))), touch: true);
+    ).wrap(MiniButton('Back to rough spot', onPressed: () => _editRig((v, r) => vizUnplace(r, f.id))));
     if (a != null) {
       final t = vizStructure(v, a.structureId);
       final mount = t?.mounts.where((m) => m.id == a.mountId).firstOrNull;

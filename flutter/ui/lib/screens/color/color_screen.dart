@@ -8,6 +8,8 @@ import '../../theme.dart';
 import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
 import '../rig/hover.dart';
+import '../rig/control_help.dart';
+import '../remote/remote_row.dart' show askSx;
 import 'color_wheel.dart';
 import 'on_the_lights.dart';
 
@@ -112,16 +114,21 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   final _name = TextEditingController();
   final _hexField = TextEditingController();
   final _hexFocus = FocusNode();
+  static final _hexPattern = RegExp(r'^[0-9a-fA-F]{6}$');
+  String get _hexInput => _hexField.text.trim().replaceFirst(RegExp(r'^#'), '');
+  bool get _hexInvalid => (_hexInput.isNotEmpty || _hex.isNotEmpty) && !_hexPattern.hasMatch(_hexInput);
 
   /// The color on the real lights while it is picked.
-  late final OnTheLights _lights = OnTheLights(AppScope.read(context), raw: false, frame: () => colorFrame(_data!, _lights.info?.heads ?? const [], _hex));
+  late final OnTheLights _lights = OnTheLights(
+    AppScope.read(context),
+    tab: 'color',
+    raw: false,
+    frame: () => colorFrame(_data!, _lights.info?.heads ?? const [], _hex),
+  );
 
   @override
   void initState() {
     super.initState();
-    _hexFocus.addListener(() {
-      if (!_hexFocus.hasFocus) _typedHex();
-    });
     _lights.addListener(_relight);
     _load();
   }
@@ -135,6 +142,11 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
     _hexFocus.dispose();
     _lights.dispose();
     super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_dirty && !await askSx(context, 'Refresh the saved colour?', 'Your unsaved colour will be replaced.', 'Discard and refresh')) return;
+    if (mounted) await _load();
   }
 
   Future<void> _load() async {
@@ -160,7 +172,9 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
 
   /// The queue saved a color into the show: read it again (the old `reloadAll`).
   @override
-  void onQueueRan() => _load();
+  void onQueueRan() {
+    if (!_dirty) _load();
+  }
 
   /// ShowXpress closed: read again unless a color is picked and not saved
   /// (`if(CL&&!clDirty())loadColor()`).
@@ -171,7 +185,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
 
   bool get _dirty {
     final d = _data;
-    return d != null && _hex.isNotEmpty && (_hex != d.hex || _name.text.trim() != d.name);
+    return d != null && (_hexInvalid || _hex != d.hex || _name.text.trim() != d.name);
   }
 
   /// After every change: marks the tab and sends the color to the lights when they are on.
@@ -197,6 +211,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   /// Saving needs ShowXpress closed and the interface free: the preview ends
   /// first, and ShowXpress opens again after when the box was ticked.
   Future<void> _save() async {
+    if (_hexInvalid || _hex.isEmpty) return;
     final app = AppScope.read(context);
     final reo = _lights.on && _lights.reopen;
     await _lights.stop(reopen: false);
@@ -219,7 +234,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
     _hex = hex.toLowerCase();
     if (!keepName) _name.text = name;
     _bright = _hex.isEmpty ? 100 : math.max(10, jsRound(hexToHsv(_hex).$3 * 100));
-    if (!_hexFocus.hasFocus) _hexField.text = _hex.isEmpty ? '' : '#$_hex';
+    _hexField.text = _hex.isEmpty ? '' : '#$_hex';
   }
 
   void _set(String hex, {String name = ''}) {
@@ -228,19 +243,19 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   }
 
   void _typedHex() {
-    final v = _hexField.text.trim().replaceFirst(RegExp('^#'), '');
-    if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(v)) {
-      _set(v);
-    } else {
-      setState(() => _hexField.text = _hex.isEmpty ? '' : '#$_hex');
-    }
+    setState(() {
+      if (_hexPattern.hasMatch(_hexInput)) {
+        _hex = _hexInput.toLowerCase();
+        _bright = math.max(10, jsRound(hexToHsv(_hex).$3 * 100));
+      }
+    });
+    _markDirty();
   }
 
   void _wheel(double h, double s) {
     setState(() {
       _hex = hsvToHex(h, s, _bright / 100);
-      _name.text = '';
-      if (!_hexFocus.hasFocus) _hexField.text = '#$_hex';
+      _hexField.text = '#$_hex';
     });
     _markDirty();
   }
@@ -251,7 +266,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
       if (_hex.isNotEmpty) {
         final (h, s, _) = hexToHsv(_hex);
         _hex = hsvToHex(h, s, _bright / 100);
-        if (!_hexFocus.hasFocus) _hexField.text = '#$_hex';
+        _hexField.text = '#$_hex';
       }
     });
     _markDirty();
@@ -270,6 +285,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
     final d = _data;
     if (d == null) return '';
     if (app.sxBlocks) return 'ShowXpress is open. This is queued and done as soon as you save and close ShowXpress.';
+    if (_hexInvalid) return 'Enter six hex digits to save the colour.';
     if (_hex.isEmpty) return 'Pick a colour.';
     if (!_dirty) return "This is tonight's colour already.";
     final miss = [for (final b in d.buttons.where((b) => !b.there)) b.page];
@@ -286,7 +302,13 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
         hint: _hint(app),
         actions: [
           TextButton(onPressed: dirty ? _undo : null, child: const Text('Undo')),
-          FilledButton(onPressed: dirty ? _save : null, child: const Text('Save')),
+          if (_lights.on)
+            OutlinedButton(
+              style: sxDangerStyle(),
+              onPressed: () => _lights.stop(reopen: _lights.reopen, context: context),
+              child: const Text('Stop preview'),
+            ),
+          FilledButton(onPressed: dirty && !_hexInvalid && _hex.isNotEmpty ? _save : null, child: const Text('Save')),
         ],
       ),
       children: [
@@ -314,7 +336,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
                             SizedBox(width: 300, child: _result(d)),
                           ],
                         )
-                      : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_pickers(), const SizedBox(height: 22), _result(d)]),
+                      : _pickers(result: _result(d)),
                 ),
             ],
           ),
@@ -327,13 +349,17 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
   /// full width and the rest goes under it, as on the old page.
   Widget _header(ColorPreview? d, bool dirty) {
     const title = "Tonight's color";
-    final sub =
-        'The decor colour for tonight. Saving makes two ${AppScope.of(context).standalone ? '' : 'ShowXpress '}buttons called TONIGHTS COLOR: on the MOVER COLORS page '
-        '(every mover on the nearest colour of its wheel, colour only, so it goes on top of any movement) and on the UPLIGHTS page '
-        '(the uplights in exactly this colour).';
+    const sub = 'Pick a colour for the uplights and movers.';
     final actions = [
+      const ControlHelp("Tonight's Color controls", [
+        ControlTip('Wheel colours', 'Uplights get the exact colour. Movers use the nearest colours on their wheels.'),
+        ControlTip('Save', 'Updates TONIGHTS COLOR on the MOVER COLORS and UPLIGHTS pages. The mover colour can play over a movement.'),
+      ]),
       if (d != null && (d.hex.isNotEmpty || _hex.isNotEmpty)) _StateTag(dirty: dirty),
-      OutlinedButton(onPressed: _load, child: const Text('Refresh')),
+      Tooltip(
+        message: 'Read the saved colour and fixture wheel colours',
+        child: OutlinedButton(onPressed: _refresh, child: const Text('Refresh')),
+      ),
     ];
     if (!sxPhone(context)) return SxHeader(title, sub: sub, actions: actions);
     return Column(
@@ -341,14 +367,15 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
       children: [
         SxHeader(title, sub: sub),
         const SizedBox(height: 10),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: actions),
+        Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: actions),
       ],
     );
   }
 
-  Widget _pickers() => Column(
+  Widget _pickers({Widget? result}) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      if (result != null) ...[const SizedBox(height: 10), result],
       const GroupLabel('Quick picks'),
       LayoutBuilder(
         builder: (context, c) {
@@ -391,9 +418,9 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
                     controller: _hexField,
                     focusNode: _hexFocus,
                     maxLength: 7,
-                    decoration: const InputDecoration(hintText: '#RRGGBB', counterText: ''),
+                    decoration: InputDecoration(hintText: '#RRGGBB', counterText: '', errorText: _hexInvalid ? 'Enter six hex digits' : null),
                     style: const TextStyle(fontSize: 13),
-                    onSubmitted: (_) => _typedHex(),
+                    onChanged: (_) => _typedHex(),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -402,7 +429,6 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
                   child: Text('Brightness  $_bright%', style: TextStyle(fontSize: 12.5, color: Sx.dim)),
                 ),
                 Slider(min: 10, max: 100, value: _bright.toDouble().clamp(10, 100), onChanged: _brightness),
-                Text('Tap or drag on the wheel. The uplights get exactly this colour, the movers only have their wheel colours.', style: Sx.sub),
               ],
             ),
           ),
@@ -447,25 +473,29 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          height: 120,
-          alignment: Alignment.bottomLeft,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: _hex.isEmpty ? Sx.well : hexColor(_hex),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Sx.line),
-          ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            // a dark label that reads on any picked colour, in both themes
-            decoration: BoxDecoration(color: Sx.isLight ? Sx.text.withValues(alpha: .7) : Sx.bg.withValues(alpha: .55), borderRadius: BorderRadius.circular(6)),
-            child: Text(
-              _hex.isEmpty ? 'pick a colour' : '#$_hex',
-              style: TextStyle(fontFamily: 'monospace', fontSize: 12, color: Sx.isLight ? Sx.bg : Sx.text),
+        if (_hex.isNotEmpty)
+          Container(
+            height: sxPhone(context) ? 38 : 80,
+            alignment: Alignment.bottomLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: _hex.isEmpty ? Sx.well : hexColor(_hex),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Sx.line),
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              // a dark label that reads on any picked colour, in both themes
+              decoration: BoxDecoration(
+                color: Sx.isLight ? Sx.text.withValues(alpha: .7) : Sx.bg.withValues(alpha: .55),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                _hex.isEmpty ? 'pick a colour' : '#$_hex',
+                style: TextStyle(fontFamily: 'monospace', fontSize: 12, color: Sx.isLight ? Sx.bg : Sx.text),
+              ),
             ),
           ),
-        ),
         const SizedBox(height: 10),
         TextField(
           key: const Key('color-name'),
@@ -479,8 +509,11 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
           },
         ),
         const SizedBox(height: 8),
-        row('140 movers', wheelRow(n140)),
-        row('251 movers', wheelRow(n251)),
+        if (_hex.isNotEmpty) ...[
+          Text('Movers: nearest wheel colours', style: Sx.sub),
+          if (n140 != null) row('140 movers', wheelRow(n140)),
+          if (n251 != null) row('251 movers', wheelRow(n251)),
+        ],
         row(
           'Uplights',
           Column(
@@ -494,7 +527,12 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
               ),
               if (d.washes.isNotEmpty)
                 Text(
-                  d.washes.join(', '),
+                  d.washes
+                      .map(
+                        (name) =>
+                            name.replaceAll(RegExp(r'\(\d+\s*ch\s*\)', caseSensitive: false), '').replaceAllMapped(RegExp(r'(?<=[a-z])(?=[A-Z])'), (_) => ' '),
+                      )
+                      .join(', '),
                   style: TextStyle(fontSize: 11.5, color: Sx.dim, fontWeight: FontWeight.w400),
                 ),
             ],
@@ -521,7 +559,7 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
           HoverTip(
             message: 'Preview this colour on the rig before saving.',
             child: OutlinedButton.icon(
-              onPressed: _lights.busy.isEmpty ? _lightsOn : null,
+              onPressed: _lights.busy.isEmpty && !_hexInvalid && _hex.isNotEmpty ? _lightsOn : null,
               icon: const Icon(Icons.lightbulb_outline, size: 17),
               label: const Text('Show it on the lights'),
             ),
@@ -583,7 +621,7 @@ class _LiveBox extends StatelessWidget {
             ],
           ),
           ReopenBox(lights),
-          Text('ShowXpress is closed while this is on. Movers go to the dance-floor center on their nearest wheel colour.', style: TextStyle(color: Sx.dim)),
+          Text('Movers aim at the dance floor centre and use their nearest wheel colour.', style: TextStyle(color: Sx.dim)),
         ],
       ),
     ),

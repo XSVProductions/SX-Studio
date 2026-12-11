@@ -39,7 +39,7 @@ void main() {
     final e = _edits()..tap(32);
     e.assign('RED');
     expect(e.pg.colors[32]?.on, 21, reason: 'the same button keeps its colours');
-    expect(e.selected, 33);
+    expect(e.selected, 34, reason: 'auto-advance skips an occupied pad');
     e.selected = 32;
     e.assign('SPIN');
     expect(e.pg.pads[32], 'SPIN');

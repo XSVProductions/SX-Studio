@@ -53,12 +53,29 @@ void main() {
     late _Safety gig;
     late CueControl cc;
     late NightControl night;
+    late List<String> buttons;
 
     setUp(() {
       tmp = Directory.systemTemp.createTempSync('sx_night_');
       pl = _Player();
       gig = _Safety();
-      cc = CueControl(show: () => throw ToolError('no show'), settingsFolder: tmp.path, player: () => pl, safety: () => gig, onNight: (fwd) => night.step(fwd));
+      buttons = ['RED', 'BLUE'];
+      cc = CueControl(
+        show: () => throw ToolError('no show'),
+        settingsFolder: tmp.path,
+        player: () => pl,
+        safety: () => gig,
+        onNight: (fwd) => night.step(fwd),
+        ownPages: () => [
+          PlayerPageSpec(
+            id: 'x1',
+            swap: false,
+            buttons: [
+              for (final title in buttons) PlayerButtonSpec(id: title, title: title, file: '$title.scex', fader: 0, bpm: false, flash: false, beats: 0),
+            ],
+          ),
+        ],
+      );
       night = NightControl(folder: () => tmp.path, cues: cc);
     });
     tearDown(() => tmp.deleteSync(recursive: true));
@@ -112,6 +129,24 @@ void main() {
       expect(result.at, -1);
       expect(result.playing, isTrue);
       expect(result.error, contains('SX Player did not accept the action'));
+    });
+
+    test('a moment with a missing button still becomes current, with the reason', () {
+      night.save([_red, _dance], const [], true);
+      buttons.remove('RED');
+      final result = night.step(true);
+      expect(result.current, _red);
+      expect(result.error, contains('There is no show button called RED'));
+    });
+
+    test('a broken previous moment does not block Next', () {
+      night.save([_red, _dance], const [], true);
+      night.go(0);
+      buttons.remove('RED');
+      final result = night.step(true);
+      expect(result.current, _dance);
+      expect(result.error, contains('Entrance: There is no show button called RED'));
+      expect((pl.sent.last as StackCommand).titles, ['BLUE']);
     });
 
     test('saves per project, reads back, and checks what it is given', () {

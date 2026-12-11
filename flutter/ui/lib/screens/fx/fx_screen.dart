@@ -345,7 +345,10 @@ class _FxScreenState extends State<FxScreen> {
                   if (i == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
                   if (i != null) _PlayerLine(playing: i.playing, on: on),
                   if (draft != null) ...[
-                    Text('Unsaved effect edit. Changed on another device.', style: Sx.sub.copyWith(color: Sx.amberText)),
+                    Text(
+                      _error.isEmpty ? 'Unsaved effect edit. Changed on another device.' : 'Unsaved effect edit.',
+                      style: Sx.sub.copyWith(color: Sx.amberText),
+                    ),
                     Wrap(
                       spacing: 8,
                       children: [

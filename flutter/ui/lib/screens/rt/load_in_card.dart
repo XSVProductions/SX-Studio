@@ -11,7 +11,10 @@ import '../aim/aim_scope_dialog.dart';
 /// Tonight's Rig (review, then queued while ShowXpress is open); dead heads
 /// can be parked. New in SX Studio.
 class LoadInCard extends StatefulWidget {
-  const LoadInCard({super.key});
+  const LoadInCard({super.key, this.transport});
+
+  /// Lets Rig Test pin End walk while the fixture map scrolls.
+  final ValueNotifier<({bool active, VoidCallback? end})>? transport;
 
   @override
   State<LoadInCard> createState() => _LoadInCardState();
@@ -47,7 +50,10 @@ class _LoadInCardState extends State<LoadInCard> {
     _reading = true;
     try {
       final info = await _client.loadIn();
-      if (mounted && action == _action) setState(() => _info = info);
+      if (mounted && action == _action) {
+        setState(() => _info = info);
+        _publishTransport();
+      }
     } on ApiException {
       // Keep End walk available based on the last confirmed walk state.
     } finally {
@@ -55,10 +61,18 @@ class _LoadInCardState extends State<LoadInCard> {
     }
   }
 
+  void _end() => _run(_client.loadInEnd);
+
+  void _publishTransport() {
+    final active = _info?.on == true;
+    widget.transport?.value = (active: active, end: active && !_busy ? _end : null);
+  }
+
   Future<void> _run(Future<LoadInInfo> Function() call) async {
     if (_busy) return;
     _action++;
     setState(() => _busy = true);
+    _publishTransport();
     try {
       final info = await call();
       if (mounted) {
@@ -70,7 +84,10 @@ class _LoadInCardState extends State<LoadInCard> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _publishTransport();
+      }
     }
   }
 
@@ -134,7 +151,7 @@ class _LoadInCardState extends State<LoadInCard> {
           SxHeader(
             'Load-in walk',
             sub: walking && h != null ? 'Head ${info!.at + 1} of ${info.heads.length}' : 'Light one fixture at a time and check its address and movement.',
-            actions: [if (walking) OutlinedButton(onPressed: _busy ? null : () => _run(() => _client.loadInEnd()), child: const Text('End walk'))],
+            actions: [if (walking && widget.transport == null) OutlinedButton(onPressed: _busy ? null : _end, child: const Text('End walk'))],
           ),
           const SizedBox(height: 10),
           if (walking && h != null) ...[

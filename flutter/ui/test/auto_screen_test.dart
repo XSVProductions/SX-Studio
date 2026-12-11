@@ -146,6 +146,19 @@ void main() {
     await _done(tester, app);
   });
 
+  testWidgets('starting a dirty Auto Show names the save and starts the saved draft', (tester) async {
+    final engine = _Engine();
+    final app = await _pump(tester, AutoScreen.new, engine);
+    await tester.enterText(find.widgetWithText(TextFormField, 'Circles'), 'Edited circles');
+    await tester.pumpAndSettle();
+    expect(find.text('Start Auto Show'), findsNothing);
+    await tester.tap(find.text('Save changes and start'));
+    await tester.pumpAndSettle();
+    expect(engine.posts.keys, ['/api/auto/save', '/api/auto/start']);
+    expect(app.dirtyTabs, isEmpty);
+    await _done(tester, app);
+  });
+
   testWidgets('Start plays the chosen look, then Next look sends next', (tester) async {
     final e = _Engine();
     final app = await _pump(tester, AutoScreen.new, e);

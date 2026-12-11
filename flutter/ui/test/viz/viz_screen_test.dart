@@ -525,6 +525,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('3D'), findsNothing);
+    await tap(tester, 'Simulation');
     await tap(tester, '4-view');
     expect(find.text('Top'), findsOneWidget);
     expect(find.text('Front'), findsOneWidget);
@@ -626,6 +627,7 @@ void main() {
     await webView.ready();
     await tester.pump();
 
+    await tap(tester, 'Simulation');
     await tap(tester, 'Blind');
     expect(find.textContaining('BLIND PREVIEW (NOT LIVE)'), findsOneWidget);
     expect(find.text('Back to Live'), findsOneWidget);
@@ -808,6 +810,7 @@ void main() {
     final phoneApp = await pump(tester, engine, size: const Size(390, 844));
     await webView.ready();
     await tester.pump();
+    await tap(tester, 'Capture');
     await tap(tester, 'Present');
     await tester.pumpAndSettle();
     expect(find.text('PRESENTATION'), findsOneWidget);

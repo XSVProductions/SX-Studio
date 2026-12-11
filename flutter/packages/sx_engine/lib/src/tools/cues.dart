@@ -29,6 +29,9 @@ const cueListMax = 40, cueMax = 200;
 /// Why Go and Back can't work without the player.
 const cuesNeedPlayer = 'Cues play on the SX Player only. Start it on the SX Player tab.';
 
+/// A player that was running could not accept a cue or hotkey command.
+const cuesPlayerRefused = 'SX Player did not accept the action. Check the player and try again.';
+
 /// The Cues tab's state and the link to the player.
 class CueControl implements PlayerCuesLink {
   CueControl({
@@ -130,6 +133,15 @@ class CueControl implements PlayerCuesLink {
           ],
         ),
     ];
+  }
+
+  /// Titles that are no longer on the show's board or on an SX Player page.
+  Iterable<String> missingButtons(Iterable<String> titles) {
+    final available = {
+      for (final page in _pages())
+        for (final title in page.titles) title.toLowerCase(),
+    };
+    return titles.where((title) => !available.contains(title.trim().toLowerCase()));
   }
 
   String _pagesKey = '-';
@@ -243,7 +255,7 @@ class CueControl implements PlayerCuesLink {
   void _send(PlayerCommand c) {
     final pl = player();
     if (pl == null || !pl.running) throw ToolError(cuesNeedPlayer);
-    if (!pl.send(c)) throw ToolError('SX Player did not accept the action. Check the player and try again.');
+    if (!pl.send(c)) throw ToolError(cuesPlayerRefused);
   }
 
   /// GO: the next cue of [list], or cue [n] (0-based).

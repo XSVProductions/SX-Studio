@@ -186,7 +186,16 @@ class StateTag extends StatelessWidget {
 /// A card's top row as the rig tabs have it: title and explanation, then the
 /// saved/unsaved pill and Refresh. On a phone the pill goes under the text.
 class RigHeader extends StatelessWidget {
-  const RigHeader(this.title, {super.key, this.sub, this.subText, this.dirty, required this.onRefresh, this.help});
+  const RigHeader(
+    this.title, {
+    super.key,
+    this.sub,
+    this.subText,
+    this.dirty,
+    required this.onRefresh,
+    this.help,
+    this.refreshTip = 'Read the saved show again',
+  });
 
   final String title;
   final String? sub;
@@ -198,6 +207,7 @@ class RigHeader extends StatelessWidget {
   final bool? dirty;
   final VoidCallback? onRefresh;
   final Widget? help;
+  final String refreshTip;
 
   @override
   Widget build(BuildContext context) {
@@ -210,7 +220,10 @@ class RigHeader extends StatelessWidget {
         subText ?? Text(sub ?? '', style: Sx.sub),
       ],
     );
-    final refresh = OutlinedButton.icon(onPressed: onRefresh, icon: const Icon(Icons.refresh, size: 17), label: const Text('Refresh'));
+    final refresh = Tooltip(
+      message: refreshTip,
+      child: OutlinedButton.icon(onPressed: onRefresh, icon: const Icon(Icons.refresh, size: 17), label: const Text('Refresh')),
+    );
     if (phone) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,

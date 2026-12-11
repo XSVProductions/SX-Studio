@@ -37,6 +37,8 @@ class _Apc40ScreenState extends State<Apc40Screen> {
   var _error = '';
   var _loading = true;
   Apc40Status? _status;
+  bool _autoAdvance = false;
+  final _assignment = GlobalKey();
 
   /// What the bar says for 5 s after a save, a fill or a move to another page.
   var _msg = '';
@@ -186,6 +188,11 @@ class _Apc40ScreenState extends State<Apc40Screen> {
   /// old page did. A finger doesn't, so the phone keyboard stays down.
   void _tap(int n, PointerDeviceKind kind) {
     _edit((e) => e.tap(n));
+    if (sxPhone(context) && _e!.selected >= 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_assignment.currentContext case final target?) Scrollable.ensureVisible(target);
+      });
+    }
     if (_e!.selected >= 0 && kind == PointerDeviceKind.mouse) _queryFocus.requestFocus();
   }
 
@@ -206,7 +213,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
         _syncName();
       });
       app.setDirty(_tab, _e!.dirty);
-      _say('Saved. The APC40 uses it straight away.');
+      _say(_status?.apc == 'ok' ? 'Saved. The APC40 is using this layout.' : 'APC40 layout saved on this device.');
     } on ApiException catch (x) {
       if (mounted) _say('Not saved: ${x.message.isEmpty ? 'unknown problem' : x.message}', failed: true);
     } finally {
@@ -249,8 +256,54 @@ class _Apc40ScreenState extends State<Apc40Screen> {
         }),
       ),
       (text: 'Use the show button colour', enabled: e.pg.colors.containsKey(n), go: () => _edit((e) => e.useButtonColour(n))),
+      (text: 'Move to page', enabled: t != null && e.layout.pages.length > 1, go: () => _moveToPage(e, n)),
       (text: 'Clear this pad', enabled: t != null, go: () => _edit((e) => e.clear(n, deselect: true))),
     ]);
+  }
+
+  Future<void> _moveToPage(Apc40Edits e, int pad) async {
+    final from = e.page;
+    final page = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Move pad to page'),
+        children: [
+          for (final (index, p) in e.layout.pages.indexed)
+            if (index != from)
+              SimpleDialogOption(
+                onPressed: p.pads.length >= 40 ? null : () => Navigator.pop(context, index),
+                child: Text(p.pads.length >= 40 ? '${p.name} (full)' : p.name),
+              ),
+        ],
+      ),
+    );
+    if (!mounted || page == null) return;
+    final target = e.layout.pages[page];
+    var position = pad;
+    if (target.pads.containsKey(position)) {
+      position = 32;
+      while (position >= 0 && target.pads.containsKey(position)) {
+        position = a4Next(position);
+      }
+    }
+    if (position < 0) return;
+    _edit((e) => e.move(from, pad, page, position));
+    _say('Moved to ${target.name}, ${a4Place(position)}.');
+  }
+
+  Future<void> _fill(String source, Apc40Edits e) async {
+    final count = e.fillCandidates(source).length;
+    final available = 40 - e.pg.pads.length;
+    final adds = count < available ? count : available;
+    if (adds == 0) {
+      _say(available == 0 ? 'This page has no empty pads.' : 'All available buttons from $source are already on this page.');
+      return;
+    }
+    final yes = await _ask('Add $adds ${adds == 1 ? 'button' : 'buttons'} from $source to empty pads on ${e.pg.name}?', 'Fill empty pads');
+    if (!mounted || !yes) return;
+    String message = '';
+    _edit((e) => message = e.fill(source));
+    _say(message);
   }
 
   @override
@@ -295,7 +348,11 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                   _conn(e),
                   _pages(e),
                   const SizedBox(height: 14),
-                  if (stacked) ...[_grid(e), const SizedBox(height: 18), _side(e)],
+                  if (stacked) ...[
+                    if (e.selected >= 0) _side(e),
+                    _grid(e),
+                    if (e.selected < 0) ...[const SizedBox(height: 18), _side(e)],
+                  ],
                   if (!stacked)
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -355,7 +412,10 @@ class _Apc40ScreenState extends State<Apc40Screen> {
         ]),
       ],
     );
-    final refresh = OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh'));
+    final refresh = Tooltip(
+      message: e?.dirty == true ? 'Save or undo page changes before refreshing' : 'Read saved APC40 pages and connection status',
+      child: OutlinedButton.icon(onPressed: e?.dirty == true ? null : _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+    );
     final tag = e == null ? null : _SavedTag(e.dirty);
     if (phone) {
       return Column(
@@ -502,6 +562,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
   );
 
   Widget _side(Apc40Edits e) => TapRegion(
+    key: _assignment,
     groupId: _keep,
     onTapOutside: (_) => _deselect(),
     child: Container(
@@ -591,7 +652,12 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                           padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
                           child: Text(page.toUpperCase(), style: TextStyle(fontSize: 11, color: Sx.dim, letterSpacing: .44)),
                         ),
-                        for (final b in list) _ButtonRow(b, current: b.title == cur, onTap: () => _edit((e) => e.assign(b.title))),
+                        for (final b in list)
+                          _ButtonRow(
+                            b,
+                            current: b.title == cur,
+                            onTap: () => _edit((e) => e.assign(b.title, advance: _autoAdvance)),
+                          ),
                       ],
                     ],
                   ),
@@ -599,12 +665,13 @@ class _Apc40ScreenState extends State<Apc40Screen> {
         ),
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
-          child: Text('Tap a button to put it on this pad. Then it moves on to the next pad, so you can fill a row quickly.', style: Sx.sub),
+          child: SxLabeledSwitch('Auto-advance to next empty pad', value: _autoAdvance, onChanged: (on) => setState(() => _autoAdvance = on)),
         ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
+            if (cur != null && e.layout.pages.length > 1) OutlinedButton(onPressed: () => _moveToPage(e, n), child: const Text('Move to page')),
             OutlinedButton(onPressed: cur == null ? null : () => _edit((e) => e.clear(n)), child: const Text('Clear this pad')),
             OutlinedButton(onPressed: () => _edit((e) => e.selected = -1), child: const Text('Done')),
           ],
@@ -672,11 +739,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           ('Pads', Text('$used of 40 used')),
           ('On the APC40', Text('Track Select ${i + 1}')),
         ]),
-        Text(
-          'Tap a pad to choose what it plays and its colour (pads take the show button colour until you pick one). '
-          'Drag a pad to move it (onto another pad to swap, onto a page tab to send it to that page). Right-click a pad for more.',
-          style: Sx.sub,
-        ),
+        Text('Choose a pad to edit it. Drag to move it, or use Move to page from its menu.', style: Sx.sub),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
           child: _fillPads.wrap(
@@ -684,11 +747,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
               value: null,
               hint: 'Fill from page',
               items: {for (final p in e.sxPages) p: p},
-              onPick: (p) {
-                String m = '';
-                _edit((e) => m = e.fill(p));
-                _say(m);
-              },
+              onPick: e.sxPages.isEmpty ? null : (p) => _fill(p, e),
             ),
           ),
         ),
@@ -952,7 +1011,7 @@ class _Select<T> extends StatelessWidget {
 
   final T? value;
   final Map<T, String> items;
-  final ValueChanged<T> onPick;
+  final ValueChanged<T>? onPick;
   final String hint;
 
   @override

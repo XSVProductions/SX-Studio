@@ -7,7 +7,7 @@ import '../../widgets/sx_widgets.dart';
 import '../rig/control_help.dart';
 import 'issue_row.dart';
 
-const _keepFix = ControlTip('Keep', 'Keep the fix and discard its backup.');
+const _keepFix = ControlTip('Delete revert backup', 'Permanently remove the backup for this fix.');
 const _revertFix = ControlTip('Revert', 'Use the saved backup to undo this fix.');
 
 /// Health Check: problems in the show, with fixes that can be applied,
@@ -24,6 +24,7 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
   var _error = '';
   var _loading = true;
   var _notesOpen = false;
+  var _appliedOpen = false;
 
   @override
   void initState() {
@@ -63,12 +64,7 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
   Future<void> _fix(HealthIssue i) async {
     final app = AppScope.read(context);
     final client = app.client;
-    final ok = await askConfirm(
-      context,
-      'Apply this fix?',
-      confirmText(i.title, [i.advice, 'You can revert it afterwards at the top of this tab.']),
-      i.fix!.label,
-    );
+    final ok = await askConfirm(context, 'Apply this fix?', confirmText(i.title, [i.advice, 'Look in Applied fixes to revert it.']), i.fix!.label);
     if (!ok || !mounted) return;
     // the other tabs' copies are stale too; this screen reloads with them (onSxClosed)
     await runSave(context, () => client.healthFix(i.fix!.key), what: 'fix', busy: 'Applying the fix.', after: () async => app.showEdited());
@@ -120,9 +116,9 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
     final client = AppScope.read(context).client;
     final ok = await askConfirm(
       context,
-      'Keep this fix?',
+      'Delete revert backup?',
       confirmText('', ["The backup of ${a.title} is deleted, so it can't be reverted any more. The fix itself stays."]),
-      'Keep it',
+      'Delete revert backup',
     );
     if (!ok || !mounted) return;
     await runSave(context, () => client.healthKeep(a.id), what: 'keep', busy: 'Saving.', after: _load);
@@ -136,7 +132,7 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
       bar: SaveBar(
         hint: app.sxOpen
             ? 'ShowXpress is open. A fix waits until it closes.'
-            : 'Checking changes nothing. A fix changes only what it says, and can be reverted at the top of this tab.',
+            : 'Checking changes nothing. A fix changes only what it says, and can be reverted under Applied fixes.',
         actions: [FilledButton(onPressed: _loading ? null : _load, child: const Text('Check again'))],
       ),
       children: [
@@ -153,7 +149,6 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
                   'APC pads that fire two buttons, colour chases that spin the wheel. Checking changes nothing. Each problem shows a '
                   "recommended fix; where the helper can do it for you there's a button, and every fix can be reverted.",
             ),
-            if (d != null && d.applied.isNotEmpty) _applied(app, d.applied),
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: _loading
@@ -165,6 +160,10 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
                   : _summary(d),
             ),
             if (!_loading && d != null) ..._issues(d),
+            if (d != null && d.applied.isNotEmpty) ...[
+              OutlinedButton(onPressed: () => setState(() => _appliedOpen = !_appliedOpen), child: Text('Applied fixes (${d.applied.length})')),
+              if (_appliedOpen) _applied(app, d.applied),
+            ],
           ],
         ),
       ],
@@ -182,28 +181,16 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 6, bottom: 2),
-          child: Row(
-            children: [
-              Icon(Icons.check, size: 15, color: Sx.green),
-              const SizedBox(width: 6),
-              Text(
-                'Fixes you applied (${applied.length})',
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: Sx.green),
-              ),
-            ],
-          ),
-        ),
         for (final (i, a) in applied.indexed)
           IssueRow(
             level: 'done',
             first: i == 0,
             title: a.title,
-            detail: '${a.label} · ${a.time}. Revert puts it back as it was, Keep forgets the backup.',
+            detail: '${a.label}, ${a.time}.',
+            advice: app.sxBlocks ? 'Close ShowXpress to restore this backup.' : '',
             actions: [
-              _revertFix.wrap(MiniButton('Revert', icon: Icons.undo, onPressed: app.sxOpen || _loading ? null : () => _revert(a))),
-              _keepFix.wrap(MiniButton('Keep', onPressed: _loading ? null : () => _keep(a))),
+              _revertFix.wrap(MiniButton('Revert', icon: Icons.undo, onPressed: app.sxBlocks || _loading ? null : () => _revert(a))),
+              _keepFix.wrap(MiniButton('Delete revert backup', danger: true, onPressed: _loading ? null : () => _keep(a))),
             ],
           ),
       ],
@@ -244,14 +231,32 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
 
   List<Widget> _issues(HealthReport d) {
     final main = d.issues.where((i) => i.level != 'info').toList(), notes = d.issues.where((i) => i.level == 'info').toList();
-    Widget row(HealthIssue i, bool first) => IssueRow(
-      level: i.level,
-      first: first,
-      title: i.title,
-      detail: i.detail,
-      advice: i.advice,
-      actions: [if (i.fix != null) MiniButton(i.fix!.label, primary: true, onPressed: _loading ? null : () => _fix(i))],
-    );
+    final app = AppScope.read(context);
+    final queued = {for (final item in app.status?.queue.items ?? const <QueueItem>[]) item.key};
+    Widget row(HealthIssue issue, bool first) {
+      final fix = issue.fix;
+      final pending = fix != null && queued.contains('fix-${fix.key}');
+      return IssueRow(
+        level: issue.level,
+        first: first,
+        title: issue.title,
+        detail: issue.detail,
+        advice: pending ? 'Fix queued. It runs after ShowXpress closes.' : issue.advice,
+        actions: [
+          if (fix != null)
+            MiniButton(
+              pending
+                  ? 'Queued'
+                  : app.sxBlocks
+                  ? 'Queue fix'
+                  : fix.label,
+              primary: !pending,
+              onPressed: _loading || pending ? null : () => _fix(issue),
+            ),
+        ],
+      );
+    }
+
     return [
       const SizedBox(height: 10),
       if (main.isEmpty)

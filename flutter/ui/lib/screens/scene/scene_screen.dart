@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -35,6 +36,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   var _query = '';
 
   /// The open scene's working copy, or null on the list.
+  final _collapsedPages = <String, bool>{};
   SceneWork? _work;
   SceneOpen? _diskChange;
   String? _diskCheckError;
@@ -117,17 +119,33 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     }
   }
 
-  Future<void> _compareDisk(SceneWork work, SceneOpen disk) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Compare scene versions'),
-      content: Text(
-        'Your draft: ${work.steps.length} steps, ${work.what()}.\n'
-        'The saved scene on disk: ${disk.steps?.length ?? 0} steps, ${disk.heads?.length ?? 0} heads.',
+  Future<void> _compareDisk(SceneWork work, SceneOpen disk) {
+    final baseline = work.scene.steps ?? const <SceneEditStep>[];
+    final updated = disk.steps ?? const <SceneEditStep>[];
+    final overlap = baseline.length < updated.length ? baseline.length : updated.length;
+    final changed = [
+      for (var index = 0; index < overlap; index++)
+        if (jsonEncode(baseline[index].toJson()) != jsonEncode(updated[index].toJson())) index + 1,
+    ];
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Compare scene versions'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Your draft: ${work.steps.length} steps, ${work.what()}.'),
+            const SizedBox(height: 8),
+            Text('Saved scene: ${updated.length} steps, ${disk.heads?.length ?? 0} heads.'),
+            if (changed.isNotEmpty) Text('${changed.length} saved steps changed: ${changed.take(12).join(', ')}${changed.length > 12 ? ', and more' : ''}.'),
+            if (baseline.length != updated.length) Text('The saved scene previously had ${baseline.length} steps.'),
+          ],
+        ),
+        actions: [OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Keep editing'))],
       ),
-      actions: [OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Keep editing'))],
-    ),
-  );
+    );
+  }
 
   @override
   void dispose() {
@@ -603,12 +621,25 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           children: [
             SxHeader(
               w?.scene.name ?? 'Scene Editor',
-              sub: "Change a scene's steps and values and preview it on the lights.",
+              sub: app.standalone
+                  ? "Change a scene's steps and values and preview it on the lights."
+                  : 'Edit and preview scenes. Other values stay as ShowXpress saved them.',
               actions: [
                 if (w != null && !phone) _stateTag(w),
                 if (w != null) OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All scenes')),
-                OutlinedButton(onPressed: _history, child: const Text('Change history')),
-                if (!phone || w == null) OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+                if (phone)
+                  PopupMenuButton<String>(
+                    tooltip: 'Scene options',
+                    onSelected: (_) => _history(),
+                    itemBuilder: (_) => const [PopupMenuItem(value: 'history', child: Text('Change history'))],
+                  )
+                else
+                  OutlinedButton(onPressed: _history, child: const Text('Change history')),
+                if (!phone || w == null)
+                  Tooltip(
+                    message: w == null ? 'Read the scene list again' : 'Read the saved scene again',
+                    child: OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+                  ),
               ],
             ),
             ErrorBox(_error),
@@ -616,14 +647,6 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
             if (w == null) ..._listView(phone) else ..._editor(w, phone),
           ],
         ),
-        if (w != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              onPressed: () => showDialog<void>(context: context, builder: (_) => SceneImpactPanel(_app.client, w.scene.file)),
-              child: const Text('What touches this scene'),
-            ),
-          ),
         if (w != null && _backups.isNotEmpty) _backupsCard(app.sxBlocks),
       ],
     );
@@ -676,6 +699,12 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       for (final s in l.scenes)
         if (q.isEmpty || s.name.toLowerCase().contains(q) || s.used.any((u) => u.toLowerCase().contains(q))) s,
     ];
+    final byPage = <String, List<SceneListItem>>{};
+    for (final scene in ls) {
+      final page = scene.used.firstOrNull?.split(':').first.trim() ?? 'No live button';
+      byPage.putIfAbsent(page, () => []).add(scene);
+    }
+    final pages = byPage.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     final count = Text('${l.scenes.length} scenes${q.isNotEmpty ? ' · ${ls.length} found' : ''} · tap one to open it', style: Sx.sub);
     final search = SizedBox(
       width: phone ? double.infinity : 230,
@@ -704,14 +733,27 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           padding: const EdgeInsets.only(top: 10),
           child: Text('No scene matches.', style: Sx.sub),
         ),
-      for (final s in ls.take(500))
-        SceneRow(
-          name: s.name,
-          tag: s.trimmed ? SceneTag('trimmed tonight', color: Sx.amber) : null,
-          small: s.used.isEmpty ? 'not on a live button' : s.used.join(' · '),
-          right: _counts(s.steps, 'step', s.heads, 'head'),
-          onTap: () => _open(s.file),
+      for (final page in pages) ...[
+        Builder(
+          builder: (context) {
+            final collapsed = q.isEmpty && (_collapsedPages[page] ?? (ls.length > 24 && page != pages.first));
+            return TextButton.icon(
+              onPressed: q.isNotEmpty ? null : () => setState(() => _collapsedPages[page] = !collapsed),
+              icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more),
+              label: Text('$page (${byPage[page]!.length})'),
+            );
+          },
         ),
+        if (q.isNotEmpty || !(_collapsedPages[page] ?? (ls.length > 24 && page != pages.first)))
+          for (final s in byPage[page]!)
+            SceneRow(
+              name: s.name,
+              tag: s.trimmed ? SceneTag('trimmed tonight', color: Sx.amber) : null,
+              small: s.used.isEmpty ? '' : s.used.join(', '),
+              right: _counts(s.steps, 'step', s.heads, 'head'),
+              onTap: () => _open(s.file),
+            ),
+      ],
     ];
   }
 
@@ -763,6 +805,13 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
         child: Text(
           '${s.used.isNotEmpty ? 'On ${s.used.join(' · ')}' : 'Not on a live button'} · ${w.heads.length} head${w.heads.length == 1 ? '' : 's'}',
           style: Sx.sub,
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton(
+          onPressed: () => showDialog<void>(context: context, builder: (_) => SceneImpactPanel(_app.client, w.scene.file)),
+          child: const Text('What touches this scene'),
         ),
       ),
       SceneWarnBox(_warnings(w)),
@@ -841,8 +890,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          MiniButton('Move', icon: Icons.chevron_left, onPressed: st && _cur > 0 ? () => _changed(() => _cur = w.move(_cur, -1)) : null),
-          MiniButton('Move', icon: Icons.chevron_right, onPressed: st && _cur < n - 1 ? () => _changed(() => _cur = w.move(_cur, 1)) : null),
+          MiniButton('Move earlier', icon: Icons.chevron_left, onPressed: st && _cur > 0 ? () => _changed(() => _cur = w.move(_cur, -1)) : null),
+          MiniButton('Move later', icon: Icons.chevron_right, onPressed: st && _cur < n - 1 ? () => _changed(() => _cur = w.move(_cur, 1)) : null),
           MiniButton(
             'Copy step',
             onPressed: st && n < 999

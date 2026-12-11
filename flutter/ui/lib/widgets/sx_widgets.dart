@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../theme.dart';
@@ -97,24 +98,37 @@ class SxHeader extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(
-        child: Column(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final heading = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Sx.title),
+          if (sub != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(sub!, style: Sx.sub),
+            ),
+        ],
+      );
+      if (constraints.maxWidth < 420 && actions.length > 1) {
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: Sx.title),
-            if (sub != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(sub!, style: Sx.sub),
-              ),
+            heading,
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: actions),
           ],
-        ),
-      ),
-      for (final a in actions) Padding(padding: const EdgeInsets.only(left: 8), child: a),
-    ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: heading),
+          for (final action in actions) Padding(padding: const EdgeInsets.only(left: 8), child: action),
+        ],
+      );
+    },
   );
 }
 
@@ -329,7 +343,7 @@ class SxYes extends StatelessWidget {
 }
 
 class MiniButton extends StatefulWidget {
-  const MiniButton(this.text, {super.key, required this.onPressed, this.icon, this.primary = false, this.on = false, this.danger = false});
+  const MiniButton(this.text, {super.key, required this.onPressed, this.icon, this.primary = false, this.on = false, this.danger = false, this.roomy = false});
 
   final String text;
   final IconData? icon;
@@ -342,6 +356,9 @@ class MiniButton extends StatefulWidget {
   /// Red, for Stop, Blackout and Delete: never the lime of a main button.
   final bool danger;
 
+  /// Use the full touch target for navigation and live actions that have room.
+  final bool roomy;
+
   @override
   State<MiniButton> createState() => _MiniButtonState();
 }
@@ -349,6 +366,7 @@ class MiniButton extends StatefulWidget {
 class _MiniButtonState extends State<MiniButton> {
   var _hover = false;
   var _down = false;
+  var _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -373,65 +391,80 @@ class _MiniButtonState extends State<MiniButton> {
         ? Sx.green.withValues(alpha: .1)
         : Sx.hover;
     // Material's tint under the pointer and under a press
-    final tint = enabled && (_down || _hover) ? fg.withValues(alpha: _down ? .1 : .08) : null;
+    final tint = enabled && (_down || _hover || _focused) ? fg.withValues(alpha: _down ? .1 : .08) : null;
     // a laptop packs buttons tighter than a phone, as Material's did
     final dense = Theme.of(context).visualDensity.baseSizeAdjustment;
     return Semantics(
       button: true,
       enabled: enabled,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: w.onPressed,
-          onTapDown: enabled ? (_) => setState(() => _down = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _down = false) : null,
-          onTapCancel: enabled ? () => setState(() => _down = false) : null,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: math.max(0, 28 + dense.dy)),
-            child: DecoratedBox(
-              decoration: ShapeDecoration(
-                color: tint == null ? fill : Color.alphaBlend(tint, fill),
-                shape: StadiumBorder(
-                  side: w.primary
-                      ? BorderSide.none
-                      : BorderSide(
-                          color: w.danger && enabled
-                              ? Sx.red
-                              : w.on
-                              ? Sx.green
-                              : Sx.line,
-                        ),
+      child: FocusableActionDetector(
+        enabled: enabled,
+        onShowFocusHighlight: (focused) => setState(() => _focused = focused),
+        shortcuts: const {SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(), SingleActivator(LogicalKeyboardKey.space): ActivateIntent()},
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              w.onPressed?.call();
+              return null;
+            },
+          ),
+        },
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: w.onPressed,
+            onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+            onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+            onTapCancel: enabled ? () => setState(() => _down = false) : null,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: w.roomy && sxPhone(context) ? 44 : math.max(0, 28 + dense.dy)),
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: tint == null ? fill : Color.alphaBlend(tint, fill),
+                  shape: StadiumBorder(
+                    side: _focused && enabled
+                        ? BorderSide(color: w.primary ? Sx.onPrimary : Sx.accent, width: 2)
+                        : w.primary
+                        ? BorderSide.none
+                        : BorderSide(
+                            color: w.danger && enabled
+                                ? Sx.red
+                                : w.on
+                                ? Sx.green
+                                : Sx.line,
+                          ),
+                  ),
                 ),
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 11 + math.max(0, dense.dx), vertical: math.max(0, 3 + dense.dy)),
-                child: Align(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (w.icon != null)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: Icon(w.icon, size: 14, color: fg),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 11 + math.max(0, dense.dx), vertical: math.max(0, 3 + dense.dy)),
+                  child: Align(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (w.icon != null)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Icon(w.icon, size: 14, color: fg),
+                          ),
+                        Text(
+                          w.text,
+                          // the whole style, as Material's button gave its label: nothing comes from the text around it
+                          style: TextStyle(
+                            inherit: false,
+                            fontFamily: Sx.body,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: fg,
+                            textBaseline: TextBaseline.alphabetic,
+                          ),
                         ),
-                      Text(
-                        w.text,
-                        // the whole style, as Material's button gave its label: nothing comes from the text around it
-                        style: TextStyle(
-                          inherit: false,
-                          fontFamily: Sx.body,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: fg,
-                          textBaseline: TextBaseline.alphabetic,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

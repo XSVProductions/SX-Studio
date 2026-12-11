@@ -18,6 +18,15 @@ FakeEngine _engine(MusicStatus status) => FakeEngine({
 });
 
 void main() {
+  testWidgets('testing audio input keeps light actions off', (tester) async {
+    final e = _engine(const MusicStatus());
+    final app = await pumpScreen(tester, e, 'skip', (_) => const MusicCard());
+    await tap(tester, find.text('Test audio input'));
+    expect(e.posts.single.path, '/api/music/start');
+    expect(e.posts.single.body, {'audioOnly': true});
+    await finish(tester, app);
+  });
+
   testWidgets('Record asks the engine to record what the detector hears', (tester) async {
     final e = _engine(const MusicStatus());
     final app = await pumpScreen(tester, e, 'skip', (_) => const MusicCard());

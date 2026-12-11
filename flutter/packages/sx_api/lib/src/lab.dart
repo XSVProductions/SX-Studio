@@ -689,7 +689,8 @@ extension LabApi on SxClient {
 
   /// Plays the button called [title] (or stops it with [on] false), starting
   /// the SX Player first when it isn't playing. `/api/lab/title`.
-  Future<ToolResult> labTitle(String title, {bool on = true}) => run('/api/lab/title', {'title': title, if (!on) 'on': false});
+  Future<ToolResult> labTitle(String title, {bool on = true, bool startIfStopped = true}) =>
+      run('/api/lab/title', {'title': title, if (!on) 'on': false, if (!startIfStopped) 'startIfStopped': false});
 
   Future<LabCmdResult> labCmd(LabCmd c) async => LabCmdResult.fromJson((await run('/api/lab/cmd', c.toJson())).toJson());
 

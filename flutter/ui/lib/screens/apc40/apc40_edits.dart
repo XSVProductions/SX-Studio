@@ -100,11 +100,15 @@ class Apc40Edits {
 
   /// Puts the button [title] on the picked pad and moves on to the next pad.
   /// The pad's own colours go when it gets another button.
-  void assign(String title) {
+  void assign(String title, {bool advance = true}) {
     if (selected < 0) return;
     if (pg.pads[selected] != title) pg.colors.remove(selected);
     pg.pads[selected] = title;
-    selected = a4Next(selected);
+    if (advance) {
+      do {
+        selected = a4Next(selected);
+      } while (selected >= 0 && pg.pads.containsKey(selected));
+    }
   }
 
   /// Empties pad [n], and lets go of it when [deselect].
@@ -207,10 +211,15 @@ class Apc40Edits {
 
   /// Puts the buttons of ShowXpress page [name] that aren't on this page yet
   /// on the empty pads, in reading order. Returns what the bar says.
-  String fill(String name) {
+  Iterable<Apc40Button> fillCandidates(String name) {
     final have = pg.pads.values.toSet();
+    return info.buttons.where((b) => b.pageName == name && !b.dup && !have.contains(b.title));
+  }
+
+  /// Fills the current controller page with the reviewed candidates.
+  String fill(String name) {
     var n = 32, add = 0, left = 0;
-    for (final b in info.buttons.where((b) => b.pageName == name && !b.dup && !have.contains(b.title))) {
+    for (final b in fillCandidates(name)) {
       while (n >= 0 && pg.pads.containsKey(n)) {
         n = a4Next(n);
       }
@@ -266,7 +275,7 @@ enum Apc40Dot { amber, green, red }
               'ok' => 'ShowXpress connected',
               'closed' => "ShowXpress is closed. The pads light up once it's open",
               'off' || 'refused' => s.error,
-              _ => 'connecting to ShowXpress…',
+              _ => 'connecting to ShowXpress...',
             };
       return (
         dot: Apc40Dot.green,

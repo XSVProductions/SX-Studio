@@ -486,9 +486,7 @@ class _AutoScreenState extends State<AutoScreen> {
             ? ''
             : dirty
             ? 'Not saved yet${_running ? '. The Auto Show picks the changes up when you save' : ''}.'
-            : app.standalone
-            ? 'Saved.'
-            : 'Saved. ShowXpress stays open.',
+            : 'Saved.',
         actions: [
           OutlinedButton(onPressed: dirty && !_starting ? _undo : null, child: const Text('Undo')),
           FilledButton(onPressed: dirty ? () => _save() : null, child: const Text('Save')),

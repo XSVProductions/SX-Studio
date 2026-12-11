@@ -99,6 +99,13 @@ Future<void> _done(WidgetTester tester, AppState app) async {
 }
 
 void main() {
+  testWidgets('the saved footer makes no claim about ShowXpress being open', (tester) async {
+    final app = await _pump(tester, AutoScreen.new, _Engine());
+    expect(find.text('Saved.'), findsOneWidget);
+    expect(find.textContaining('ShowXpress stays open'), findsNothing);
+    await _done(tester, app);
+  });
+
   testWidgets('Studio waits for current SX Player status and offers to open Player', (tester) async {
     final engine = _Engine(ready: false)..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio', path: 'show.sxshow');
     final app = await _pump(tester, AutoScreen.new, engine);

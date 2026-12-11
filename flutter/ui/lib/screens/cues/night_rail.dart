@@ -24,6 +24,7 @@ class _NightRailState extends State<NightRail> {
   NightInfo? _night;
   var _error = '';
   var _busy = false;
+  var _command = 0;
   Timer? _poll;
   var _visible = false;
 
@@ -55,9 +56,10 @@ class _NightRailState extends State<NightRail> {
 
   Future<void> _load() async {
     if (_busy) return;
+    final command = _command;
     try {
       final n = await _app.client.night();
-      if (mounted && !_busy) setState(() => (_night = n, _error = ''));
+      if (mounted && command == _command) setState(() => (_night = n, _error = ''));
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
@@ -65,6 +67,7 @@ class _NightRailState extends State<NightRail> {
 
   Future<void> _do(Future<NightInfo> Function(SxClient c) f) async {
     if (_busy) return;
+    _command++;
     setState(() => _busy = true);
     try {
       final n = await f(_app.client);
@@ -103,6 +106,7 @@ class _NightRailState extends State<NightRail> {
   Widget build(BuildContext context) {
     final n = _night;
     final cur = n?.current, next = n?.next;
+    final playerReady = _app.connected && n?.playing == true;
     final laptop = !kIsWeb;
     return SxCard(
       child: Column(
@@ -119,19 +123,28 @@ class _NightRailState extends State<NightRail> {
                 ? 'Not started. Next starts the first moment.'
                 : 'Now: ${cur.name}',
           ),
+          if (n != null && !playerReady)
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(_app.connected ? 'Start SX Player to run event moments.' : 'Player status is unavailable.', style: Sx.sub),
+                if (widget.tab != 'lab') OutlinedButton(onPressed: () => _app.go('lab'), child: const Text('Open Player')),
+              ],
+            ),
           if (laptop && n != null) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                _momentCapture.wrap(MiniButton('Capture this moment', icon: Icons.add_a_photo_outlined, onPressed: _capture)),
+                _momentCapture.wrap(MiniButton('Capture this moment', icon: Icons.add_a_photo_outlined, onPressed: playerReady ? _capture : null)),
                 MiniButton('Edit moments', icon: Icons.edit, onPressed: _edit),
               ],
             ),
           ],
           if (n == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
-          if (n != null && n.steps.isEmpty) Text('No moments yet. Tap Edit to add them.', style: Sx.sub),
+          if (n != null && n.steps.isEmpty) Text('No moments yet. Tap Edit moments to add them.', style: Sx.sub),
           if (n != null && n.steps.isNotEmpty) ...[
             const SizedBox(height: 12),
             SingleChildScrollView(
@@ -141,7 +154,12 @@ class _NightRailState extends State<NightRail> {
                   for (final (i, s) in n.steps.indexed)
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: _MomentChip(name: s.name, on: i == n.at, done: i < n.at, onTap: _busy ? null : () => _do((c) => c.nightGo(i))),
+                      child: _MomentChip(
+                        name: s.empty ? '${s.name} (marker)' : s.name,
+                        on: i == n.at,
+                        done: i < n.at,
+                        onTap: _busy || !playerReady ? null : () => _do((c) => c.nightGo(i)),
+                      ),
                     ),
                 ],
               ),
@@ -158,11 +176,13 @@ class _NightRailState extends State<NightRail> {
                     FilledButton.icon(
                       icon: const Icon(Icons.skip_next),
                       label: Text(next == null ? 'Last moment' : 'Next: ${next.name}', style: const TextStyle(fontSize: 16)),
-                      onPressed: _busy || next == null ? null : () => _do((c) => c.nightNext()),
+                      onPressed: _busy || !playerReady || next == null ? null : () => _do((c) => c.nightNext()),
                     ),
                   ),
                 ),
-                _momentBack.wrap(OutlinedButton(onPressed: _busy || n.at <= 0 ? null : () => _do((c) => c.nightBack()), child: const Text('Back'))),
+                _momentBack.wrap(
+                  OutlinedButton(onPressed: _busy || !playerReady || n.at <= 0 ? null : () => _do((c) => c.nightBack()), child: const Text('Back')),
+                ),
                 if (cur != null) _momentEnd.wrap(OutlinedButton(onPressed: _busy ? null : () => _do((c) => c.nightEnd()), child: const Text('End the moment'))),
               ],
             ),

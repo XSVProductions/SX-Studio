@@ -240,10 +240,10 @@ class CueControl implements PlayerCuesLink {
 
   CueList _list(String id) => _lists.where((l) => l.id == id).firstOrNull ?? (throw ToolError('That cue list is gone. Reload the page.'));
 
-  bool _send(PlayerCommand c) {
+  void _send(PlayerCommand c) {
     final pl = player();
     if (pl == null || !pl.running) throw ToolError(cuesNeedPlayer);
-    return pl.send(c);
+    if (!pl.send(c)) throw ToolError('SX Player did not accept the action. Check the player and try again.');
   }
 
   /// GO: the next cue of [list], or cue [n] (0-based).

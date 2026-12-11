@@ -525,9 +525,11 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
       },
       onPointerUp: (_) => _endDrag(),
       onPointerCancel: (_) => _endDrag(),
-      // claims the drag, so the page doesn't scroll on a phone
-      child: GestureDetector(
-        onPanStart: (_) {},
+      // Claims every touch at once, so the page never scrolls instead: a plain
+      // pan lost mostly-vertical drags to the page scroll on a tablet.
+      child: RawGestureDetector(
+        key: const ValueKey('aim-pad'),
+        gestures: {EagerGestureRecognizer: GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(EagerGestureRecognizer.new, (_) {})},
         child: MouseRegion(
           cursor: _dragging ? SystemMouseCursors.none : SystemMouseCursors.grab,
           child: CustomPaint(

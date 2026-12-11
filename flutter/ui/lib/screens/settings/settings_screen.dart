@@ -10,7 +10,6 @@ import 'compare_card.dart';
 import 'config_card.dart';
 import 'dmx_output_card.dart';
 import 'drive_card.dart';
-import 'fixture_list_card.dart';
 import 'phone_card.dart';
 import 'settings_bits.dart';
 import 'settings_model.dart';
@@ -36,11 +35,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _names = <String, TextEditingController>{};
   final _focus = <String, FocusNode>{};
   var _tabsError = '';
-  FixtureListModel? _fixtures;
+  final _workspace = GlobalKey(), _output = GlobalKey(), _phone = GlobalKey(), _appearance = GlobalKey(), _backup = GlobalKey();
 
   @override
   void dispose() {
-    _fixtures?.dispose();
     for (final c in _names.values) {
       c.dispose();
     }
@@ -54,9 +52,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final m = SettingsModel.of(app);
-    final fixtures = _fixtures ??= FixtureListModel(app.client);
     return ListenableBuilder(
-      listenable: Listenable.merge([m, fixtures]),
+      listenable: m,
       builder: (context, _) => ScreenBody(
         children: [
           SxCard(
@@ -73,12 +70,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       : '',
                   style: Sx.sub,
                 ),
+                if (m.loaded)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (app.workspace != null) _jump('Workspace', _workspace),
+                      _jump('Output and devices', _output),
+                      _jump('Phone access', _phone),
+                      _jump('Appearance and tabs', _appearance),
+                      _jump('Backup and transfer', _backup),
+                    ],
+                  ),
                 ErrorBox(m.error),
               ],
             ),
           ),
-          if (m.loaded && app.workspace != null && !m.phone) const ShowTransferCard(),
+          if (m.loaded) ...[
+            if (app.workspace != null)
+              if (m.phone)
+                SxCard(
+                  key: _workspace,
+                  child: const SxHeader('Workspace', sub: 'On the laptop, open or switch the active show.'),
+                )
+              else
+                WorkspaceCard(key: _workspace),
+            if (m.phone)
+              SxCard(
+                key: _output,
+                child: const SxHeader('Output and devices', sub: 'On the laptop, choose the output interface and controller devices.'),
+              )
+            else ...[
+              DmxOutputCard(key: _output),
+              if (app.standalone) const StudioDevicesCard(),
+              if (!app.standalone) const ShowFileCard(),
+            ],
+            if (app.allowsTab('fixtures'))
+              SxCard(
+                child: SxHeader(
+                  'Fixture patch',
+                  actions: [OutlinedButton(onPressed: () => app.go('fixtures'), child: const Text('Open Fixture Library'))],
+                ),
+              ),
+            if (m.phone)
+              SxCard(
+                key: _phone,
+                child: const SxHeader('Phone pairing', sub: 'On the laptop, pair phones and tablets.'),
+              )
+            else
+              PhoneCard(key: _phone),
+          ],
           SxCard(
+            key: _appearance,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -101,24 +144,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           if (m.loaded) ...[
-            if (app.workspace != null && !m.phone) const WorkspaceCard(),
             _tabsCard(m),
-            if (!app.standalone) const DriveCard(),
-            if (!app.standalone) ...[if (!m.phone) _SxCard(m), const CompareCard()],
-            if (!m.phone) ...[
-              const PhoneCard(),
-              const DmxOutputCard(),
-              if (app.standalone) const StudioDevicesCard(),
-              if (!app.standalone) const ShowFileCard(),
-              if (app.workspace?.path != '') fixtureListCard(context, fixtures),
-              const UpdateCard(),
-              const ConfigCard(),
-            ],
+            if (app.workspace != null && !m.phone)
+              ShowTransferCard(key: _backup)
+            else
+              SxCard(
+                key: _backup,
+                child: const SxHeader('Show and settings transfer', sub: 'On the laptop, export or import a show and its settings.'),
+              ),
+            if (!app.standalone) ...[const DriveCard(), if (!m.phone) _SxCard(m), const CompareCard()],
+            if (!m.phone) ...[const UpdateCard(), const ConfigCard()],
           ],
         ],
       ),
     );
   }
+
+  Widget _jump(String label, GlobalKey key) => OutlinedButton(
+    onPressed: () {
+      if (key.currentContext case final target?) Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 250));
+    },
+    child: Text(label),
+  );
 
   // The Tabs card (`#stabs`): order, show or hide, and rename the tabs.
 
@@ -157,9 +204,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _save(m, SettingsChange(tabOrder: _order(m), tabHidden: _hidden(m), tabNames: names));
   }
 
+  bool _tabsChanged(SettingsModel m) {
+    final current = _order(m);
+    final defaults = [
+      for (final group in TabGroup.values)
+        for (final tab in tabs)
+          if (tab.group == group && current.contains(tab.id)) tab.id,
+    ];
+    return _hidden(m).isNotEmpty || m.settings.tabNames.isNotEmpty || defaults.indexed.any((entry) => entry.$2 != current[entry.$1]);
+  }
+
   Future<void> _reset(SettingsModel m) async {
-    if (m.settings.tabNames.isNotEmpty &&
-        !await confirm(context, 'Reset the tabs?', 'Every tab gets its first place and name back, and hidden tabs show again.', 'Reset')) {
+    if (!await confirm(context, 'Reset the tabs?', 'Every tab gets its first place and name back, and hidden tabs show again.', 'Reset')) {
       return;
     }
     await _save(m, SettingsChange(tabOrder: [for (final t in tabs) t.id], tabHidden: const [], tabNames: const {}));
@@ -186,14 +242,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '${m.mode == null ? 'The tabs' : '${m.mode!.label} tabs'} are in the menus along the top. Use the arrows to change the order in a menu, and type a new name to rename a tab '
-                    '(Enter to keep it, empty gives it its own name back). Untick a tab to hide it (it leaves the Home page too).',
+                    '(saved for this workspace when you press Enter or leave the field). An empty name restores the default.',
                     style: Sx.sub,
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 10),
-            MiniButton('Reset', onPressed: () => _reset(m)),
+            OutlinedButton(onPressed: _tabsChanged(m) ? () => _reset(m) : null, child: const Text('Reset')),
           ],
         ),
         ErrorBox(_tabsError),
@@ -255,6 +311,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
+              key: ValueKey('tab-name-${t.id}'),
               controller: c,
               focusNode: f,
               maxLength: 24,

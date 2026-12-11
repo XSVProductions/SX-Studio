@@ -27,8 +27,8 @@ PreItem? healthLine(HealthReport? h) {
     return PreItem(
       group: 'Show',
       level: 'error',
-      title: 'Health Check: $e problem(s) in the show',
-      detail: w > 0 ? '$w warning(s) too.' : '',
+      title: 'Health Check: $e ${e == 1 ? 'problem' : 'problems'} in the show',
+      detail: w > 0 ? '$w ${w == 1 ? 'warning' : 'warnings'} too.' : '',
       advice: 'Open the Health Check tab and look at the red ones.',
       fix: fix,
     );
@@ -37,7 +37,7 @@ PreItem? healthLine(HealthReport? h) {
     return PreItem(
       group: 'Show',
       level: 'warn',
-      title: 'Health Check: $w warning(s)',
+      title: 'Health Check: $w ${w == 1 ? 'warning' : 'warnings'}',
       detail: 'No real problems.',
       advice: 'Have a look in the Health Check tab if you have time.',
       fix: fix,
@@ -81,7 +81,6 @@ const _syncTip = ControlTip('Sync to Google Drive', 'Back up the current ShowXpr
 
 class _PreScreenState extends State<PreScreen> with ShowWatcher {
   List<PreItem>? _items;
-  var _error = '';
   var _loading = true;
   DateTime? _at;
   DriveInfo? _drive;
@@ -111,38 +110,51 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
     if (AppScope.read(context).tab == 'pre') _load();
   }
 
+  Future<({T? value, String? error})> _check<T>(Future<T> Function() read) async {
+    try {
+      return (value: await read(), error: null);
+    } on ApiException catch (error) {
+      return (value: null, error: error.message);
+    }
+  }
+
+  PreItem _failed(String name, String error, {String group = 'Show'}) => PreItem(
+    group: group,
+    level: 'warn',
+    title: "Couldn't check $name",
+    detail: error,
+    fix: const PreFix(key: 'retry', label: 'Retry'),
+  );
+
   Future<void> _load() async {
     setState(() => _loading = true);
     final app = AppScope.read(context);
     final client = app.client;
-    try {
-      // Health Check and Google Drive are only a line each; if one fails the rest still shows.
-      final health = app.standalone ? null : client.health().then<HealthReport?>((h) => h, onError: (Object _) => null);
-      final drive = app.standalone ? null : client.gdrive().then<DriveInfo?>((g) => g, onError: (Object _) => null);
-      final pre = await client.preshow();
-      final items = [...pre.items];
-      final h = healthLine(await health);
-      if (h != null) items.insert(items.length < 2 ? items.length : 2, h);
-      final g = await drive;
-      final d = driveLine(g);
-      if (d != null) items.add(d);
-      if (!mounted) return;
-      setState(() {
-        _drive = g;
-        _items = items;
-        _error = '';
-        _at = DateTime.now();
-      });
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _items = null;
-        _error = e.message;
-      });
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
+    final health = app.standalone ? null : _check(client.health);
+    final drive = app.standalone ? null : _check(client.gdrive);
+    final pre = await _check(client.preshow);
+    final h = await health, d = await drive;
+    final items = [...?pre.value?.items];
+    if (pre.error case final error?) items.add(_failed('output and show readiness', error, group: 'Output'));
+    if (h?.error case final error?) items.add(_failed('Health Check', error));
+    if (healthLine(h?.value) case final line?) items.add(line);
+    if (d?.error case final error?) items.add(_failed('Google Drive backup', error));
+    if (driveLine(d?.value) case final line?) items.add(line);
+    if (!mounted) return;
+    setState(() {
+      _drive = d?.value;
+      _items = items;
+      _loading = false;
+      _at = DateTime.now();
+    });
   }
+
+  static const _fixLabels = {
+    'sleep': 'Keep PC awake on power',
+    'usb': 'Apply USB power fix',
+    'restart': 'Schedule PC restart',
+    'gsync': 'Back up to Google Drive',
+  };
 
   static const _ask = {
     'sleep': 'Sets "When plugged in, PC goes to sleep after" to Never.',
@@ -153,10 +165,11 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
   Future<void> _fix(PreItem i) async {
     final app = AppScope.read(context);
     final key = i.fix!.key;
+    if (key == 'retry') return _load();
     if (key.startsWith('tab:')) return app.go(key.substring(4));
     if (key == 'launch') return launchSx(context);
     if (key == 'gsync') return _sync();
-    final ok = await askConfirm(context, i.title, confirmText('', [_ask[key] ?? '']), i.fix!.label);
+    final ok = await askConfirm(context, i.title, confirmText('', [_ask[key] ?? '']), _fixLabels[key] ?? i.fix!.label);
     if (!ok || !mounted) return;
     await runSave(context, () => app.client.preshowFix(key), what: 'prefix', busy: 'Applying the fix.', after: _load);
   }
@@ -169,13 +182,22 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final items = _items;
-    final groups = <String, List<PreItem>>{};
+    const outputHeading = 'Can the rig get light?';
+    final groups = <String, List<PreItem>>{outputHeading: []};
+    int priority(PreItem item) => switch (item.level) {
+      'error' => 0,
+      'warn' => 1,
+      _ => 2,
+    };
     for (final i in items ?? const <PreItem>[]) {
-      groups.putIfAbsent(i.group, () => []).add(i);
+      final output = i.group == 'Output' || i.title.startsWith('DMX output') || i.title.startsWith('DMX interface') || i.title.startsWith('No DMX interface');
+      groups.putIfAbsent(output ? outputHeading : i.group, () => []).add(i);
     }
+    final output = groups[outputHeading]!;
+    output.sort((a, b) => priority(a).compareTo(priority(b)));
     return ScreenBody(
       bar: SaveBar(
-        hint: _at == null || items == null ? '' : 'Checked at ${_time(_at!)}. Checking changes nothing; a fix button changes only what it says.',
+        hint: _at == null || items == null ? '' : 'Checked at ${_time(_at!)}.',
         actions: [
           _checkTip.wrap(FilledButton(onPressed: _loading ? null : _load, child: const Text('Check again'))),
           if (!app.standalone) _syncTip.wrap(OutlinedButton(onPressed: _drive?.found ?? false ? _sync : null, child: const Text('Sync to Google Drive'))),
@@ -191,37 +213,41 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
                 actions: [
                   ControlHelp('Pre-show controls', [_checkTip, if (!app.standalone) _syncTip]),
                 ],
-                sub: 'One look before the guests arrive: the show, your gear, the laptop and what this computer can check. Checking changes nothing.',
+                sub: 'Check output, the show and the laptop before the gig.',
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: _loading
                     ? Text('Checking.', style: Sx.sub)
-                    : _error.isNotEmpty
-                    ? Text(_error, style: TextStyle(color: Sx.red, fontSize: 13))
                     : items == null
                     ? const SizedBox.shrink()
                     : _summary(items),
               ),
+              if (!_loading && _at != null) Text('Checked at ${_time(_at!)}', style: Sx.sub),
               if (!_loading && items != null)
                 for (final g in groups.entries) ...[
                   Padding(
                     padding: const EdgeInsets.only(top: 14, bottom: 4),
-                    child: Text(g.key.toUpperCase(), style: Sx.label),
+                    child: Text(g.key == outputHeading ? g.key : g.key.toUpperCase(), style: g.key == outputHeading ? Sx.title : Sx.label),
                   ),
+                  if (g.value.isEmpty) Text('Live output is unconfirmed. Check a fixture on the rig.', style: Sx.sub),
                   for (final (k, i) in g.value.indexed)
                     IssueRow(
                       level: i.level,
                       first: k == 0,
                       title: i.title,
                       detail: i.detail,
-                      advice: i.level == 'ok' ? '' : i.advice,
+                      advice: i.fix?.key == 'launch' && app.status?.play == true
+                          ? 'Use the output controls for a hand-over while SX Player is running.'
+                          : i.level == 'ok'
+                          ? ''
+                          : i.advice,
                       actions: [
                         if (i.fix != null && i.level != 'ok')
                           MiniButton(
-                            i.fix!.label,
+                            _fixLabels[i.fix!.key] ?? i.fix!.label,
                             primary: true,
-                            onPressed: (i.fix!.key == 'launch' || i.fix!.key == 'gsync') && app.sxOpen ? null : () => _fix(i),
+                            onPressed: i.fix!.key == 'launch' && (app.sxOpen || app.status?.play == true) ? null : () => _fix(i),
                           ),
                       ],
                     ),
@@ -241,10 +267,10 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
         TextSpan(
           children: [
             TextSpan(
-              text: '$e thing(s) to fix',
+              text: '$e ${e == 1 ? 'thing' : 'things'} to fix',
               style: TextStyle(color: Sx.red, fontWeight: FontWeight.w700),
             ),
-            TextSpan(text: ' before the show · $w to check'),
+            TextSpan(text: ' before the show, $w to check'),
           ],
         ),
         style: base,
@@ -255,7 +281,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
         TextSpan(
           children: [
             TextSpan(
-              text: '$w thing(s) to check',
+              text: '$w ${w == 1 ? 'thing' : 'things'} to check',
               style: TextStyle(color: Sx.amberText, fontWeight: FontWeight.w700),
             ),
             const TextSpan(text: ', nothing broken'),

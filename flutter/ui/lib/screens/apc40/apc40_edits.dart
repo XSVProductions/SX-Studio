@@ -100,11 +100,15 @@ class Apc40Edits {
 
   /// Puts the button [title] on the picked pad and moves on to the next pad.
   /// The pad's own colours go when it gets another button.
-  void assign(String title) {
+  void assign(String title, {bool advance = true}) {
     if (selected < 0) return;
     if (pg.pads[selected] != title) pg.colors.remove(selected);
     pg.pads[selected] = title;
-    selected = a4Next(selected);
+    if (advance) {
+      do {
+        selected = a4Next(selected);
+      } while (selected >= 0 && pg.pads.containsKey(selected));
+    }
   }
 
   /// Empties pad [n], and lets go of it when [deselect].
@@ -207,10 +211,15 @@ class Apc40Edits {
 
   /// Puts the buttons of ShowXpress page [name] that aren't on this page yet
   /// on the empty pads, in reading order. Returns what the bar says.
-  String fill(String name) {
+  Iterable<Apc40Button> fillCandidates(String name) {
     final have = pg.pads.values.toSet();
+    return info.buttons.where((b) => b.pageName == name && !b.dup && !have.contains(b.title));
+  }
+
+  /// Fills the current controller page with the reviewed candidates.
+  String fill(String name) {
     var n = 32, add = 0, left = 0;
-    for (final b in info.buttons.where((b) => b.pageName == name && !b.dup && !have.contains(b.title))) {
+    for (final b in fillCandidates(name)) {
       while (n >= 0 && pg.pads.containsKey(n)) {
         n = a4Next(n);
       }
@@ -253,29 +262,31 @@ enum Apc40Dot { amber, green, red }
 
 /// The status line under the header, the old `a4Conn`: the dot, the bold
 /// part, the rest, and the last pad pressed.
-({Apc40Dot dot, String bold, String text, String last}) apc40StatusLine(bool windows, Apc40Status? s) {
+({Apc40Dot dot, String bold, String text, String last}) apc40StatusLine(bool windows, Apc40Status? s, {bool studio = false, bool player = false}) {
   if (!windows) {
     return (dot: Apc40Dot.amber, bold: '', text: 'The APC40 works with SX Studio on Windows. You can still set up its pages here.', last: '');
   }
-  if (s == null || !s.running) return (dot: Apc40Dot.amber, bold: '', text: 'Starting the APC40 part of SX Studio…', last: '');
+  if (s == null || !s.running) return (dot: Apc40Dot.amber, bold: '', text: 'APC40 not connected', last: '');
   switch (s.apc) {
     case 'ok':
-      final sx = switch (s.sx) {
-        'ok' => 'ShowXpress connected',
-        'closed' => "ShowXpress is closed. The pads light up once it's open",
-        'off' || 'refused' => s.error,
-        _ => 'connecting to ShowXpress…',
-      };
+      final sx = studio
+          ? (player ? 'Target: SX Player' : 'Target: None. Start SX Player to play pads.')
+          : switch (s.sx) {
+              'ok' => 'ShowXpress connected',
+              'closed' => "ShowXpress is closed. The pads light up once it's open",
+              'off' || 'refused' => s.error,
+              _ => 'connecting to ShowXpress...',
+            };
       return (
-        dot: s.sx == 'ok' ? Apc40Dot.green : Apc40Dot.amber,
+        dot: Apc40Dot.green,
         bold: 'APC40 connected',
-        text: ' · on page ${s.page}${s.pageName.isEmpty ? '' : ' (${s.pageName})'}${sx.isEmpty ? '' : ' · $sx'}',
+        text: ', on page ${s.page}${s.pageName.isEmpty ? '' : ' (${s.pageName})'}${sx.isEmpty ? '' : '. $sx'}',
         last: s.last,
       );
     case 'missing':
-      return (dot: Apc40Dot.amber, bold: '', text: "APC40 not plugged in. Plug it in and it's ready in a couple of seconds", last: '');
+      return (dot: Apc40Dot.amber, bold: '', text: 'APC40 not connected. Plug it in to play pads.', last: '');
     case 'busy':
-      return (dot: Apc40Dot.red, bold: '', text: s.error.isEmpty ? 'Another program has the APC40.' : s.error, last: '');
+      return (dot: Apc40Dot.red, bold: '', text: studio || s.error.isEmpty ? 'Another program has the APC40.' : s.error, last: '');
   }
-  return (dot: Apc40Dot.amber, bold: '', text: 'Starting…', last: '');
+  return (dot: Apc40Dot.amber, bold: '', text: 'Waiting for the APC40', last: '');
 }

@@ -320,13 +320,16 @@ String hotkeyLabel(Hotkey k, List<CueList> lists, [List<FxSlot> effects = const 
 /// show. With [info] the parent loads and passes it in; without, the card
 /// loads it itself and reads it again every 1.5 s while [tab] is on show.
 class HotkeysCard extends StatefulWidget {
-  const HotkeysCard({super.key, required this.tab, this.info, this.onPressed});
+  const HotkeysCard({super.key, required this.tab, this.info, this.onPressed, this.onEdit});
 
   final String tab;
   final CuesInfo? info;
 
   /// The answer after a pad or key, for a parent that passes [info].
   final ValueChanged<CuesInfo>? onPressed;
+
+  /// Opens the editor when this card is already on the Cues tab.
+  final VoidCallback? onEdit;
 
   @override
   State<HotkeysCard> createState() => _HotkeysCardState();
@@ -338,6 +341,8 @@ class _HotkeysCardState extends State<HotkeysCard> {
   Timer? _poll;
   var _error = '';
   var _visible = false;
+  bool _sending = false;
+  int _request = 0;
 
   /// Pads folded away on the player (this computer's choice). Keys still work.
   var _folded = false;
@@ -395,9 +400,11 @@ class _HotkeysCardState extends State<HotkeysCard> {
   }
 
   Future<void> _load() async {
+    if (_sending) return;
+    final request = ++_request;
     try {
       final i = await _app.client.cues();
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _take(i);
         _error = '';
@@ -430,6 +437,9 @@ class _HotkeysCardState extends State<HotkeysCard> {
   }
 
   Future<void> _press(String k) async {
+    if (_sending) return;
+    _request++;
+    setState(() => _sending = true);
     try {
       final i = await _app.client.cueKey(k);
       if (!mounted) return;
@@ -439,6 +449,8 @@ class _HotkeysCardState extends State<HotkeysCard> {
       });
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -455,10 +467,11 @@ class _HotkeysCardState extends State<HotkeysCard> {
           SxHeader(
             'Hotkeys',
             sub: i.keys.isEmpty
-                ? 'A key (or a pad here) that turns several buttons on together, or runs a cue list. Make them on the Cues tab.'
+                ? 'A key or pad that turns several buttons on together or runs a cue list.'
                 : 'Tap a pad or press its key. Pressed again, its buttons go off.',
             actions: [
               if (widget.tab != 'cues') MiniButton(i.keys.isEmpty ? 'Make hotkeys' : 'Edit', icon: Icons.keyboard, onPressed: () => _app.go('cues')),
+              if (i.keys.isEmpty && widget.onEdit != null) MiniButton('Make hotkeys', icon: Icons.keyboard, onPressed: widget.onEdit),
               if (widget.tab != 'cues' && i.keys.isNotEmpty)
                 MiniButton(folded ? 'Show' : 'Hide', icon: folded ? Icons.arrow_right : Icons.arrow_drop_down, onPressed: () => unawaited(_fold())),
             ],
@@ -476,10 +489,11 @@ class _HotkeysCardState extends State<HotkeysCard> {
                     lit: k.does == 'effect'
                         ? i.effects.any((s) => s.id == k.effectId && s.on)
                         : k.does == 'looks' && (k.presets.isNotEmpty ? i.presetKeysOn.contains(k.key) : k.looks.isNotEmpty && k.looks.every(on.contains)),
-                    onTap: i.playing ? () => _press(k.key) : null,
+                    onTap: i.playing && !_sending ? () => _press(k.key) : null,
                   ),
               ],
             ),
+            if (_sending) Text('Sending hotkey...', style: Sx.sub),
             if (!i.playing) ...[const SizedBox(height: 10), Text('Hotkeys work while the SX Player runs.', style: TextStyle(color: Sx.amber, fontSize: 12.5))],
           ],
           ErrorBox(_error),
@@ -512,7 +526,7 @@ class HotkeyPad extends StatelessWidget {
         onTap: onTap,
         child: Container(
           width: 132,
-          height: 76,
+          constraints: const BoxConstraints(minHeight: 76),
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           decoration: lit
               ? BoxDecoration(
@@ -538,13 +552,8 @@ class HotkeyPad extends StatelessWidget {
                   style: TextStyle(fontFamily: Sx.display, fontSize: 18, fontWeight: FontWeight.w700, color: onTap == null ? Sx.dim : color),
                 ),
               ),
-              const Spacer(),
-              Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: Sx.text, fontSize: 12, height: 1.2),
-              ),
+              const SizedBox(height: 4),
+              Text(label, style: TextStyle(color: Sx.text, fontSize: 12, height: 1.2)),
             ],
           ),
         ),

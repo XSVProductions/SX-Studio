@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../theme.dart';
+import '../health/issue_row.dart' show askConfirm;
 import '../../widgets/sx_widgets.dart';
 import '../aim/aim_scope_dialog.dart';
 import '../viz/viz_fields.dart';
@@ -23,7 +24,7 @@ class RigScreen extends StatefulWidget {
   State<RigScreen> createState() => _RigScreenState();
 }
 
-const _allHeads = ControlTip('All heads', 'Mark every mover as hung. Save to restore the complete chase scenes.');
+const _allHeads = ControlTip('Mark all hung', 'Mark every mover as hung. Save to restore the complete chase scenes.');
 const _reversePan = ControlTip('Pan', 'Reverse left and right for this head throughout the show when you save.');
 const _reverseTilt = ControlTip('Tilt', 'Reverse up and down for this head throughout the show when you save.');
 const _tidy = ControlTip('Tidy up', 'Arrange crowded and unplaced heads into rows in the 3D room layout.');
@@ -31,6 +32,7 @@ const _tidy = ControlTip('Tidy up', 'Arrange crowded and unplaced heads into row
 class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   RigPreview? _data;
   var _error = '';
+  var _editVersion = 0;
 
   /// Heads ticked as hung, saved or not.
   final _hung = <String>{};
@@ -47,6 +49,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   final _moved = <String, RigPlace>{};
   String? _sel;
   var _tidyNote = '';
+  final _roomKey = GlobalKey();
 
   @override
   String get tabId => 'rig';
@@ -58,7 +61,9 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   }
 
   @override
-  Future<void> load() async {
+  Future<void> load({bool replaceDraft = false}) async {
+    if (dirty && !replaceDraft) return;
+    final version = _editVersion;
     final app = AppScope.read(context);
     try {
       final d = await app.client.rig();
@@ -78,7 +83,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       } on ApiException catch (e) {
         placesError = e.message;
       }
-      if (!mounted) return;
+      if (!mounted || version != _editVersion) return;
       setState(() {
         _data = d;
         _places = places;
@@ -91,11 +96,24 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _data = null;
         _error = e.message;
       });
+      return;
     }
     app.setDirty(tabId, false);
+  }
+
+  Future<void> _refresh() async {
+    if (dirty &&
+        !await askConfirm(
+          context,
+          "Refresh Tonight's Rig?",
+          const Text('Refreshing replaces your unsaved fixture changes with the saved rig.'),
+          'Discard and refresh',
+        )) {
+      return;
+    }
+    if (mounted) await load(replaceDraft: true);
   }
 
   void _reset(RigPreview d) {
@@ -126,6 +144,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   bool get dirty => _hungDirty || _flipDirty || _moved.isNotEmpty;
 
   void _edit(VoidCallback f) {
+    _editVersion++;
     setState(f);
     AppScope.read(context).setDirty(tabId, dirty);
   }
@@ -168,7 +187,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         what: 'rig',
         busy: "Saving tonight's rig.",
         after: () async {
-          await load();
+          await load(replaceDraft: true);
           if (mounted) AppScope.read(context).showEdited();
         },
       );
@@ -184,7 +203,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     if (!dirty) return 'The show already matches these heads.';
     return [
       if (_flipDirty) 'Reversed heads: every scene and movement flips for those heads.',
-      if (_moved.isNotEmpty) "Moved heads: saved to SX Studio's 3D venue only. ShowXpress's views follow Rig Test.",
+      if (_moved.isNotEmpty) 'Moved heads: saved to the linked 3D venue.',
       if (_hungDirty)
         'Chase scenes change for the hung heads, and the BEAT scenes follow where they hang in the 2D view. The full scenes are kept, so ticking every head puts them back.',
     ].join(' ');
@@ -199,14 +218,14 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       bar: SaveBar(
         hint: _hint(app),
         actions: [
-          TextButton(onPressed: d != null && dirty ? _undo : null, child: const Text('Undo')),
+          OutlinedButton(onPressed: d != null && dirty ? _undo : null, child: const Text('Undo')),
           _allHeads.wrap(
             OutlinedButton(
               onPressed: d == null || d.heads.every((h) => _hung.contains(h.id)) ? null : () => _edit(() => _hung.addAll(d.heads.map((h) => h.id))),
-              child: const Text('All heads'),
+              child: const Text('Mark all hung'),
             ),
           ),
-          FilledButton(onPressed: d != null && dirty && _hung.isNotEmpty ? _save : null, child: const Text('Save')),
+          FilledButton(onPressed: d != null && dirty && _hung.isNotEmpty ? _save : null, child: const Text('Review rig changes')),
         ],
       ),
       children: [
@@ -215,11 +234,21 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
           children: [
             RigHeader(
               "Tonight's rig",
-              help: const ControlHelp('Rig controls', [_allHeads, _reversePan, _reverseTilt, _tidy]),
-              sub:
-                  'Tap the movers that are hung tonight. Chase scenes (CHASE, SKIP AROUND, SKIP FLASH...) drop the steps that would be dark without them, so nothing stutters. The BEAT scenes keep their style but are made again from where the hung heads are in the 2D view. Heads not hung are hidden in the 2D and 3D views, and the 3D view puts the hung heads where the 2D view has them. Tick them all again to put every scene back.',
+              help: const ControlHelp('Rig controls', [
+                ControlTip(
+                  'Hung tonight',
+                  'Saving skips unlit steps in the chase scenes, rebuilds the BEAT scenes around the hung heads and updates which fixtures appear in the rig views.',
+                ),
+                ControlTip('Reversed heads', 'Set pan or tilt reversal before aiming. It reverses that axis throughout the show when you save.'),
+                _allHeads,
+                _reversePan,
+                _reverseTilt,
+                _tidy,
+              ]),
+              sub: "Tap a fixture to mark whether it's hung tonight.",
               dirty: d == null ? null : dirty,
-              onRefresh: load,
+              onRefresh: _refresh,
+              refreshTip: 'Read the saved hung fixtures, reversals and room layout',
             ),
             ErrorBox(_error),
             if (d == null && _error.isEmpty)
@@ -230,38 +259,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
             if (d != null) ...[..._group(d, true), ..._group(d, false)],
           ],
         ),
-        if (d != null) ...[
-          SxListCard(
-            stretch: true,
-            children: [
-              Text('Reversed heads', style: Sx.title),
-              const SizedBox(height: 4),
-              Text.rich(
-                TextSpan(
-                  style: Sx.sub,
-                  children: [
-                    const TextSpan(
-                      text: "Use this instead of Pan / Tilt Reverse in a fixture's own menu. A head hung so it moves the same way as its partner? Tap ",
-                    ),
-                    TextSpan(text: 'pan', style: b),
-                    const TextSpan(text: ' (or '),
-                    TextSpan(text: 'tilt', style: b),
-                    const TextSpan(
-                      text:
-                          ') on it: every scene and movement in the show is flipped for that head, exactly what the fixture\'s menu does. Tap again to put it back. Leave the fixture\'s own menu as it is, and set this ',
-                    ),
-                    TextSpan(text: 'before', style: b),
-                    const TextSpan(text: ' you aim the movers.'),
-                  ],
-                ),
-              ),
-              ..._flipGroup(d, true),
-              ..._flipGroup(d, false),
-            ],
-          ),
-          SxCard(child: _room(d)),
-          SxListCard(stretch: true, children: _scenes(d, b)),
-        ],
+        if (d != null) ...[SxCard(key: _roomKey, child: _room(d)), SxListCard(stretch: true, children: _scenes(d, b))],
       ],
     );
   }
@@ -344,13 +342,14 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
           children: [
             Text('Room layout (SX Studio 3D)', style: Sx.title),
             if (layout != null && hung.isNotEmpty) _tidy.wrap(MiniButton('Tidy up', onPressed: tidy)),
+            if (layout == null) OutlinedButton(onPressed: () => AppScope.read(context).go('viz'), child: const Text('Link venue in 3D View')),
           ],
         ),
         const SizedBox(height: 4),
         Text(
           layout == null
-              ? "Where the heads are in SX Studio's 3D View. Link a venue in 3D View to place them here. ShowXpress's 2D view is set in Rig Test."
-              : "${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Where the heads are in SX Studio's 3D View: drag a head or enter its position in feet. The top is the back of the room. ShowXpress's 2D view is set in Rig Test, not here.",
+              ? "Where the heads are in SX Studio's 3D View. Link a venue in 3D View to place them here."
+              : "${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Where the heads are in SX Studio's 3D View: drag a head or enter its position in feet. The top is the back of the room.",
           style: Sx.sub,
         ),
         const SizedBox(height: 12),
@@ -443,26 +442,6 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     );
   }
 
-  /// [tiles] cut into rows of equal columns, the old `.heads` grid: 8 across,
-  /// 4 on a narrow screen. One child per row, so the card builds only the
-  /// rows on screen.
-  List<Widget> _rows(List<Widget> tiles) {
-    final cols = rigNarrow(context) ? 4 : 8;
-    final g = sxPhone(context) ? 6.0 : 8.0;
-    return [
-      for (var i = 0; i < tiles.length; i += cols)
-        Padding(
-          padding: EdgeInsets.only(top: i == 0 ? 0 : g),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var k = 0; k < cols; k++) ...[if (k > 0) SizedBox(width: g), Expanded(child: i + k < tiles.length ? tiles[i + k] : const SizedBox())],
-            ],
-          ),
-        ),
-    ];
-  }
-
   List<Widget> _group(RigPreview d, bool is140) {
     final hs = d.heads.where((h) => h.is140 == is140).toList();
     if (hs.isEmpty) return const [];
@@ -473,49 +452,62 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         onAll: () => _edit(() => _hung.addAll(hs.map((h) => h.id))),
         onNone: () => _edit(() => _hung.removeAll(hs.map((h) => h.id))),
       ),
-      ..._rows([
-        for (final h in hs)
-          HeadTile(
-            title: '#${h.num}',
-            sub: _hung.contains(h.id) ? 'hung' : 'not here',
-            on: _hung.contains(h.id),
-            changed: _hung.contains(h.id) != h.on,
-            onTap: () => _edit(() => _hung.contains(h.id) ? _hung.remove(h.id) : _hung.add(h.id)),
-          ),
-      ]),
+      for (final h in hs) _fixtureRow(h),
     ];
   }
 
-  List<Widget> _flipGroup(RigPreview d, bool is140) {
-    final hs = d.heads.where((h) => h.is140 == is140).toList();
-    if (hs.isEmpty) return const [];
-    final n = hs.where((h) => (_flip[h.id]?.pan ?? false) || (_flip[h.id]?.tilt ?? false)).length;
-    void toggle(String id, bool pan) => _edit(() {
-      final f = _flip[id] ?? (pan: false, tilt: false);
-      _flip[id] = pan ? (pan: !f.pan, tilt: f.tilt) : (pan: f.pan, tilt: !f.tilt);
+  Widget _fixtureRow(RigHead head) {
+    final hung = _hung.contains(head.id);
+    final flip = _flip[head.id] ?? noFlip;
+    final changed = hung != head.on || _flipChanged(head) || _moved.containsKey(head.id);
+    void toggle(bool pan) => _edit(() {
+      _flip[head.id] = pan ? (pan: !flip.pan, tilt: flip.tilt) : (pan: flip.pan, tilt: !flip.tilt);
     });
-    return [
-      HeadGroupHeader(is140 ? '140SR' : '251SR', n > 0 ? '$n reversed' : 'none reversed'),
-      ..._rows([
-        for (final h in hs)
-          () {
-            final f = _flip[h.id] ?? (pan: false, tilt: false);
-            return HeadTile(
-              title: '#${h.num}',
-              on: f.pan || f.tilt,
-              changed: _flipChanged(h),
-              blue: true,
-              extra: Wrap(
-                alignment: WrapAlignment.center,
+    return Container(
+      decoration: BoxDecoration(
+        color: hung ? Sx.panel : Sx.tint(Sx.amber).color,
+        border: Border(top: BorderSide(color: Sx.line)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          OutlinedButton(
+            onPressed: () => _edit(() {
+              if (hung) {
+                _hung.remove(head.id);
+              } else {
+                _hung.add(head.id);
+              }
+            }),
+            child: Text.rich(
+              TextSpan(
                 children: [
-                  _Axis('pan', Icons.swap_horiz, _reversePan.message, f.pan, () => toggle(h.id, true)),
-                  _Axis('tilt', Icons.swap_vert, _reverseTilt.message, f.tilt, () => toggle(h.id, false)),
+                  TextSpan(text: '#${head.num}'),
+                  TextSpan(
+                    text: hung ? '  Hung' : '  Not hung',
+                    style: TextStyle(color: hung ? Sx.dim : Sx.amberText),
+                  ),
                 ],
               ),
-            );
-          }(),
-      ]),
-    ];
+            ),
+          ),
+          _Axis('pan', Icons.swap_horiz, _reversePan.message, flip.pan, () => toggle(true)),
+          _Axis('tilt', Icons.swap_vert, _reverseTilt.message, flip.tilt, () => toggle(false)),
+          if (hung)
+            MiniButton(
+              _place(head.id)?.x != null ? '3D position' : 'Place in 3D',
+              onPressed: () {
+                setState(() => _sel = head.id);
+                if (_roomKey.currentContext case final target?) Scrollable.ensureVisible(target);
+              },
+            ),
+          if (changed) Text('Unsaved', style: TextStyle(color: Sx.amberText, fontSize: 11)),
+        ],
+      ),
+    );
   }
 
   /// The chase scenes card's rows: the heading, one row per scene, the legend.
@@ -593,18 +585,18 @@ class _Axis extends StatelessWidget {
         builder: (context, _) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
           decoration: BoxDecoration(
-            color: on ? Sx.blue.withValues(alpha: .25) : null,
-            border: Border.all(color: on ? Sx.blue : Sx.line),
+            color: on ? Sx.accent.withValues(alpha: .12) : null,
+            border: Border.all(color: on ? Sx.accent : Sx.line),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 13, color: on ? Sx.text : Sx.mute),
+              Icon(icon, size: 13, color: on ? Sx.accent : Sx.text2),
               const SizedBox(width: 3),
               Text(
                 text,
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: on ? Sx.text : Sx.mute),
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: on ? Sx.accent : Sx.text2),
               ),
             ],
           ),
@@ -642,7 +634,7 @@ class _SceneRow extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Sx.text),
             ),
             if (s.trimmed) _Tag('trimmed now', Sx.amber, .4, 'trimmed for the rig saved last time'),
-            if (s.edited) _Tag('edited', Sx.red, .45, 'Changed in ShowXpress while it was trimmed. That version now counts as the full scene.'),
+            if (s.edited) _Tag('edited', Sx.red, .45, 'Changed on disk while it was trimmed. That version now counts as the full scene.'),
           ],
         ),
         if (others.isNotEmpty) Text('button: ${others.join(', ')}', style: TextStyle(color: Sx.dim, fontSize: 11.5)),

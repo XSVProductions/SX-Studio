@@ -37,6 +37,28 @@ Future<ToolResult> _call(Future<ToolResult> Function() f) async {
 /// Port of the old page's `sxLaunch`.
 Future<void> launchSx(BuildContext context) async {
   final app = AppScope.read(context);
+  // Opening ShowXpress while the SX Player drives the lights would fight it
+  // for the DMX interface. Hand over properly instead, as the Player does.
+  if (app.status?.play ?? false) {
+    final ok = await sxAsk(
+      context,
+      'Hand over to ShowXpress?',
+      'The SX Player is playing the lights now. Opening ShowXpress hands over: the player stops and ShowXpress carries on with what is playing.\n\n'
+          'The lights are dark for a few seconds while ShowXpress starts.',
+      'Hand over',
+    );
+    if (!ok || !context.mounted) return;
+    app.setBusy('Handing over to ShowXpress.');
+    try {
+      final r = await app.client.labHandoff();
+      if (!r.ok) app.showResult(failedResult('sx', r.error, out: r.out));
+    } on ApiException catch (e) {
+      app.showResult(failedResult('sx', e.message));
+    }
+    app.setBusy('');
+    await app.refresh();
+    return;
+  }
   app.setBusy('Starting ShowXpress.');
   var r = await _call(app.client.sxLaunch);
   if (r.ok && r.extra['already'] == true) {

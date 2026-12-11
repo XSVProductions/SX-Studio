@@ -228,6 +228,7 @@ class MusicInfo {
     required this.os2lOn,
     required this.os2lPort,
     required this.missing,
+    this.buttons = const [],
   });
 
   factory MusicInfo.fromJson(Json j) => MusicInfo(
@@ -238,6 +239,7 @@ class MusicInfo {
     os2lOn: j.boolean('os2lOn'),
     os2lPort: j.integer('os2lPort'),
     missing: j.strList('missing'),
+    buttons: j.strList('buttons'),
   );
 
   final MusicSettings settings;
@@ -256,6 +258,9 @@ class MusicInfo {
   /// Titles in the settings that no live button has.
   final List<String> missing;
 
+  /// Button titles available for the detector's lighting actions.
+  final List<String> buttons;
+
   Json toJson() => {
     'ok': true,
     'settings': settings.toJson(),
@@ -265,6 +270,7 @@ class MusicInfo {
     'os2lOn': os2lOn,
     'os2lPort': os2lPort,
     'missing': missing,
+    if (buttons.isNotEmpty) 'buttons': buttons,
   };
 }
 
@@ -276,7 +282,8 @@ extension MusicApi on SxClient {
   /// Saves the settings. A running detector picks them up at once.
   Future<MusicInfo> musicSave(MusicSettings s) => post('/api/music/save', {'settings': s.toJson()}, MusicInfo.fromJson);
 
-  Future<MusicStatus> musicStart() => post('/api/music/start', const <String, Object?>{}, (j) => MusicStatus.fromJson(j.obj('status')));
+  Future<MusicStatus> musicStart({bool audioOnly = false}) =>
+      post('/api/music/start', {if (audioOnly) 'audioOnly': true}, (j) => MusicStatus.fromJson(j.obj('status')));
 
   /// Starts recording what the detector hears (listening first if it isn't), or stops the recording.
   Future<MusicStatus> musicRecord(bool on) => post('/api/music/record', {'on': on}, (j) => MusicStatus.fromJson(j.obj('status')));

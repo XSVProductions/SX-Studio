@@ -186,7 +186,16 @@ class StateTag extends StatelessWidget {
 /// A card's top row as the rig tabs have it: title and explanation, then the
 /// saved/unsaved pill and Refresh. On a phone the pill goes under the text.
 class RigHeader extends StatelessWidget {
-  const RigHeader(this.title, {super.key, this.sub, this.subText, this.dirty, required this.onRefresh, this.help});
+  const RigHeader(
+    this.title, {
+    super.key,
+    this.sub,
+    this.subText,
+    this.dirty,
+    required this.onRefresh,
+    this.help,
+    this.refreshTip = 'Read the saved show again',
+  });
 
   final String title;
   final String? sub;
@@ -196,8 +205,9 @@ class RigHeader extends StatelessWidget {
 
   /// Null hides the pill (while loading or after an error).
   final bool? dirty;
-  final VoidCallback onRefresh;
+  final VoidCallback? onRefresh;
   final Widget? help;
+  final String refreshTip;
 
   @override
   Widget build(BuildContext context) {
@@ -210,14 +220,22 @@ class RigHeader extends StatelessWidget {
         subText ?? Text(sub ?? '', style: Sx.sub),
       ],
     );
-    final refresh = OutlinedButton.icon(onPressed: onRefresh, icon: const Icon(Icons.refresh, size: 17), label: const Text('Refresh'));
+    final refresh = Tooltip(
+      message: refreshTip,
+      child: OutlinedButton.icon(onPressed: onRefresh, icon: const Icon(Icons.refresh, size: 17), label: const Text('Refresh')),
+    );
     if (phone) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           text,
           const SizedBox(height: 10),
-          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), ?help, refresh]),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [if (dirty != null) StateTag(dirty!), ?help, if (onRefresh != null) refresh],
+          ),
         ],
       );
     }
@@ -226,7 +244,7 @@ class RigHeader extends StatelessWidget {
         Expanded(child: text),
         if (dirty != null) Padding(padding: const EdgeInsets.only(left: 10), child: StateTag(dirty!)),
         ?help,
-        Padding(padding: const EdgeInsets.only(left: 10), child: refresh),
+        if (onRefresh != null) Padding(padding: const EdgeInsets.only(left: 10), child: refresh),
       ],
     );
   }

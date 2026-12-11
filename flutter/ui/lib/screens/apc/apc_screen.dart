@@ -29,6 +29,9 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
   ApcEdits? _e;
   var _error = '';
   var _loading = true;
+  bool _moving = false;
+  final _changes = ValueNotifier(0);
+  final _problems = GlobalKey();
 
   /// Whether the tab was on show at the last rebuild.
   bool? _shown;
@@ -41,6 +44,12 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _changes.dispose();
+    super.dispose();
   }
 
   /// Opening the tab with nothing unsaved reads the pads again, since a Health
@@ -89,7 +98,11 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
   void _edit(void Function(ApcEdits e) f) {
     final e = _e;
     if (e == null) return;
-    setState(() => f(e));
+    setState(() {
+      f(e);
+      if (e.selected == null) _moving = false;
+    });
+    _changes.value++;
     AppScope.read(context).setDirty('apc', e.dirty);
   }
 
@@ -124,6 +137,28 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
         (text: many ? 'Take ${p.title} off the pads' : 'Take off the pads', enabled: true, go: () => _edit((e) => e.takeOffFromMenu(p.sec))),
       ],
     ]);
+  }
+
+  Future<void> _tapPad(int n) async {
+    if (_moving) {
+      _edit((e) => e.tap(n));
+      return;
+    }
+    _edit((e) => e.inspect(n));
+    if (!sxPhone(context) || _e?.selected == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => SingleChildScrollView(
+        padding: const EdgeInsets.all(14),
+        child: ValueListenableBuilder(
+          valueListenable: _changes,
+          builder: (_, _, _) => _side(_e!, close: () => Navigator.pop(sheet)),
+        ),
+      ),
+    );
+    if (mounted && !_moving) _deselect();
   }
 
   @override
@@ -174,7 +209,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
                   'APC mini pads',
                   sub:
                       "The 8x8 grid as it sits on the controller (top row first), in each pad's own colours. "
-                      'Tap a pad, then tap where it should go, or pick its colours.',
+                      'Tap a pad to inspect it. Choose Move to another pad to change the assignment.',
                   actions: [
                     const ControlHelp('APC mini controls', [_movePad, _takeOff, _putBack, _faderCc]),
                     OutlinedButton(onPressed: _load, child: const Text('Refresh')),
@@ -188,7 +223,15 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
                   ),
                 if (e != null) ...[
                   const SizedBox(height: 14),
-                  if (stacked) ...[_grid(e), const SizedBox(height: 18), _side(e)],
+                  if (e.issues.any((issue) => issue.level != 'info'))
+                    OutlinedButton(
+                      onPressed: () {
+                        if (_problems.currentContext case final target?) Scrollable.ensureVisible(target);
+                      },
+                      child: Text('${e.issues.where((issue) => issue.level != 'info').length} pad problems'),
+                    ),
+                  if (_moving) Text('Tap the destination pad. An occupied pad swaps assignments.', style: Sx.sub),
+                  if (stacked) ...[_grid(e), const SizedBox(height: 18), if (!sxPhone(context) || _moving) _side(e)],
                   if (!stacked)
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -205,6 +248,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
           ),
           if (e != null)
             SxCard(
+              key: _problems,
               child: TapRegion(
                 groupId: _keep,
                 onTapOutside: (_) => _deselect(),
@@ -244,19 +288,20 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
       data: e.dragFrom(n),
       size: Size.square(size),
       child: GestureDetector(
-        onTap: () => _edit((e) => e.tap(n)),
+        onTap: () => _tapPad(n),
         onSecondaryTapUp: (d) => _menu(n, d.globalPosition),
         child: _Pad(edits: e, n: n, drop: over.isNotEmpty),
       ),
     ),
   );
 
-  Widget _side(ApcEdits e) {
+  Widget _side(ApcEdits e, {VoidCallback? close}) {
     final sel = e.selected == null ? null : e.pad(e.selected!);
     final kv = <(String, Widget)>[];
     late final Widget body;
     if (sel != null) {
       final n = e.note[sel.sec]!;
+      final onPad = e.at(n);
       final where = n < 0
           ? 'none, will be taken off'
           : e.onGrid(sel)
@@ -293,6 +338,14 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(sel.title, style: Sx.title),
+          if (onPad.length > 1)
+            OutlinedButton(
+              onPressed: () => _edit((e) {
+                e.selected = onPad[(onPad.indexWhere((p) => p.sec == sel.sec) + 1) % onPad.length].sec;
+                e.message = '';
+              }),
+              child: Text('Inspect next button (${onPad.length} on this pad)'),
+            ),
           ApcKv(kv),
           if (e.onGrid(sel)) ...[
             Text('Colour while playing', style: TextStyle(fontSize: 12, color: Sx.dim)),
@@ -303,7 +356,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(
-              e.message.isNotEmpty ? e.message : 'Tap a colour to change it, or tap the pad it should go to. Tapping a used pad swaps the two.',
+              e.message.isNotEmpty ? e.message : 'Tap a colour to change how the pad appears.',
               style: TextStyle(fontSize: 13, color: e.message.isNotEmpty ? Sx.amber : Sx.dim),
             ),
           ),
@@ -311,8 +364,29 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _takeOff.wrap(OutlinedButton(onPressed: () => _edit((e) => e.takeOff(sel.sec)), child: const Text('Take off the pads'))),
-              OutlinedButton(onPressed: () => _edit((e) => e.deselect()), child: const Text('Done')),
+              OutlinedButton(
+                onPressed: () {
+                  setState(() => _moving = true);
+                  close?.call();
+                },
+                child: const Text('Move to another pad'),
+              ),
+              _takeOff.wrap(
+                OutlinedButton(
+                  onPressed: () {
+                    _edit((e) => e.takeOff(sel.sec));
+                    close?.call();
+                  },
+                  child: const Text('Take off the pads'),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: () {
+                  _edit((e) => e.deselect());
+                  close?.call();
+                },
+                child: const Text('Done'),
+              ),
             ],
           ),
         ],
@@ -331,7 +405,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 8),
             child: Text(
-              'Tap a pad to see what it plays, then tap where it should go, or drag it there. Right-click a pad to take it off. '
+              'Tap a pad to inspect it, or drag the pad to move it. '
               'A blue dot means moved, not saved yet.',
               style: Sx.sub,
             ),
@@ -437,6 +511,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
               MiniButton(
                 'Move to a pad',
                 onPressed: () => _edit((e) {
+                  _moving = true;
                   e.selected = i.sec;
                   e.message = 'Tap a free pad to put it there.';
                 }),
@@ -477,6 +552,7 @@ class _Pad extends StatelessWidget {
     final p = here.firstWhere((x) => x.sec == e.selected, orElse: () => here.first);
     final sel = here.any((x) => x.sec == e.selected);
     final dup = here.length > 1;
+    final phone = sxPhone(context);
     final moved = here.any(e.changed);
     // The old page's text-shadow without its 2 px blur. Blurring the shadow under every
     // pad's two labels made each frame of this tab take six times as long to draw.
@@ -500,7 +576,7 @@ class _Pad extends StatelessWidget {
               stops: const [.35, 1],
               colors: [(padColor(e.off(p)) ?? padNoIdle), Color.lerp(padColor(e.off(p)) ?? padNoIdle, apcBody, .6)!],
             ),
-            border: Border.all(color: dup ? Sx.red : Sx.line, width: dup ? 2 : 1),
+            border: Border.all(color: dup || !p.sceneOk ? Sx.red : Sx.line, width: dup || !p.sceneOk ? 2 : 1),
             borderRadius: BorderRadius.circular(7),
           ),
           child: Stack(
@@ -538,17 +614,18 @@ class _Pad extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      p.title,
+                      phone ? '${8 - n ~/ 8}.${n % 8 + 1}' : p.title,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10, height: 1.15, fontWeight: FontWeight.w600, color: p.sceneOk ? padText : Sx.redText, shadows: shadow),
                     ),
-                    Text(
-                      p.pageName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 8.5, color: padSubText, shadows: shadow),
-                    ),
+                    if (!phone)
+                      Text(
+                        p.pageName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 8.5, color: padSubText, shadows: shadow),
+                      ),
                   ],
                 ),
               ),

@@ -44,11 +44,12 @@ Future<void> enableRemote(BuildContext context, {Future<void> Function()? after}
 
 /// Buttons that go on together, under one name ("DF CHECK 140 + 251").
 class RemoteSet {
-  const RemoteSet(this.label, this.titles, {this.tip});
+  const RemoteSet(this.label, this.titles, {this.tip, this.action});
 
   final String label;
   final List<String> titles;
   final ControlTip? tip;
+  final String? action;
 }
 
 bool _isSetup(String page) => RegExp(r'^\s*setup\s*$', caseSensitive: false).hasMatch(page);
@@ -63,7 +64,7 @@ bool _isSetup(String page) => RegExp(r'^\s*setup\s*$', caseSensitive: false).has
 ///
 /// Port of `remRefresh`, `remDraw`, `remAct` and `remPoll` in the old page.
 class RemoteRow extends StatefulWidget {
-  const RemoteRow({super.key, required this.tab, required this.sets, this.margin = const EdgeInsets.only(bottom: 14)});
+  const RemoteRow({super.key, required this.tab, required this.sets, this.margin = const EdgeInsets.only(bottom: 14), this.large = false});
 
   /// The tab this row sits in. It only acts while that tab is on show.
   final String tab;
@@ -74,6 +75,7 @@ class RemoteRow extends StatefulWidget {
   /// Space around the row. The old `.remrow` has 14 px under it; Rig Test's
   /// row (`style="margin:12px 0 0"`) has 12 px above instead.
   final EdgeInsets margin;
+  final bool large;
 
   @override
   State<RemoteRow> createState() => _RemoteRowState();
@@ -175,7 +177,7 @@ class _RemoteRowState extends State<RemoteRow> {
 
   /// Port of `remRefresh`.
   Future<RemoteState?> _refresh({required bool auto, String note = ''}) async {
-    if (!mounted || _busy) return null;
+    if (!mounted || _busy || _app.standalone) return null;
     _busy = true;
     final app = _app, s = app.status;
     final doAuto = auto && app.sxOpen && !(s?.auto?.running ?? false) && !(s?.pend ?? false);
@@ -218,6 +220,20 @@ class _RemoteRowState extends State<RemoteRow> {
     }
   }
 
+  Future<void> _stopTests(List<String> titles) async {
+    try {
+      final r = await _app.client.remotePress(const [], release: titles);
+      if (!mounted) return;
+      setState(() {
+        _r = r;
+        _note = '';
+        _auto = false;
+      });
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _note = error.message);
+    }
+  }
+
   Future<void> _off() async {
     final autoOn = _app.status?.auto?.running ?? false;
     final ok = await askSx(
@@ -241,7 +257,7 @@ class _RemoteRowState extends State<RemoteRow> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     // An SX Studio project plays its own scenes on the SX Player: no ShowXpress remote
-    if (app.standalone) return PlayerSets(sets: widget.sets, margin: widget.margin);
+    if (app.standalone) return PlayerSets(sets: widget.sets, margin: widget.margin, large: widget.large);
     final r = _r, sets = widget.sets;
 
     var text = '';
@@ -285,10 +301,17 @@ class _RemoteRowState extends State<RemoteRow> {
           : 'Nothing is playing in ShowXpress.';
       for (final s in sets) {
         final miss = s.titles.any((x) => !have.contains(x));
-        final b = MiniButton(s.label, on: identical(cur, s), onPressed: miss ? null : () => _set(s));
+        final b = widget.large
+            ? FilledButton(onPressed: miss ? null : () => _set(s), child: Text('Play ${s.label}'))
+            : MiniButton(s.action ?? s.label, on: identical(cur, s), onPressed: miss ? null : () => _set(s));
         actions.add(miss ? Tooltip(message: 'Not in the show yet', child: b) : s.tip?.wrap(b) ?? b);
       }
-      if (on.isNotEmpty) actions.add(_allOffTip.wrap(MiniButton('All off', onPressed: _off)));
+      if (widget.large) {
+        final titles = sets.expand((set) => set.titles).where(on.contains).toList();
+        actions.add(_stopTestTip.wrap(OutlinedButton(onPressed: titles.isEmpty ? null : () => _stopTests(titles), child: const Text('Stop'))));
+      } else if (on.isNotEmpty) {
+        actions.add(_allOffTip.wrap(MiniButton('All off', onPressed: _off)));
+      }
     }
 
     // the old `.remrow`
@@ -348,10 +371,11 @@ class _RemoteRowState extends State<RemoteRow> {
 /// In an SX Studio project: plays [sets] on the SX Player, starting it first
 /// when it isn't playing. Without a DMX interface it plays to the 3D View.
 class PlayerSets extends StatefulWidget {
-  const PlayerSets({super.key, required this.sets, this.margin = EdgeInsets.zero});
+  const PlayerSets({super.key, required this.sets, this.margin = EdgeInsets.zero, this.large = false});
 
   final List<RemoteSet> sets;
   final EdgeInsets margin;
+  final bool large;
 
   @override
   State<PlayerSets> createState() => _PlayerSetsState();
@@ -400,14 +424,18 @@ class _PlayerSetsState extends State<PlayerSets> {
   Future<String> _stop(SxClient client) async {
     for (final set in widget.sets) {
       for (final t in set.titles) {
-        await client.labTitle(t, on: false);
+        final result = await client.labTitle(t, on: false);
+        if (!result.ok) throw _Refused(result.error.isNotEmpty ? result.error : 'Could not stop $t.');
       }
     }
     return 'Stopped.';
   }
 
   Widget _playButton(RemoteSet set) {
-    final button = MiniButton('Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: _busy ? null : () => _run((c) => _play(c, set)));
+    final press = _busy ? null : () => _run((c) => _play(c, set));
+    final button = widget.large
+        ? FilledButton.icon(onPressed: press, icon: const Icon(Icons.play_arrow_rounded), label: Text(set.action ?? 'Play ${set.label}'))
+        : MiniButton(set.action ?? 'Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: press);
     return set.tip?.wrap(button) ?? button;
   }
 
@@ -423,7 +451,11 @@ class _PlayerSetsState extends State<PlayerSets> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             for (final set in widget.sets) _playButton(set),
-            _stopTestTip.wrap(MiniButton('Stop', icon: Icons.stop_rounded, onPressed: _busy ? null : () => _run(_stop))),
+            _stopTestTip.wrap(
+              widget.large
+                  ? OutlinedButton.icon(onPressed: _busy ? null : () => _run(_stop), icon: const Icon(Icons.stop_rounded), label: const Text('Stop'))
+                  : MiniButton('Stop', icon: Icons.stop_rounded, onPressed: _busy ? null : () => _run(_stop)),
+            ),
           ],
         ),
         if (_note.isNotEmpty)

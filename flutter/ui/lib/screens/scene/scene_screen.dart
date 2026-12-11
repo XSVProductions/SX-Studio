@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -35,7 +36,11 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   var _query = '';
 
   /// The open scene's working copy, or null on the list.
+  final _collapsedPages = <String, bool>{};
   SceneWork? _work;
+  SceneOpen? _diskChange;
+  String? _diskCheckError;
+  var _diskRequest = 0;
   var _cur = 0;
   var _sel = <String>{};
   var _selVer = 0;
@@ -86,17 +91,61 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     });
   }
 
-  /// The queue saved into the show: read the list again, and the open scene
-  /// from disk, keeping the step and picked heads. The old `reloadAll`.
-  /// (When ShowXpress closes the old page left the Scene Editor alone.)
+  /// Refresh the index and check the open file without replacing its draft.
   @override
   void onQueueRan() => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (!mounted) return;
-    _list = null;
-    unawaited(_loadList());
-    final w = _work;
-    if (w != null) unawaited(_open(w.scene.file, keep: true));
+    unawaited(_loadList(background: true));
+    unawaited(_checkDisk());
   });
+
+  Future<void> _checkDisk() async {
+    final work = _work;
+    if (work == null) return;
+    final request = ++_diskRequest;
+    try {
+      final disk = await _app.client.scene(work.scene.file);
+      if (!mounted || !identical(_work, work) || request != _diskRequest) return;
+      if (disk.sha != work.scene.sha && !work.dirty && _pv == null && _busy.isEmpty) {
+        _useScene(disk, keep: true);
+      } else {
+        setState(() {
+          _diskChange = disk.sha != work.scene.sha ? disk : null;
+          _diskCheckError = null;
+        });
+      }
+    } on ApiException catch (error) {
+      if (mounted && identical(_work, work) && request == _diskRequest) setState(() => _diskCheckError = error.message);
+    }
+  }
+
+  Future<void> _compareDisk(SceneWork work, SceneOpen disk) {
+    final baseline = work.scene.steps ?? const <SceneEditStep>[];
+    final updated = disk.steps ?? const <SceneEditStep>[];
+    final overlap = baseline.length < updated.length ? baseline.length : updated.length;
+    final changed = [
+      for (var index = 0; index < overlap; index++)
+        if (jsonEncode(baseline[index].toJson()) != jsonEncode(updated[index].toJson())) index + 1,
+    ];
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Compare scene versions'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Your draft: ${work.steps.length} steps, ${work.what()}.'),
+            const SizedBox(height: 8),
+            Text('Saved scene: ${updated.length} steps, ${disk.heads?.length ?? 0} heads.'),
+            if (changed.isNotEmpty) Text('${changed.length} saved steps changed: ${changed.take(12).join(', ')}${changed.length > 12 ? ', and more' : ''}.'),
+            if (baseline.length != updated.length) Text('The saved scene previously had ${baseline.length} steps.'),
+          ],
+        ),
+        actions: [OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Keep editing'))],
+      ),
+    );
+  }
 
   @override
   void dispose() {
@@ -122,8 +171,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
 
   void _markDirty() => _app.setDirty(_tab, _work?.dirty ?? false);
 
-  Future<void> _loadList() async {
-    setState(() => _busy = 'Loading.');
+  Future<void> _loadList({bool background = false}) async {
+    if (!background) setState(() => _busy = 'Loading.');
     try {
       final l = await _app.client.scenes();
       if (!mounted) return;
@@ -135,7 +184,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       if (!mounted) return;
       setState(() => _error = e.message);
     }
-    if (mounted) setState(() => _busy = '');
+    if (mounted && !background) setState(() => _busy = '');
   }
 
   Future<bool> _leaveOk() async =>
@@ -165,13 +214,18 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       }
       return;
     }
-    if (!mounted) return;
-    final was = keep && _work?.scene.file == file;
-    final w = SceneWork(r);
+    if (mounted) _useScene(r, keep: keep);
+  }
+
+  void _useScene(SceneOpen scene, {required bool keep}) {
+    final was = keep && _work?.scene.file == scene.file;
+    final w = SceneWork(scene);
     setState(() {
       _busy = '';
       _error = '';
       _work = w;
+      _diskChange = null;
+      _diskCheckError = null;
       _backups = [];
       if (was) {
         _cur = _cur.clamp(0, w.steps.isEmpty ? 0 : w.steps.length - 1);
@@ -229,6 +283,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     if (!mounted) return;
     setState(() {
       _work = null;
+      _diskChange = null;
+      _diskCheckError = null;
       _backups = [];
     });
     _markDirty();
@@ -358,7 +414,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
 
   Future<void> _save() async {
     final w = _work;
-    if (w == null || !w.dirty) return;
+    if (w == null || !w.dirty || _diskChange != null) return;
     await runSave(context, () => _app.client.sceneSave(w.body()), what: 'scene', busy: 'Saving the scene.', after: () => _open(w.scene.file, keep: true));
     unawaited(_loadList());
   }
@@ -407,7 +463,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
 
   /// Closes ShowXpress for the preview when it is open, after asking. Port of `sxCloseLive`.
   Future<({bool go, bool reo})> _closeSx() async {
-    if (!_app.sxOpen) return (go: true, reo: false);
+    if (!_app.sxBlocks) return (go: true, reo: false);
     final ok = await sceneAsk(context, 'Close ShowXpress to see the scene on the lights?', [
       ('Only one program can use the DMX interface, so ShowXpress closes while you preview. ', false),
       ('Save your show first', true),
@@ -540,9 +596,11 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               : w == null
               ? 'Open a scene to change it.'
               : w.readonly
-              ? 'This scene can only be changed in ShowXpress.'
-              : app.sxOpen
+              ? (app.standalone ? 'This scene is read-only in SX Studio.' : 'This scene can only be changed in ShowXpress.')
+              : app.sxBlocks
               ? 'ShowXpress is open. A save waits until it closes.'
+              : _diskChange != null
+              ? 'Review the disk change before saving.'
               : dirty
               ? '${w.what()}. Only that is changed in the file.'
               : 'Matches the show.';
@@ -550,7 +608,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
             hint: hint,
             actions: [
               OutlinedButton(onPressed: dirty && _busy.isEmpty ? _undo : null, child: const Text('Undo changes')),
-              FilledButton(onPressed: dirty && _busy.isEmpty ? _save : null, child: const Text('Save scene')),
+              FilledButton(onPressed: dirty && _busy.isEmpty && _diskChange == null ? _save : null, child: const Text('Save scene')),
             ],
           );
         },
@@ -563,30 +621,54 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           children: [
             SxHeader(
               w?.scene.name ?? 'Scene Editor',
-              sub:
-                  "Change a scene's steps and values and see it on the lights. Saving changes only what you changed in the scene file. "
-                  'Everything else in it stays exactly as ShowXpress wrote it.',
+              sub: app.standalone
+                  ? "Change a scene's steps and values and preview it on the lights."
+                  : 'Edit and preview scenes. Other values stay as ShowXpress saved them.',
               actions: [
                 if (w != null && !phone) _stateTag(w),
                 if (w != null) OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All scenes')),
-                OutlinedButton(onPressed: _history, child: const Text('Change history')),
-                if (!phone || w == null) OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+                if (phone)
+                  PopupMenuButton<String>(
+                    tooltip: 'Scene options',
+                    onSelected: (_) => _history(),
+                    itemBuilder: (_) => const [PopupMenuItem(value: 'history', child: Text('Change history'))],
+                  )
+                else
+                  OutlinedButton(onPressed: _history, child: const Text('Change history')),
+                if (!phone || w == null)
+                  Tooltip(
+                    message: w == null ? 'Read the scene list again' : 'Read the saved scene again',
+                    child: OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+                  ),
               ],
             ),
             ErrorBox(_error),
+            if (w != null && (_diskChange != null || _diskCheckError != null)) _diskBanner(w),
             if (w == null) ..._listView(phone) else ..._editor(w, phone),
           ],
         ),
-        if (w != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              onPressed: () => showDialog<void>(context: context, builder: (_) => SceneImpactPanel(_app.client, w.scene.file)),
-              child: const Text('What touches this scene'),
-            ),
-          ),
-        if (w != null && _backups.isNotEmpty) _backupsCard(app.sxOpen),
+        if (w != null && _backups.isNotEmpty) _backupsCard(app.sxBlocks),
       ],
+    );
+  }
+
+  Widget _diskBanner(SceneWork work) {
+    final disk = _diskChange;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(disk != null ? 'Scene changed on disk' : "Couldn't check the saved scene", style: Sx.sub.copyWith(color: Sx.amberText)),
+          if (disk != null) ...[
+            OutlinedButton(onPressed: () => _compareDisk(work, disk), child: const Text('Compare')),
+            OutlinedButton(onPressed: _reload, child: const Text('Reload saved scene')),
+          ] else
+            OutlinedButton(onPressed: _checkDisk, child: const Text('Retry')),
+        ],
+      ),
     );
   }
 
@@ -617,6 +699,12 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       for (final s in l.scenes)
         if (q.isEmpty || s.name.toLowerCase().contains(q) || s.used.any((u) => u.toLowerCase().contains(q))) s,
     ];
+    final byPage = <String, List<SceneListItem>>{};
+    for (final scene in ls) {
+      final page = scene.used.firstOrNull?.split(':').first.trim() ?? 'No live button';
+      byPage.putIfAbsent(page, () => []).add(scene);
+    }
+    final pages = byPage.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     final count = Text('${l.scenes.length} scenes${q.isNotEmpty ? ' · ${ls.length} found' : ''} · tap one to open it', style: Sx.sub);
     final search = SizedBox(
       width: phone ? double.infinity : 230,
@@ -645,14 +733,27 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           padding: const EdgeInsets.only(top: 10),
           child: Text('No scene matches.', style: Sx.sub),
         ),
-      for (final s in ls.take(500))
-        SceneRow(
-          name: s.name,
-          tag: s.trimmed ? SceneTag('trimmed tonight', color: Sx.amber) : null,
-          small: s.used.isEmpty ? 'not on a live button' : s.used.join(' · '),
-          right: _counts(s.steps, 'step', s.heads, 'head'),
-          onTap: () => _open(s.file),
+      for (final page in pages) ...[
+        Builder(
+          builder: (context) {
+            final collapsed = q.isEmpty && (_collapsedPages[page] ?? (ls.length > 24 && page != pages.first));
+            return TextButton.icon(
+              onPressed: q.isNotEmpty ? null : () => setState(() => _collapsedPages[page] = !collapsed),
+              icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more),
+              label: Text('$page (${byPage[page]!.length})'),
+            );
+          },
         ),
+        if (q.isNotEmpty || !(_collapsedPages[page] ?? (ls.length > 24 && page != pages.first)))
+          for (final s in byPage[page]!)
+            SceneRow(
+              name: s.name,
+              tag: s.trimmed ? SceneTag('trimmed tonight', color: Sx.amber) : null,
+              small: s.used.isEmpty ? '' : s.used.join(', '),
+              right: _counts(s.steps, 'step', s.heads, 'head'),
+              onTap: () => _open(s.file),
+            ),
+      ],
     ];
   }
 
@@ -675,7 +776,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     final s = w.scene, ro = s.readonly;
     final np = w.heads.where((h) => h.addr == 0).length;
     return [
-      if (ro.isNotEmpty) ('', "SX Studio doesn't change this scene: $ro. ShowXpress still opens and edits it as before."),
+      if (ro.isNotEmpty) ('', 'Read-only scene: $ro.'),
       if (s.trimmed)
         (
           "Tonight's Rig has trimmed this scene for tonight.",
@@ -704,6 +805,13 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
         child: Text(
           '${s.used.isNotEmpty ? 'On ${s.used.join(' · ')}' : 'Not on a live button'} · ${w.heads.length} head${w.heads.length == 1 ? '' : 's'}',
           style: Sx.sub,
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton(
+          onPressed: () => showDialog<void>(context: context, builder: (_) => SceneImpactPanel(_app.client, w.scene.file)),
+          child: const Text('What touches this scene'),
         ),
       ),
       SceneWarnBox(_warnings(w)),
@@ -737,13 +845,9 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               ),
             ],
           ),
-          if (!on)
-            Text(
-              "See the step you're on as you change it, or play the whole scene. ShowXpress is closed while this runs; nothing is saved until you press Save.",
-              style: Sx.sub,
-            ),
+          if (!on) Text("Preview this step as you edit it, or play the whole scene.", style: Sx.sub),
           if (on) SceneTag(pv.test ? 'TEST - no real output' : 'Output: ${pv.iface}', color: pv.test ? Sx.red : Sx.blue),
-          if (on)
+          if (on && !_app.standalone)
             InkWell(
               onTap: () => setState(() => _reo = !_reo),
               child: Row(
@@ -786,8 +890,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          MiniButton('Move', icon: Icons.chevron_left, onPressed: st && _cur > 0 ? () => _changed(() => _cur = w.move(_cur, -1)) : null),
-          MiniButton('Move', icon: Icons.chevron_right, onPressed: st && _cur < n - 1 ? () => _changed(() => _cur = w.move(_cur, 1)) : null),
+          MiniButton('Move earlier', icon: Icons.chevron_left, onPressed: st && _cur > 0 ? () => _changed(() => _cur = w.move(_cur, -1)) : null),
+          MiniButton('Move later', icon: Icons.chevron_right, onPressed: st && _cur < n - 1 ? () => _changed(() => _cur = w.move(_cur, 1)) : null),
           MiniButton(
             'Copy step',
             onPressed: st && n < 999
@@ -1012,7 +1116,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   Widget _backupsCard(bool sxOpen) => SxListCard(
     stretch: true,
     children: [
-      const SxHeader('Earlier versions', sub: 'Every save keeps the scene as it was just before. Revert puts one back (with ShowXpress closed).'),
+      const SxHeader('Earlier versions', sub: 'Every save keeps the previous scene. Revert restores the selected version.'),
       const SizedBox(height: 4),
       for (final b in _backups)
         SceneRow(

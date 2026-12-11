@@ -50,7 +50,35 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
   Timer? _renewal, _previewSoon;
 
   List<PresetSceneLink> get _savedLinks => _editor.sceneLinks[_saved?.id] ?? const [];
-  bool get _dirty => _draft != _saved || !listEquals(_links, _savedLinks);
+  bool get _dirty => _draft != _saved || !listEquals(_links, _savedLinks) || (_saved?.kind == 'color' && !_hexPattern.hasMatch(_hexValue));
+  bool get _canSave {
+    final draft = _draft;
+    return draft != null && draft.name.isNotEmpty && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue));
+  }
+
+  Future<void> _leaveDraft(FutureOr<void> Function() next) async {
+    if (_busy) return;
+    if (_dirty) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Unsaved preset'),
+          content: Text(_canSave ? 'Save your preset before continuing?' : 'Enter a preset name and a valid colour before saving.'),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Keep editing')),
+            OutlinedButton(onPressed: () => Navigator.pop(context, 'discard'), child: const Text('Discard')),
+            FilledButton(onPressed: _canSave ? () => Navigator.pop(context, 'save') : null, child: const Text('Save')),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return;
+      if (choice == 'save') {
+        await _save();
+        if (!mounted || _dirty) return;
+      }
+    }
+    await next();
+  }
 
   @override
   void onQueueRan() {
@@ -98,9 +126,9 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
   }
 
   Future<void> _load() => _run(() async {
+    final current = _saved, draft = _draft, hex = _hexValue;
     await _readBook();
-    final current = _saved;
-    if (current != null && mounted) _select(_book?.byId(current.id));
+    if (mounted && _draft == draft && _hexValue == hex) _select(current == null ? null : _book?.byId(current.id));
   });
 
   Future<void> _readBook() async {
@@ -352,7 +380,10 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
                       setState(() => _filter = kind);
                     },
                   ),
-                  MiniButton('Reload', onPressed: _busy ? null : _load),
+                  const ControlTip(
+                    'Reload',
+                    'Read the saved presets and scene links again.',
+                  ).wrap(MiniButton('Reload', onPressed: _busy ? null : () => _leaveDraft(_load))),
                   _presetHistory.wrap(MiniButton('Change history', onPressed: _busy ? null : _history)),
                   if (book != null && book.starters.isNotEmpty) _starterPresets.wrap(MiniButton('Add starter presets', onPressed: _busy ? null : _starters)),
                 ],
@@ -392,9 +423,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
               'Add ${presetKinds[kind]!.toLowerCase()}',
               onPressed: _busy
                   ? null
-                  : () {
-                      _select(Preset(id: '', kind: kind, group: kind == 'position' ? 'movers' : ''), fresh: true, scroll: true);
-                    },
+                  : () => _leaveDraft(() => _select(Preset(id: '', kind: kind, group: kind == 'position' ? 'movers' : ''), fresh: true, scroll: true)),
             ),
           ],
         ),
@@ -429,7 +458,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: _busy ? null : () => _select(preset, scroll: true),
+          onTap: _busy || selected ? null : () => _leaveDraft(() => _select(_book!.byId(preset.id), scroll: true)),
           child: Padding(
             padding: const EdgeInsets.all(10),
             child: Column(
@@ -532,6 +561,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
       children: [
         SxHeader(
           '${presetKinds[draft.kind]} preset',
+          sub: _dirty ? 'Unsaved' : null,
           actions: [
             if (_app.workspace?.mode != WorkspaceMode.showXpress)
               _previewPreset.wrap(SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())),
@@ -587,11 +617,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
             spacing: 8,
             runSpacing: 6,
             children: [
-              MiniButton(
-                'Save preset',
-                primary: true,
-                onPressed: !_busy && draft.name.isNotEmpty && _dirty && (draft.kind != 'color' || _hexPattern.hasMatch(_hexValue)) ? _save : null,
-              ),
+              MiniButton('Save preset', primary: true, onPressed: !_busy && _dirty && _canSave ? _save : null),
               if (_saved != null && !_saved!.builtIn)
                 MiniButton('Delete preset', danger: true, onPressed: _busy || _savedLinks.isNotEmpty ? null : () => _delete(_saved!)),
             ],
@@ -683,6 +709,7 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
             _edit(draft.copyWith(hex: _hexValue));
           } else {
             setState(() {});
+            _app.setDirty('presets', _dirty);
           }
         },
       ),

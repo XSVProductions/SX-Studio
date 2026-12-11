@@ -405,6 +405,25 @@ void main() {
     await h.end();
   });
 
+  testWidgets('the pinned bar has Stop, which asks first like the one in the card', (t) async {
+    final s = Script()
+      ..running = true
+      ..status = playerStatus(
+        on: [
+          {'slot': 'page1_button1', 'step': 1, 'of': 1},
+        ],
+      );
+    final h = await pumpLab(t, s, width: 380);
+    expect(find.byKey(const ValueKey('pinned-stop')).hitTestable(), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('pinned-stop')));
+    await t.pump();
+    expect(find.text('Stop the player?'), findsOneWidget);
+    await confirm(t, 'Stop the player');
+    await t.pump();
+    expect(s.posts.last.$1, '/api/lab/stop');
+    await h.end();
+  });
+
   testWidgets('stopping asks first while the Auto Show plays on the player, even with no button on', (t) async {
     final s = Script()
       ..running = true
@@ -650,7 +669,8 @@ void main() {
         ],
       );
     final h = await pumpLab(t, s);
-    await t.tap(find.text('COLORS').last);
+    // The board comes first now; a second COLORS further down is in a card below it.
+    await t.tap(find.text('COLORS').first);
     await t.pump();
     await t.pump();
     expect(find.text('RED'), findsNothing);

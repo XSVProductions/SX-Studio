@@ -21,6 +21,8 @@ class SkipScreen extends StatefulWidget {
 class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
   SkipPreview? _data;
   var _error = '';
+  String _section = 'strobe';
+  bool _musicOpened = false, _dropOpened = false, _musicDirty = false;
 
   /// Heads picked, saved or not.
   final _picked = <String>{};
@@ -32,6 +34,11 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
   void initState() {
     super.initState();
     load();
+  }
+
+  @override
+  void onQueueRan() {
+    if (!dirty) load();
   }
 
   @override
@@ -57,7 +64,7 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
         _error = e.message;
       });
     }
-    app.setDirty(tabId, false);
+    app.setDirty(tabId, _musicDirty);
   }
 
   @override
@@ -65,7 +72,7 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
 
   void _edit(VoidCallback f) {
     setState(f);
-    AppScope.read(context).setDirty(tabId, dirty);
+    AppScope.read(context).setDirty(tabId, dirty || _musicDirty);
   }
 
   String _hint(AppState app) {
@@ -81,65 +88,100 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
     final app = AppScope.of(context);
     final d = _data;
     return ScreenBody(
-      bar: SaveBar(
-        hint: _hint(app),
-        actions: [
-          TextButton(
-            onPressed: d != null && dirty
-                ? () => _edit(
-                    () => _picked
-                      ..clear()
-                      ..addAll([
-                        for (final h in d.heads)
-                          if (h.on) h.id,
-                      ]),
-                  )
-                : null,
-            child: const Text('Undo'),
-          ),
-          FilledButton(
-            onPressed: d != null && dirty && _picked.length >= 2
-                ? () => runSave(
-                    context,
-                    () => app.client.skipApply([
-                      for (final h in d.heads)
-                        if (_picked.contains(h.id)) h.id,
-                    ]),
-                    what: 'skip',
-                    after: () async {
-                      await load();
-                      app.showEdited();
-                    },
-                  )
-                : null,
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-      children: [
-        SxCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              RigHeader(
-                'Strobe heads',
-                sub: 'Tap the movers that are set up tonight. SKIP FLASH will only flash those, so the chase has no dark gaps.',
-                dirty: d == null ? null : dirty,
-                onRefresh: load,
-              ),
-              ErrorBox(_error),
-              if (d == null && _error.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 14),
-                  child: Text('Reading the show.', style: Sx.sub),
+      bar: _section != 'strobe'
+          ? null
+          : SaveBar(
+              hint: _hint(app),
+              actions: [
+                TextButton(
+                  onPressed: d != null && dirty
+                      ? () => _edit(
+                          () => _picked
+                            ..clear()
+                            ..addAll([
+                              for (final h in d.heads)
+                                if (h.on) h.id,
+                            ]),
+                        )
+                      : null,
+                  child: const Text('Undo'),
                 ),
-              if (d != null) ...[_group(d, true), _group(d, false)],
-            ],
+                FilledButton(
+                  onPressed: d != null && dirty && _picked.length >= 2
+                      ? () => runSave(
+                          context,
+                          () => app.client.skipApply([
+                            for (final h in d.heads)
+                              if (_picked.contains(h.id)) h.id,
+                          ]),
+                          what: 'skip',
+                          after: () async {
+                            await load();
+                            app.showEdited();
+                          },
+                        )
+                      : null,
+                  child: const Text('Save strobe fixtures'),
+                ),
+              ],
+            ),
+      children: [
+        Seg<String>(
+          value: _section,
+          options: const {'strobe': 'SKIP FLASH', 'music': 'Music detector', 'drop': 'Drop engine'},
+          onChanged: (section) => setState(() {
+            _section = section;
+            _musicOpened |= section == 'music';
+            _dropOpened |= section == 'drop';
+          }),
+        ),
+        Visibility(
+          visible: _section == 'strobe',
+          maintainState: true,
+          child: SxCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                RigHeader(
+                  'SKIP FLASH fixtures',
+                  sub: 'Tap the movers that are set up tonight. SKIP FLASH will only flash those, so the chase has no dark gaps.',
+                  dirty: d == null ? null : dirty,
+                  onRefresh: dirty ? null : load,
+                  refreshTip: dirty ? 'Save or undo fixture changes before refreshing' : 'Read the saved SKIP FLASH fixtures',
+                ),
+                ErrorBox(_error),
+                if (d == null && _error.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: Text('Reading the show.', style: Sx.sub),
+                  ),
+                if (d != null) ...[_group(d, true), _group(d, false)],
+              ],
+            ),
           ),
         ),
-        if (d != null) SxCard(child: _order(d)),
-        const MusicCard(),
-        const DropCard(),
+        Visibility(
+          visible: _section == 'strobe' && d != null,
+          maintainState: true,
+          child: d == null ? const SizedBox() : SxCard(child: _order(d)),
+        ),
+        if (_musicOpened || _dropOpened)
+          Column(
+            children: [
+              if (_musicOpened)
+                Visibility(
+                  visible: _section == 'music',
+                  maintainState: true,
+                  child: MusicCard(
+                    onDirty: (dirtyNow) {
+                      _musicDirty = dirtyNow;
+                      app.setDirty(tabId, dirty || dirtyNow);
+                    },
+                  ),
+                ),
+              if (_dropOpened) Visibility(visible: _section == 'drop', maintainState: true, child: const DropCard()),
+            ],
+          ),
       ],
     );
   }

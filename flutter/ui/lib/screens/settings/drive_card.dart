@@ -155,7 +155,7 @@ class _DriveCardState extends State<DriveCard> with ShowWatcher {
         TextSpan(
           style: sub,
           children: [
-            const TextSpan(text: 'Copies the show to '),
+            const TextSpan(text: 'Backs up the ShowXpress show folder to '),
             TextSpan(text: g.target, style: b),
             const TextSpan(text: '. Only new and changed files, nothing is deleted. '),
             if (g.last.isEmpty)
@@ -200,7 +200,7 @@ class _DriveCardState extends State<DriveCard> with ShowWatcher {
                 onPressed: g.found && g.here
                     ? () => runSave(context, app.client.gdriveSync, what: 'gsync', busy: 'Copying the show to Google Drive.', after: _load)
                     : null,
-                child: const Text('Sync to Google Drive'),
+                child: const Text('Back up the show to Google Drive'),
               ),
               const SizedBox(height: 6),
               OutlinedButton(onPressed: g.found && g.srcFound ? () => _import(g) : null, child: const Text('Import from Google Drive')),

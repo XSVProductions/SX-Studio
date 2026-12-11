@@ -15,8 +15,9 @@ const _mirror = ControlTip('Mirror right side', 'Reverse the left and right moti
 
 /// Editors, animated pan and tilt paths, and reviewed export for movement presets.
 class MovementScreen extends StatefulWidget {
-  const MovementScreen({super.key, required this.onBack});
+  const MovementScreen({super.key, required this.onBack, this.backLabel = 'One-click Looks'});
   final VoidCallback onBack;
+  final String backLabel;
 
   @override
   State<MovementScreen> createState() => _MovementScreenState();
@@ -176,7 +177,7 @@ class _MovementScreenState extends State<MovementScreen> with SingleTickerProvid
                 sub: 'Build a repeating movement for moving heads. Save the settings to reuse, or review a scene to add to ShowXpress.',
                 actions: [
                   const ControlHelp('Movement preset controls', [_phase, _spread, _rigOrder, _mirror]),
-                  MiniButton('One-click Looks', onPressed: widget.onBack),
+                  MiniButton(widget.backLabel, onPressed: widget.onBack),
                 ],
               ),
               ErrorBox(_error),

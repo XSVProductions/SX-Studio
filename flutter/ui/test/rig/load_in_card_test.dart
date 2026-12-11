@@ -71,6 +71,7 @@ FakeEngine _engine(_Walk w) {
       'heads': <Object>[],
     },
   });
+  e.player = true;
   w.install(e);
   e.answers['/api/rig/review'] = (body) => body.containsKey('scenes')
       ? {'ok': true, 'revision': 'reviewed', 'reviewedAt': '2026-12-07T09:00:00', 'changes': []}
@@ -81,11 +82,31 @@ FakeEngine _engine(_Walk w) {
 Widget _card(BuildContext _) => const SingleChildScrollView(child: LoadInCard());
 
 void main() {
+  testWidgets('requires the player and follows a walk from another controller', (tester) async {
+    final walk = _Walk();
+    final engine = _engine(walk)..player = false;
+    final app = await pumpScreen(tester, engine, 'rt', _card);
+    await poll(tester, app);
+    expect(find.text('Start SX Player first.'), findsOneWidget);
+    expect(barButton<FilledButton>(tester, 'Start the walk').onPressed, isNull);
+
+    engine.player = true;
+    walk.on = true;
+    walk.at = 1;
+    walk.install(engine);
+    await poll(tester, app);
+    expect(find.text('Head 2 of 3'), findsOneWidget);
+    await tap(tester, find.text('End walk'));
+    expect(walk.on, isFalse);
+    await finish(tester, app);
+  });
+
   testWidgets('walks each head, marks it, flips it and parks the dead one', (tester) async {
     final w = _Walk();
     final e = _engine(w);
     final app = await pumpScreen(tester, e, 'rt', _card);
-    expect(find.textContaining('Start SX Player and close ShowXpress first'), findsOneWidget);
+    await poll(tester, app);
+    expect(barButton<FilledButton>(tester, 'Start the walk').onPressed, isNotNull);
 
     await tap(tester, find.widgetWithText(FilledButton, 'Start the walk'));
     expect(find.text('Head 1 of 3'), findsOneWidget);
@@ -150,6 +171,7 @@ void main() {
     final w = _Walk();
     final e = _engine(w);
     final app = await pumpScreen(tester, e, 'rt', _card);
+    await poll(tester, app);
     await tap(tester, find.widgetWithText(FilledButton, 'Start the walk'));
     expect(find.text('Back'), findsOneWidget);
     await tap(tester, find.text('3'));

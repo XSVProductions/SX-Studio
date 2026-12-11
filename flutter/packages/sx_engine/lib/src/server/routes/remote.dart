@@ -51,7 +51,8 @@ void registerRemoteRoutes(Engine e) {
     List<String> titles(String key) => [for (final t in bodyTexts(req.body[key])) t.trim()].where((t) => t.isNotEmpty).toList();
     final ts = titles('titles'), rs = titles('release');
     final valid = RegExp(r'^[^"|\r\n]{1,80}$');
-    if (ts.isEmpty || ts.length > 30 || rs.length > 30 || [...ts, ...rs].any((t) => !valid.hasMatch(t))) throw ToolError('Unknown button.');
+    if ((ts.isEmpty && rs.isEmpty) || ts.length > 30 || rs.length > 30 || [...ts, ...rs].any((t) => !valid.hasMatch(t))) throw ToolError('Unknown button.');
+    if (ts.isEmpty) return remoteAction(e.show(), RemoteAction.release, titles: rs);
     return remoteAction(e.show(), RemoteAction.press, titles: ts, release: rs, solo: psTruthy(req.body['solo']), idle: psTruthy(req.body['idle']));
   });
 

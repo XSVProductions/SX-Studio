@@ -19,7 +19,9 @@ const _snareTip = ControlTip('Snare flashes outside builds too', 'Trigger the as
 /// Its settings save on their own (they are SX Studio's, not the show's),
 /// so this card doesn't touch the tab's Save bar.
 class MusicCard extends StatefulWidget {
-  const MusicCard({super.key});
+  const MusicCard({super.key, this.onDirty});
+
+  final ValueChanged<bool>? onDirty;
 
   @override
   State<MusicCard> createState() => _MusicCardState();
@@ -114,6 +116,11 @@ class _MusicCardState extends State<MusicCard> {
 
   bool get _changed => _info != null && _fromFields() != _info!.settings;
 
+  void _change(VoidCallback update) {
+    setState(update);
+    widget.onDirty?.call(_changed);
+  }
+
   Future<void> _run(Future<void> Function(SxClient c) call) async {
     setState(() => _busy = true);
     try {
@@ -133,20 +140,22 @@ class _MusicCardState extends State<MusicCard> {
       _error = '';
       _fillFields(i.settings);
     });
+    widget.onDirty?.call(false);
   });
 
-  Future<void> _startStop(bool start) => _run((c) async {
+  Future<void> _startStop(bool start, {required bool audioOnly}) => _run((c) async {
     if (start && _changed) {
       final i = await c.musicSave(_fromFields());
       _edit = i.settings;
     }
-    final s = start ? await c.musicStart() : await c.musicStop();
+    final s = start ? await c.musicStart(audioOnly: audioOnly) : await c.musicStop();
     if (!mounted) return;
     final i = _info;
     setState(() {
       if (i != null) _info = MusicInfo.fromJson({...i.toJson(), 'settings': (_edit ?? i.settings).toJson(), 'status': s.toJson()});
       _error = '';
     });
+    widget.onDirty?.call(_changed);
   });
 
   Future<void> _record(bool on) => _run((c) async {
@@ -168,6 +177,7 @@ class _MusicCardState extends State<MusicCard> {
     final i = _info;
     final run = i?.status.running ?? false;
     final recording = i?.status.recording.isNotEmpty ?? false;
+    final outputReady = i?.os2lOn == true && (AppScope.of(context).sxOpen || AppScope.of(context).status?.play == true);
     return SxCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,8 +191,14 @@ class _MusicCardState extends State<MusicCard> {
               const ControlHelp('Music detector controls', [_leadTip, _beatOutput, _snareTip]),
               if (i != null)
                 FilledButton(
-                  onPressed: _busy || (!i.status.running && !i.canListen && !_fileInput) ? null : () => _startStop(!run),
-                  child: Text(run ? 'Stop' : 'Start listening'),
+                  onPressed: _busy || (!i.status.running && !i.canListen && !_fileInput) ? null : () => _startStop(!run, audioOnly: !outputReady),
+                  child: Text(
+                    run
+                        ? 'Stop listening'
+                        : outputReady
+                        ? (_changed ? 'Save and start lighting control' : 'Start lighting control')
+                        : (_changed ? 'Save and test audio' : 'Test audio input'),
+                  ),
                 ),
             ],
           ),
@@ -200,8 +216,9 @@ class _MusicCardState extends State<MusicCard> {
                 "ShowXpress's VirtualDJ link is off, so it won't hear the beat or the button presses. Turn it on in ShowXpress: Preferences > Network > Virtual DJ: Enable (port ${i.os2lPort}).",
               ),
             if (i.status.error.isNotEmpty) ErrorBox(i.status.error),
+            Text('Lighting control link: ${outputReady ? 'Connected' : 'Unavailable'}', style: Sx.sub),
             _statusBox(i.status),
-            GroupLabel('Input'),
+            GroupLabel('Audio input'),
             _inputRow(i),
             const SizedBox(height: 10),
             Wrap(
@@ -218,7 +235,7 @@ class _MusicCardState extends State<MusicCard> {
               ],
             ),
             GroupLabel('Buttons it presses'),
-            Text('Type the title of a ShowXpress button for each moment. Leave one empty to skip it.', style: Sx.sub),
+            Text('Choose a show button for each moment or use No action.', style: Sx.sub),
             const SizedBox(height: 8),
             _titleField('breakTitle', 'Break', 'on while the kick and bass are gone'),
             _titleField('build1', 'Build, low', 'on from 35% build'),
@@ -238,13 +255,13 @@ class _MusicCardState extends State<MusicCard> {
                 _numField('dropBars', 'Drop button on for', 'bars'),
                 _leadTip.wrap(_numField('leadMs', 'Beats go out', 'ms early')),
                 _beatOutput.wrap(
-                  _check('Send the beat to ShowXpress', (_edit ?? i.settings).beats, (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(beats: v))),
+                  _check('Send the beat to ShowXpress', (_edit ?? i.settings).beats, (v) => _change(() => _edit = (_edit ?? i.settings).copyWith(beats: v))),
                 ),
                 _snareTip.wrap(
                   _check(
                     'Snare flashes outside builds too',
                     (_edit ?? i.settings).snareAlways,
-                    (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(snareAlways: v)),
+                    (v) => _change(() => _edit = (_edit ?? i.settings).copyWith(snareAlways: v)),
                   ),
                 ),
               ],
@@ -258,7 +275,7 @@ class _MusicCardState extends State<MusicCard> {
                     style: Sx.sub,
                   ),
                 ),
-                OutlinedButton(onPressed: _busy || !_changed ? null : () => setState(() => _fillFields(_edit = i.settings)), child: const Text('Undo')),
+                OutlinedButton(onPressed: _busy || !_changed ? null : () => _change(() => _fillFields(_edit = i.settings)), child: const Text('Undo')),
                 const SizedBox(width: 8),
                 FilledButton(onPressed: _busy || !_changed ? null : _save, child: const Text('Save settings')),
               ],
@@ -400,14 +417,14 @@ class _MusicCardState extends State<MusicCard> {
               items: items,
               value: items.containsKey(c.text) ? c.text : null,
               hint: c.text.isEmpty ? '' : 'Typed below',
-              onPick: (v) => setState(() => c.text = v),
+              onPick: (v) => _change(() => c.text = v),
             ),
           ),
         SizedBox(
           width: 340,
           child: TextField(
             controller: c,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) => _change(() {}),
             decoration: const InputDecoration(hintText: 'Or type part of its name, or file: and a WAV path', isDense: true),
           ),
         ),
@@ -430,18 +447,50 @@ class _MusicCardState extends State<MusicCard> {
             style: TextStyle(color: Sx.text, fontSize: 13, fontWeight: FontWeight.w600),
           ),
         ),
-        SizedBox(
-          width: 220,
-          child: TextField(
-            controller: _fields[key],
-            onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(hintText: 'not used', isDense: true),
-          ),
-        ),
+        OutlinedButton(onPressed: () => _pickButton(key, label), child: Text(_fields[key]!.text.isEmpty ? 'No action' : _fields[key]!.text)),
         Text(help, style: Sx.sub),
       ],
     ),
   );
+
+  Future<void> _pickButton(String key, String label) async {
+    final titles = _info?.buttons ?? const <String>[];
+    var query = '';
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, change) {
+          final shown = titles.where((title) => title.toLowerCase().contains(query)).toList();
+          return AlertDialog(
+            title: Text('Choose button for $label'),
+            content: SizedBox(
+              width: 380,
+              height: 290,
+              child: Column(
+                children: [
+                  TextField(
+                    onChanged: (value) => change(() => query = value.trim().toLowerCase()),
+                    decoration: const InputDecoration(hintText: 'Find a show button'),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: shown.length,
+                      itemBuilder: (context, index) => ListTile(title: Text(shown[index]), onTap: () => Navigator.pop(context, shown[index])),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              OutlinedButton(onPressed: () => Navigator.pop(context, ''), child: const Text('No action')),
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted && picked != null) _change(() => _fields[key]!.text = picked);
+  }
 
   Widget _numField(String key, String before, String after) => Row(
     mainAxisSize: MainAxisSize.min,
@@ -454,7 +503,7 @@ class _MusicCardState extends State<MusicCard> {
           controller: _fields[key],
           keyboardType: TextInputType.number,
           textAlign: TextAlign.right,
-          onChanged: (_) => setState(() {}),
+          onChanged: (_) => _change(() {}),
           decoration: const InputDecoration(isDense: true),
         ),
       ),

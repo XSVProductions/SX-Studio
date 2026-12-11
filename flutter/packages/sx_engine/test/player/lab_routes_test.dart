@@ -345,7 +345,7 @@ void main() {
         if (i.group == 'SX Player') '${i.level} ${i.title}',
     ];
     expect(mine.first, 'warn ShowXpress not found', reason: 'the fake ShowXpress is no install');
-    expect(mine, contains('info The SX Player sends to a test file'));
+    expect([for (final i in r.items) if (i.group == 'Output') '${i.level} ${i.title}'], contains('warn The SX Player sends to a test file'));
     expect(mine.where((t) => t.contains('buttons ready to play') || t.contains('no file')), isNotEmpty);
     final groups = [for (final i in r.items) i.group];
     expect(groups.lastIndexOf('SX Player'), lessThan(groups.indexOf('This computer')));

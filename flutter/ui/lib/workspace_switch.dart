@@ -30,7 +30,7 @@ Future<void> chooseWorkspace(BuildContext context, WorkspaceMode mode, {String? 
   app.setBusy('Opening workspace.');
   try {
     final next = await app.client.switchWorkspace(mode, path: path, stop: output.isEmpty ? null : output);
-    if (!app.disposed) app.useWorkspace(next);
+    if (!app.disposed) app.useWorkspace(next, confirmed: true);
   } on ApiException catch (error) {
     if (!app.disposed) app.showResult(failedResult('sx', error.message));
   } finally {
@@ -82,18 +82,24 @@ class WorkspaceSwitch extends StatelessWidget {
     Widget segment(WorkspaceMode mode) => Semantics(
       selected: mode == info.mode,
       button: true,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(7),
-        onTap: mode == info.mode ? null : () => chooseWorkspace(context, mode),
-        child: Container(
-          alignment: Alignment.center,
-          padding: EdgeInsets.symmetric(horizontal: phone ? 5 : 14, vertical: 8),
-          decoration: mode == info.mode ? Sx.tint(accent(mode), radius: 7) : null,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              mode.label,
-              style: Sx.sub.copyWith(color: mode == info.mode ? ink(mode) : Sx.text2, fontWeight: FontWeight.w600),
+      label: 'Workspace: ${mode.label}',
+      child: Tooltip(
+        message: mode == info.mode
+            ? 'Workspace: ${mode.label}. This is the kind of show SX Studio is working on.'
+            : 'Switch workspace to ${mode.label}. This changes the whole show SX Studio works on, not just the view.',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(7),
+          onTap: mode == info.mode ? null : () => chooseWorkspace(context, mode),
+          child: Container(
+            alignment: Alignment.center,
+            padding: EdgeInsets.symmetric(horizontal: phone ? 5 : 14, vertical: 8),
+            decoration: mode == info.mode ? Sx.tint(accent(mode), radius: 7) : null,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                mode.label,
+                style: Sx.sub.copyWith(color: mode == info.mode ? ink(mode) : Sx.text2, fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         ),

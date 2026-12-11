@@ -96,12 +96,14 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SxHeader(
+          SxHeader(
             'DMX output',
             actions: [
-              ControlHelp('DMX output controls', [_findDmx, _checkDmx, _networkDmx]),
+              const ControlHelp('DMX output controls', [_findDmx, _checkDmx, _networkDmx]),
             ],
-            sub: 'Which interface SX Studio sends DMX through when the SX Player, Live Aim or a preview drives the lights. ShowXpress keeps using its own.',
+            sub: AppScope.of(context).standalone
+                ? 'Choose the interface SX Player, Live Aim and previews use.'
+                : 'Choose the interface SX Player, Live Aim and previews use. ShowXpress keeps its own settings.',
           ),
           ErrorBox(_error),
           if (i == null && _error.isEmpty)
@@ -119,7 +121,12 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
                 onPick: _busy ? null : (v) => setState(() => _edit = _fromFields.copyWith(kind: v)),
               ),
             ),
-            if (k.usesChauvet) _line('Uses the driver from your ShowXpress install, as before. Close ShowXpress while SX Studio drives the lights.'),
+            if (k.usesChauvet)
+              _line(
+                AppScope.of(context).standalone
+                    ? 'Uses the installed Chauvet driver.'
+                    : 'Uses the ShowXpress driver. Close ShowXpress while SX Studio drives the lights.',
+              ),
             if (k.usesEnttec) ...[
               GroupLabel('Enttec DMX USB Pro'),
               Wrap(

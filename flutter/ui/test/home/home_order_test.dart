@@ -51,13 +51,22 @@ Future<void> _pumpHome(WidgetTester tester, WorkspaceInfo ws, {double width = 12
 }
 
 void main() {
-  test('a phone orders the tiles inside each section as the old phone page did', () {
-    expect(homeTileOrder(phone: false).last.take(5), ['rig', 'skip', 'apc', 'apc40', 'speed']);
-    expect(homeTileOrder(phone: true), [
-      ['rt', 'aim', 'color', 'pre'],
-      ['lab', 'auto'],
-      ['scene', 'move', 'look', 'rig', 'skip', 'apc', 'apc40', 'speed', 'health', 'settings'],
-    ]);
+  testWidgets('Home follows the header menus and starts with Open SX Player and Pre-show Check', (tester) async {
+    await _pumpHome(tester, const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'r1', name: 'Wedding', path: 'C:/Projects/Wedding.sxshow'));
+    for (final title in ['BEFORE THE GIG', 'LIVE', 'RIG & CONTROL', 'EDITORS']) {
+      expect(find.text(title), findsOneWidget, reason: title);
+    }
+    expect(find.byKey(const ValueKey('home-open-player')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-open-pre')), findsOneWidget);
+    // Studio mode lists the tools its menus have (no more missing Rig Test / Aim / Colour).
+    for (final name in ['Rig Test', 'Aim Movers', "Tonight's Color", 'Effects', 'Cues', 'Settings']) {
+      expect(find.text(name), findsOneWidget, reason: name);
+    }
+    // No coloured tags repeating the section names.
+    for (final tag in ['PLAY', 'AUTO', 'SETUP', 'CONTROL', 'STEP 01']) {
+      expect(find.text(tag), findsNothing, reason: tag);
+    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Home banner reflects ShowXpress mode and open show name', (tester) async {

@@ -30,13 +30,17 @@ class _WorkspaceFixturesState extends State<WorkspaceFixtures> {
       listenable: Listenable.merge([settings, _fixtures]),
       builder: (context, _) => ScreenBody(
         children: [
-          SxCard(
-            child: SxHeader(
-              'Fixture Library',
-              actions: [MiniButton('Browse fixtures', onPressed: () => pickFromLibrary(context, app.client, browseOnly: true))],
-            ),
-          ),
-          if (settings.loaded && !settings.phone && app.workspace?.path != '') fixtureListCard(context, _fixtures),
+          if (settings.loaded)
+            if (!settings.phone && app.workspace?.path != '')
+              fixtureListCard(context, _fixtures, studio: app.standalone, show: app.workspace?.name ?? '')
+            else
+              SxCard(
+                child: SxHeader(
+                  'Fixture Library',
+                  sub: 'On the laptop, open a show to add fixtures and edit its patch.',
+                  actions: [OutlinedButton(onPressed: () => pickFromLibrary(context, app.client, browseOnly: true), child: const Text('Browse fixtures'))],
+                ),
+              ),
         ],
       ),
     );

@@ -16,6 +16,7 @@ import 'package:sx_studio/theme.dart';
 class _SafetyFakeEngine {
   final posts = <(String, Json)>[];
   bool photoLock = false;
+  bool refusePhotoLock = false;
   bool mcDuck = false;
   String flash = 'off';
   double speed = 1.0;
@@ -147,6 +148,7 @@ class _SafetyFakeEngine {
         return {'ok': true, 'on': mcDuck, 'safety': _safetyJson()};
       }(),
       '/api/lab/safety/photo-lock' => () {
+        if (refusePhotoLock) return {'ok': false, 'error': 'The engine said no.'};
         photoLock = body.containsKey('on') ? body['on'] == true : !photoLock;
         return {'ok': true, 'on': photoLock, 'safety': _safetyJson()};
       }(),
@@ -300,6 +302,23 @@ void main() {
     expect(find.text('Park (1)'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await end(tester, app);
+  });
+
+  testWidgets('Photo lock only shows ON once the engine confirms it', (tester) async {
+    final engine = _SafetyFakeEngine()..refusePhotoLock = true;
+    final app = await pumpLab(tester, engine, size: const Size(1400, 900));
+    await tester.tap(find.text('Photo lock'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('PHOTO LOCK'), findsNothing, reason: 'a refused press must not paint ON');
+    expect(find.text('Photo lock'), findsOneWidget);
+    engine.refusePhotoLock = false;
+    await tester.tap(find.text('Photo lock'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('PHOTO LOCK'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
   });
 
   testWidgets('Busking strip fits a 390px phone cleanly without overflow', (tester) async {

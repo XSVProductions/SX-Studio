@@ -11,6 +11,7 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/head_map.dart';
 import '../../widgets/sx_widgets.dart';
+import '../look/movement_screen.dart';
 import 'move_canvas.dart';
 import 'move_parts.dart';
 import 'move_preview.dart';
@@ -34,7 +35,7 @@ typedef _Scene = ({String file, String name});
 
 const _liteKey = 'sxh_mvlite';
 
-class _MoveScreenState extends State<MoveScreen> {
+class _MoveScreenState extends State<MoveScreen> with ShowWatcher {
   late final AppState _app = AppScope.read(context);
 
   // The list of movements.
@@ -126,6 +127,15 @@ class _MoveScreenState extends State<MoveScreen> {
       unawaited(_loadScenes());
     }
   }
+
+  @override
+  void onQueueRan() {
+    unawaited(_load());
+    unawaited(_loadScenes());
+  }
+
+  @override
+  void onSxClosed() => onQueueRan();
 
   /// How many looks were made when "Light it with" was read. A new look is a
   /// new scene to pick (old `MLS=null`).
@@ -501,7 +511,7 @@ class _MoveScreenState extends State<MoveScreen> {
       } on ApiException {
         // Nothing was running.
       }
-      _app.showResult(failedResult('clprev', 'ShowXpress is still open. Close it (save if it asks), then press Show on the lights again.'));
+      _app.showResult(failedResult('clprev', 'ShowXpress is still open. Close it (save if it asks), then press Preview on rig again.'));
       return (go: false, reo: false);
     }
     setState(() => _busy = 'ShowXpress closed. Waiting for it to let go of the interface.');
@@ -646,11 +656,15 @@ class _MoveScreenState extends State<MoveScreen> {
 
   Widget _header(MoveDoc? d, bool dirty, bool narrow) {
     final buttons = [
+      if (d == null) OutlinedButton(onPressed: _createMovement, child: const Text('Create from a movement preset')),
       if (d != null) ...[
         if (!_ro) MoveStateTag(dirty: dirty),
         OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All movements')),
       ],
-      OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+      Tooltip(
+        message: d == null ? 'Read the movements saved in this show' : 'Read this movement from the saved show',
+        child: OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+      ),
     ];
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -680,6 +694,20 @@ class _MoveScreenState extends State<MoveScreen> {
         Expanded(child: title),
         for (final b in buttons) Padding(padding: const EdgeInsets.only(left: 8), child: b),
       ],
+    );
+  }
+
+  Future<void> _createMovement() async {
+    final app = AppScope.read(context);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (route) => AppScope(
+          state: app,
+          child: Scaffold(
+            body: MovementScreen(backLabel: 'Back to Movement Editor', onBack: () => Navigator.of(route).pop()),
+          ),
+        ),
+      ),
     );
   }
 
@@ -923,7 +951,7 @@ class _MoveScreenState extends State<MoveScreen> {
         ),
         MiniButton('Stop', icon: Icons.stop, onPressed: () => _pvStop(_reo)),
       ] else
-        MiniButton('Show on the lights', onPressed: _busy.isEmpty ? _pvGo : null),
+        MiniButton('Preview on rig', onPressed: _busy.isEmpty ? _pvGo : null),
     ];
     // On a laptop the explanation fills the middle of one row; on a phone, and
     // while it runs (more controls), everything wraps.
@@ -1038,17 +1066,22 @@ class _MoveScreenState extends State<MoveScreen> {
           padding: const EdgeInsets.only(top: 6),
           child: Text(
             shape
-                ? 'Drag a point to move it · drag empty space to move the whole shape · double-click to add a point · Delete removes the selected one'
-                : 'Drag a point · double-click to add one · Delete removes the selected one. Left to right = once round the cycle, bottom to top = value 0 to 255',
+                ? 'Drag a point or the whole shape. Double-tap empty space to add a point.'
+                : 'Drag a point to change its value. Double-tap empty space to add a point.',
             style: TextStyle(color: Sx.dim, fontSize: 12),
           ),
         ),
+        if (!s.locked)
+          _tools([
+            MiniButton('Add point', onPressed: _w.secs[_sec].pts.length >= 256 ? null : () => _add(const Offset(50, 50), const Size(100, 100), m)),
+            MiniButton('Delete selected point', danger: true, onPressed: _pt < 0 || _w.secs[_sec].pts.length < 2 ? null : _delPt),
+          ]),
         if (shape && !s.locked)
           _tools([
             MiniButton('Smaller', onPressed: () => _scale(1 / 1.1)),
             MiniButton('Bigger', onPressed: () => _scale(1.1)),
-            MiniButton('Mirror', icon: Icons.swap_horiz, onPressed: () => _shape((p, c) => [for (final q in p) (2 * c.$1 - q.$1, q.$2.toDouble())])),
-            MiniButton('Mirror', icon: Icons.swap_vert, onPressed: () => _shape((p, c) => [for (final q in p) (q.$1.toDouble(), 2 * c.$2 - q.$2)])),
+            MiniButton('Mirror pan', icon: Icons.swap_horiz, onPressed: () => _shape((p, c) => [for (final q in p) (2 * c.$1 - q.$1, q.$2.toDouble())])),
+            MiniButton('Mirror tilt', icon: Icons.swap_vert, onPressed: () => _shape((p, c) => [for (final q in p) (q.$1.toDouble(), 2 * c.$2 - q.$2)])),
             MiniButton(
               'Reverse direction',
               onPressed: () {
@@ -1063,7 +1096,7 @@ class _MoveScreenState extends State<MoveScreen> {
             MiniButton('Centre', onPressed: () => _shape((p, c) => [for (final q in p) (q.$1 + moveMax / 2 - c.$1, q.$2 + moveMax / 2 - c.$2)])),
           ]),
         _tools([
-          MiniButton(_hold ? 'Play' : 'Pause', icon: _hold ? Icons.play_arrow : Icons.pause, onPressed: _holdToggle),
+          MiniButton(_hold ? 'Play diagram' : 'Pause diagram', icon: _hold ? Icons.play_arrow : Icons.pause, onPressed: _holdToggle),
           MiniButton(
             'Start again',
             onPressed: () => setState(() {
@@ -1212,7 +1245,6 @@ class _MoveScreenState extends State<MoveScreen> {
                     MoveNum(key: ValueKey('py$_sec.$_pt'), value: shape ? '${p.$2}' : '${p.$2 >> 8}', onCommit: (t) => _setPt(null, t)),
                   ),
                   gap,
-                  MiniButton('Delete point', danger: true, onPressed: w.pts.length < 2 ? null : _delPt),
                 ],
               ),
             ),

@@ -31,7 +31,7 @@ const _holdTip = ControlTip('Hold / Resume', 'Keep the current look playing. Res
 const _barTip = ControlTip('Bar 1 now', 'Press on the downbeat to restart the bar count for the current look.');
 const _barsTip = ControlTip('Bars', 'Set how many four-beat bars this look plays before the next change.');
 const _includeTip = ControlTip('In the show', 'Include this look in the rotation. Switch it off to skip the look and keep it saved.');
-const _captureTip = ControlTip("What's playing", 'Copy the buttons currently playing in ShowXpress, excluding the SETUP page.');
+const _captureTip = ControlTip("What's playing", 'Copy the buttons currently playing, excluding the SETUP page.');
 const _orderTip = ControlTip('Order', 'Play enabled looks in list order or shuffle them.');
 
 /// Auto Show: SX Studio presses the user's looks in ShowXpress one after
@@ -52,6 +52,7 @@ class _AutoScreenState extends State<AutoScreen> {
   /// The working copy of the settings. Edits change it in place.
   AutoConfig? _c;
   var _error = '';
+  var _starting = false;
 
   /// The status polls write here. Only the "now playing" lines listen, so a
   /// poll rebuilds the whole screen only when [_shape] changes.
@@ -78,6 +79,8 @@ class _AutoScreenState extends State<AutoScreen> {
   /// Kept, so [dispose] can stop listening.
   late final AppState _app = AppScope.read(context);
   bool get _running => _st?.running ?? false;
+  bool get _playerReady => _app.connected && (_app.status?.play ?? _info?.player ?? false);
+  bool get _canStart => _playerReady || (!_app.standalone && (_info?.ready ?? false));
 
   /// [AppState.imports] as last seen.
   late int _imports = _app.imports;
@@ -121,13 +124,18 @@ class _AutoScreenState extends State<AutoScreen> {
       // a settings import replaced the Auto Show
       if (_imports != app.imports) {
         _imports = app.imports;
-        _load();
+        if (_dirty) {
+          _msg = (text: 'Settings imported. Your unsaved Auto Show edits are still open.', color: () => Sx.amberText, icon: null);
+          rebuild = true;
+        } else {
+          _load();
+        }
       }
       // the status poll carries the Auto Show's status too
       final a = app.status?.auto;
       if (a != null && a.at != _polledAt) {
         _polledAt = a.at;
-        rebuild = _setStatus(a);
+        rebuild = _setStatus(a) || rebuild;
       }
     }
     _syncPoll();
@@ -230,6 +238,18 @@ class _AutoScreenState extends State<AutoScreen> {
 
   /// Port of `auStart`.
   Future<void> _start() async {
+    if (!_canStart || _starting) return;
+    setState(() => _starting = true);
+    try {
+      await _startShow();
+    } on ApiException catch (e) {
+      if (mounted) _app.showResult(failedResult('auto', e.message));
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  Future<void> _startShow() async {
     if (_dirty && !await _save(quiet: true)) return;
     final act = _active;
     final first = act.any((l) => l.id == _first) ? _first! : (act.firstOrNull?.id ?? '');
@@ -308,6 +328,21 @@ class _AutoScreenState extends State<AutoScreen> {
   /// What plays in ShowXpress now, outside SETUP, at most 24 titles. Null
   /// (with a message) when that can't be read. Port of `auGrab`.
   Future<List<String>?> _grab() async {
+    if (_app.standalone) {
+      try {
+        final titles = _playerReady ? await _app.client.labSnap() : const <String>[];
+        if (!mounted) return null;
+        if (titles.isEmpty) {
+          _say(_playerReady ? 'Play the buttons for the look on SX Player first.' : 'Start SX Player first.', color: () => Sx.amber);
+          return null;
+        }
+        _say('');
+        return titles.take(24).toList();
+      } on ApiException catch (e) {
+        if (mounted) _say(e.message, color: () => Sx.amber);
+        return null;
+      }
+    }
     final r = await _app.client.remote();
     if (!r.connected) {
       _remoteProblem(r);
@@ -331,6 +366,25 @@ class _AutoScreenState extends State<AutoScreen> {
       if (_dirty && !await _save(quiet: true)) return;
       return _cmd(AutoCmd.go, l.id);
     }
+    if (_app.standalone) {
+      if (!_playerReady) return;
+      try {
+        for (final title in _tried.where((title) => !l.titles.contains(title))) {
+          final result = await _app.client.labTitle(title, on: false);
+          if (!result.ok) throw ApiException(result.error);
+        }
+        for (final title in l.titles) {
+          final result = await _app.client.labTitle(title, startIfStopped: false);
+          if (!result.ok) throw ApiException(result.error);
+        }
+        if (!mounted) return;
+        _tried = [...l.titles];
+        _say('Trying ${l.name} on SX Player.', icon: Icons.play_arrow);
+      } on ApiException catch (e) {
+        if (mounted) _say(e.message, color: () => Sx.red);
+      }
+      return;
+    }
     final r = await _app.client.remotePress(
       l.titles,
       release: [
@@ -352,7 +406,7 @@ class _AutoScreenState extends State<AutoScreen> {
     final ok = await askSx(
       context,
       'Make each one its own look?',
-      "$page plays one button at a time in ShowXpress, so ${many.length} of them in one look can't play together. Only the last would stay on.\n\n"
+      "$page plays one button at a time, so ${many.length} of them in one look can't play together. Only the last would stay on.\n\n"
           'Split it into ${many.length} looks (${many.join(', ')})${l.titles.length > many.length ? ', each keeping the other buttons of this look' : ''}, '
           'so the Auto Show cycles through them?',
       'Split into ${many.length} looks',
@@ -381,7 +435,7 @@ class _AutoScreenState extends State<AutoScreen> {
         final ok = await askSx(
           context,
           'Delete ${l.name}?',
-          'The look is taken out of the Auto Show (nothing in ShowXpress changes). Undo brings it back until you save.',
+          'The look is taken out of the Auto Show (the show buttons stay available). Undo brings it back until you save.',
           'Delete',
         );
         if (!ok) return;
@@ -423,6 +477,7 @@ class _AutoScreenState extends State<AutoScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final app = AppScope.of(context);
     final i = _info, c = _c;
     final dirty = _dirty;
     return ScreenBody(
@@ -431,9 +486,9 @@ class _AutoScreenState extends State<AutoScreen> {
             ? ''
             : dirty
             ? 'Not saved yet${_running ? '. The Auto Show picks the changes up when you save' : ''}.'
-            : 'Saved. Starting, stopping and BPM taps work any time. ShowXpress stays open.',
+            : 'Saved.',
         actions: [
-          TextButton(onPressed: dirty ? _undo : null, child: const Text('Undo')),
+          OutlinedButton(onPressed: dirty && !_starting ? _undo : null, child: const Text('Undo')),
           FilledButton(onPressed: dirty ? () => _save() : null, child: const Text('Save')),
         ],
       ),
@@ -458,12 +513,25 @@ class _AutoScreenState extends State<AutoScreen> {
                   padding: const EdgeInsets.only(top: 14),
                   child: Text('Reading the show.', style: Sx.sub),
                 ),
-              if (i != null && !i.ready && !i.player && !(_running && _st!.target == 'player')) _remoteOff(),
-              if (i != null && c != null) _play(i, c),
+              if (i != null && !app.standalone && !_canStart && !_running) _remoteOff(),
+              if (i != null && app.standalone && !_playerReady && !_running)
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(app.connected ? 'Start SX Player first.' : 'Player status is unavailable.', style: Sx.sub),
+                    OutlinedButton(onPressed: () => app.go('lab'), child: const Text('Open Player')),
+                  ],
+                ),
+              if (i != null && c != null) ...[
+                const GroupLabel('Live controls'),
+                if (_canStart && !_running) Text('Playback target: ${_playerReady ? 'SX Player' : 'ShowXpress'}', style: Sx.sub),
+                _play(c),
+              ],
             ],
           ),
         ),
-        if (i != null && c != null) SxListCard(stretch: true, children: _looks(i, c)),
+        if (i != null && c != null) SxListCard(stretch: true, children: _looks(c)),
       ],
     );
   }
@@ -514,7 +582,7 @@ class _AutoScreenState extends State<AutoScreen> {
   );
 
   /// The old `.auplay` box.
-  Widget _play(AutoInfo i, AutoConfig c) {
+  Widget _play(AutoConfig c) {
     final s = _st, run = s != null && s.running;
     final phone = sxPhone(context);
     return Container(
@@ -525,11 +593,11 @@ class _AutoScreenState extends State<AutoScreen> {
         border: Border.all(color: run ? Sx.green.withValues(alpha: .5) : Sx.line),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: run ? _playing(s, phone) : _notPlaying(i, c, s, phone),
+      child: run ? _playing(s, phone) : _notPlaying(c, s, phone),
     );
   }
 
-  Widget _notPlaying(AutoInfo i, AutoConfig c, AutoStatus? s, bool phone) {
+  Widget _notPlaying(AutoConfig c, AutoStatus? s, bool phone) {
     final act = _active;
     final first = act.any((l) => l.id == _first) ? _first! : act.firstOrNull?.id;
     return Wrap(
@@ -548,8 +616,8 @@ class _AutoScreenState extends State<AutoScreen> {
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
                   act.isNotEmpty
-                      ? '${act.length} look${act.length > 1 ? 's' : ''} ready · ${c.order == 'shuffle' ? 'shuffled' : 'in order'}'
-                      : 'Add a look below to start.',
+                      ? '${act.length} look${act.length > 1 ? 's' : ''} ready, ${c.order == 'shuffle' ? 'shuffled' : 'in order'}'
+                      : 'Add a look with at least one button below to start.',
                   style: Sx.sub,
                 ),
               ),
@@ -564,9 +632,15 @@ class _AutoScreenState extends State<AutoScreen> {
         _bpmControls(),
         if (first != null) _Select<String>(value: first, items: {for (final l in act) l.id: 'Start with ${l.name}'}, onPick: (v) => setState(() => _first = v)),
         FilledButton.icon(
-          onPressed: act.isNotEmpty && (i.ready || i.player) ? _start : null,
+          onPressed: act.isNotEmpty && _canStart && !_starting ? _start : null,
           icon: const Icon(Icons.play_arrow, size: 18),
-          label: const Text('Start Auto Show'),
+          label: Text(
+            _starting
+                ? 'Starting...'
+                : _dirty
+                ? 'Save changes and start'
+                : 'Start Auto Show',
+          ),
         ),
       ],
     );
@@ -640,7 +714,7 @@ class _AutoScreenState extends State<AutoScreen> {
   }
 
   /// The rows of the looks card, one per look, so only those on screen are built.
-  List<Widget> _looks(AutoInfo i, AutoConfig c) {
+  List<Widget> _looks(AutoConfig c) {
     final looks = c.looks, act = _active;
     final round = act.fold(0.0, (a, l) => a + lookSeconds(l, c.bpm));
     final msg = _msg;
@@ -656,12 +730,12 @@ class _AutoScreenState extends State<AutoScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('Looks', style: Sx.title),
+                Text('Edit looks', style: Sx.title),
                 if (looks.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      '${act.length} of ${looks.length} look${looks.length > 1 ? 's' : ''} in the show · one round ≈ ${fmtSeconds(round)} at ${bpmText(c.bpm)} BPM',
+                      '${act.length} of ${looks.length} look${looks.length > 1 ? 's' : ''} in the show, one round about ${fmtSeconds(round)} at ${bpmText(c.bpm)} BPM',
                       style: Sx.sub,
                     ),
                   ),
@@ -678,9 +752,9 @@ class _AutoScreenState extends State<AutoScreen> {
         Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Text(
-            'No looks yet. A look is what plays at the same time, for example one movement, a colour and the uplights. '
-            "To cycle through movements, make one look per movement. Build one in ShowXpress, then press New look from what's playing, "
-            'or press + New look and pick the buttons.',
+            AppScope.read(context).standalone
+                ? "No looks yet. Press + New look to pick buttons, or play the look on SX Player and choose New look from what's playing."
+                : "No looks yet. Build one in ShowXpress and choose New look from what's playing, or press + New look to pick buttons.",
             style: Sx.sub,
           ),
         ),
@@ -744,10 +818,6 @@ class _AutoScreenState extends State<AutoScreen> {
             style: TextStyle(color: msg.color(), fontSize: 13, height: 1.4),
           ),
         ),
-      Padding(
-        padding: const EdgeInsets.only(top: 16),
-        child: Text('Show: ${i.show} · Auto Show settings are kept in the show folder (auto_show.json)', style: TextStyle(color: Sx.mute, fontSize: 12)),
-      ),
     ];
   }
 }
@@ -822,7 +892,7 @@ class _LookRow extends StatelessWidget {
                     },
                   ),
                 ),
-                Text('≈ ${fmtSeconds(lookSeconds(l, bpm))}', style: Sx.sub),
+                Text('About ${fmtSeconds(lookSeconds(l, bpm))}', style: Sx.sub),
                 _includeTip.wrap(
                   _Check(
                     'In the show',
@@ -833,7 +903,11 @@ class _LookRow extends StatelessWidget {
                     },
                   ),
                 ),
-                MiniButton(run ? 'Play now' : 'Try', icon: Icons.play_arrow, onPressed: l.titles.isEmpty ? null : () => s._lookAction('try', i)),
+                MiniButton(
+                  run ? (s._dirty ? 'Save and play now' : 'Play now') : 'Try',
+                  icon: Icons.play_arrow,
+                  onPressed: l.titles.isEmpty || (!run && !s._canStart) ? null : () => s._lookAction('try', i),
+                ),
                 Tooltip(message: 'Move up', child: _IconMini(Icons.arrow_upward, i > 0 ? () => s._lookAction('up', i) : null)),
                 Tooltip(message: 'Move down', child: _IconMini(Icons.arrow_downward, i < count - 1 ? () => s._lookAction('down', i) : null)),
                 MiniButton('Copy', onPressed: () => s._lookAction('copy', i)),
@@ -880,8 +954,8 @@ class _LookRow extends StatelessWidget {
                   _TitleChip(
                     x,
                     problem: switch (buttonFor(buttons, x)) {
-                      null => 'Not in the show (renamed or deleted?)',
-                      final b when !b.reach => "Its page can't be reached by the remote. Turn the remote on again.",
+                      null => 'Missing show button. Remove it or choose its replacement.',
+                      final b when !s._app.standalone && !b.reach => "Its page can't be reached by the remote. Turn the remote on again.",
                       _ => null,
                     },
                     page: buttonFor(buttons, x)?.page ?? '',

@@ -34,7 +34,7 @@ void main() {
     await tester.pump();
 
     // A Home tile listens to nothing, so only the rebuild of every widget reaches it.
-    Color? tagColor() => tester.widget<Text>(find.text('STEP 01')).style?.color;
+    Color? tagColor() => tester.widget<Text>(find.text("Fit the dance floor and AROUND ROOM to tonight's venue")).style?.color;
     final shell = tester.state(find.byType(Shell));
     final dark = tagColor();
 
@@ -42,7 +42,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(Sx.isLight, isTrue);
-    expect(tagColor(), Sx.accent);
+    expect(tagColor(), Sx.dim);
     expect(tagColor(), isNot(dark));
     expect(tester.state(find.byType(Shell)), same(shell));
     expect((await SharedPreferences.getInstance()).getString('sxh_theme'), 'light');

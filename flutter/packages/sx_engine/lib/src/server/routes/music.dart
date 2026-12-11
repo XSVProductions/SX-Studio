@@ -65,9 +65,14 @@ void registerMusicRoutes(Engine e) {
     final r = root();
     final os2l = e.workspace.studio ? (on: false, port: studioOs2lPort()) : (r == null ? (on: false, port: 7350) : readOs2lSetup(r));
     var missing = <String>[];
+    var titles = <String>[];
     if (r != null) {
       try {
-        final have = {for (final b in LiveInfo.read(ShowEnv(r)).buttons) b.title.trim().toLowerCase()};
+        titles = {
+          for (final b in LiveInfo.read(ShowEnv(r)).buttons)
+            if (b.title.trim().isNotEmpty) b.title.trim(),
+        }.toList()..sort();
+        final have = titles.map((title) => title.toLowerCase()).toSet();
         missing = [
           for (final t in s.titles)
             if (!have.contains(t.toLowerCase())) t,
@@ -91,6 +96,7 @@ void registerMusicRoutes(Engine e) {
       os2lOn: e.workspace.studio ? (playerOn && os2l.port > 0) : (os2l.on || playerOn),
       os2lPort: os2l.port,
       missing: missing.toSet().toList(),
+      buttons: titles,
     );
   }
 
@@ -107,7 +113,7 @@ void registerMusicRoutes(Engine e) {
     return info(s);
   });
 
-  e.api.post('/api/music/start', (req) async => {'ok': true, 'status': (await runner.start()).toJson()});
+  e.api.post('/api/music/start', (req) async => {'ok': true, 'status': (await runner.start(audioOnly: req.body.boolean('audioOnly'))).toJson()});
 
   e.api.post('/api/music/record', (req) async => {'ok': true, 'status': (await runner.record(req.body['on'] == true)).toJson()});
 

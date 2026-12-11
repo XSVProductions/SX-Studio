@@ -27,6 +27,13 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
   /// Show only buttons on this fader, or -1 for all.
   var _only = -1;
   var _query = '';
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -35,7 +42,9 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
   }
 
   @override
-  void onQueueRan() => _load();
+  void onQueueRan() {
+    if (_changed.isEmpty) _load();
+  }
 
   @override
   void onSxClosed() {
@@ -98,7 +107,11 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
     final changed = _changed;
     final q = _query.trim().toLowerCase();
     final shown = [
-      ...?d?.buttons.where((b) => (_only < 0 || _picked[b.sec] == _only) && (q.isEmpty || '${b.title} ${b.scene} ${b.pageName}'.toLowerCase().contains(q))),
+      ...?d?.buttons.where(
+        (b) =>
+            _picked[b.sec] != b.fader ||
+            ((_only < 0 || _picked[b.sec] == _only) && (q.isEmpty || '${b.title} ${b.scene} ${b.pageName}'.toLowerCase().contains(q))),
+      ),
     ];
     final pages = <int, List<SpeedButton>>{};
     for (final b in shown) {
@@ -106,6 +119,7 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
     }
     final names = {for (final f in d?.faders ?? const <MasterFader>[]) f.k: _faderName(f)};
 
+    final phone = sxPhone(context);
     return ScreenBody(
       bar: SaveBar(
         hint: d == null
@@ -136,11 +150,17 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
       ),
       children: [
         SxListCard(
+          stretch: true,
           children: [
             SxHeader(
               'Speed faders',
               sub: "Which master speed fader each button follows. Faders only change step timing, so 1-step scenes don't react.",
-              actions: [OutlinedButton(onPressed: _load, child: const Text('Refresh'))],
+              actions: [
+                Tooltip(
+                  message: 'Read saved speed assignments',
+                  child: OutlinedButton(onPressed: changed.isEmpty ? _load : null, child: const Text('Refresh')),
+                ),
+              ],
             ),
             ErrorBox(_error),
             if (d == null && _error.isEmpty)
@@ -150,40 +170,56 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
               ),
             if (d != null) ...[
               const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final f in d.faders)
-                          _Chip(
-                            '${d.buttons.where((b) => _picked[b.sec] == f.k).length}  ${_faderName(f)}',
-                            on: _only == f.k,
-                            onTap: () => setState(() => _only = _only == f.k ? -1 : f.k),
-                          ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    width: 220,
-                    child: TextField(
-                      decoration: const InputDecoration(hintText: 'Find a button'),
-                      onChanged: (v) => setState(() => _query = v),
-                    ),
-                  ),
-                ],
+              TextField(
+                controller: _search,
+                decoration: const InputDecoration(hintText: 'Find a button'),
+                onChanged: (v) => setState(() => _query = v),
               ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _Chip('All buttons', on: _only < 0, onTap: () => setState(() => _only = -1)),
+                    for (final f in d.faders)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: _Chip(
+                          '${_faderName(f)} (${d.buttons.where((b) => _picked[b.sec] == f.k).length})',
+                          on: _only == f.k,
+                          onTap: () => setState(() => _only = f.k),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (shown.isEmpty)
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('No matches.', style: Sx.sub),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _only = -1;
+                        _query = '';
+                        _search.clear();
+                      }),
+                      child: const Text('Clear filters'),
+                    ),
+                  ],
+                ),
               for (final buttons in pages.values) ...[
                 GroupLabel(
                   buttons.first.pageName,
                   count: buttons.length,
-                  trailing: HoverTip(
-                    message: 'Assign one fader to all buttons shown in this page group.',
-                    child: _FaderMenu(names: names, hint: 'Set all on this page', onPick: (k) => _pick(buttons, k)),
-                  ),
+                  trailing: phone
+                      ? null
+                      : HoverTip(
+                          message: 'Assign one fader to all buttons shown in this page group.',
+                          child: _FaderMenu(names: names, hint: 'Set fader for ${buttons.length} shown', onPick: (k) => _pick(buttons, k)),
+                        ),
                 ),
+                if (phone) _FaderMenu(names: names, hint: 'Set fader for ${buttons.length} shown', onPick: (k) => _pick(buttons, k)),
                 for (final b in buttons) _row(names, b),
               ],
             ],
@@ -201,18 +237,24 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: Sx.line)),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Expanded(
-            flex: 3,
+          SizedBox(
+            width: sxPhone(context) ? double.infinity : 250,
             child: Text(
               b.title,
-              style: TextStyle(fontWeight: FontWeight.w600, color: isChanged ? Sx.accent : Sx.text),
+              style: TextStyle(fontWeight: FontWeight.w600, color: Sx.text),
             ),
           ),
-          Expanded(
-            flex: 3,
-            child: Text(info, style: TextStyle(fontSize: 13, color: warn ? Sx.amber : Sx.dim)),
+          SizedBox(
+            width: sxPhone(context) ? double.infinity : 170,
+            child: Text(
+              isChanged ? 'Unsaved: ${names[_picked[b.sec]] ?? 'no fader'}. $info' : info,
+              style: TextStyle(fontSize: 13, color: warn || isChanged ? Sx.amberText : Sx.dim),
+            ),
           ),
           _FaderMenu(names: names, value: _picked[b.sec], onPick: (k) => _pick([b], k)),
         ],

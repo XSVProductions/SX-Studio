@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
@@ -107,7 +108,6 @@ class _LabScreenState extends State<LabScreen> {
   PlayerGrid? _gridDraft;
   final _gridUndo = <PlayerGrid>[], _gridRedo = <PlayerGrid>[];
   final _gridCanvasKey = GlobalKey();
-  var _gigHelp = false;
   static const _dockPreference = 'sxh_live_show_3d';
   PageStore? _pageStore;
   var _show3d = false;
@@ -129,6 +129,7 @@ class _LabScreenState extends State<LabScreen> {
   final _fdWant = <int, int>{};
   final _fdTimer = <int, Timer>{};
   GigSafetySnapshot _safety = const GigSafetySnapshot();
+  final _pendingSafety = <String>{};
   final _grpDimTimer = <String, Timer>{};
   final _grpDimTouched = <String, DateTime>{};
 
@@ -205,7 +206,25 @@ class _LabScreenState extends State<LabScreen> {
       _load();
     } else {
       unawaited(_loadSafety());
+      unawaited(_refreshBoard());
       _pollNow();
+    }
+  }
+
+  /// Coming back to the tab picks up buttons added or renamed in the show
+  /// meanwhile, without the Loading screen. Only while stopped and not
+  /// editing the layout: a running player keeps the board it started with.
+  Future<void> _refreshBoard() async {
+    if (_running || _arranging || widget.fixture != null) return;
+    try {
+      final next = await _client.lab();
+      if (!mounted || _running || _arranging) return;
+      setState(() {
+        _board = next;
+        _boardError = '';
+      });
+    } on ApiException {
+      // Keep the board on screen; Reload the show says what is wrong.
     }
   }
 
@@ -284,47 +303,52 @@ class _LabScreenState extends State<LabScreen> {
     });
   }
 
-  Future<void> _toggleMcDuck() async {
-    final target = !_safety.safety.mcDuck;
-    _updateSafetyState(_safety.safety.copyWith(mcDuck: target));
+  /// MC Duck and Photo lock change what the room sees, so the button only
+  /// shows ON once the engine says it is; until then it reads as waiting.
+  Future<void> _confirmToggle(String key, Future<GigSafetyState> Function() send) async {
+    if (_pendingSafety.contains(key)) return;
+    setState(() => _pendingSafety.add(key));
     try {
-      final next = await _client.setMcDuck(on: target);
+      final next = await send();
       if (mounted) _updateSafetyState(next);
       unawaited(_app.refresh());
     } on ApiException catch (e) {
       if (mounted) _toast(_amber(e.message));
+    } finally {
+      if (mounted) setState(() => _pendingSafety.remove(key));
     }
   }
 
-  Future<void> _togglePhotoLock() async {
-    final target = !_safety.safety.photoLock;
-    _updateSafetyState(_safety.safety.copyWith(photoLock: target));
-    try {
-      final next = await _client.setPhotoLock(on: target);
-      if (mounted) _updateSafetyState(next);
-      unawaited(_app.refresh());
-    } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
-    }
-  }
+  Future<void> _toggleMcDuck() => _confirmToggle('mcDuck', () => _client.setMcDuck(on: !_safety.safety.mcDuck));
 
+  Future<void> _togglePhotoLock() => _confirmToggle('photoLock', () => _client.setPhotoLock(on: !_safety.safety.photoLock));
+
+  /// Flash mode and speed show at once, and go back if the engine refuses.
   Future<void> _setFlashMode(String mode) async {
-    _updateSafetyState(_safety.safety.copyWith(flash: mode));
+    final before = _safety.safety;
+    _updateSafetyState(before.copyWith(flash: mode));
     try {
       final next = await _client.setFlash(mode);
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (mounted) {
+        _updateSafetyState(_safety.safety.copyWith(flash: before.flash));
+        _toast(_amber(e.message));
+      }
     }
   }
 
   Future<void> _setSpeedMaster(double speed) async {
-    _updateSafetyState(_safety.safety.copyWith(speed: speed));
+    final before = _safety.safety;
+    _updateSafetyState(before.copyWith(speed: speed));
     try {
       final next = await _client.setSpeedMaster(speed);
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (mounted) {
+        _updateSafetyState(_safety.safety.copyWith(speed: before.speed));
+        _toast(_amber(e.message));
+      }
     }
   }
 
@@ -343,7 +367,11 @@ class _LabScreenState extends State<LabScreen> {
         final next = await _client.setGroupDimmer(group, level);
         if (mounted) _updateSafetyState(next);
       } on ApiException catch (e) {
-        if (mounted) _toast(_amber(e.message));
+        if (!mounted) return;
+        // Show what the engine really has, not the slider position it refused.
+        _grpDimTouched.remove(group);
+        _toast(_amber(e.message));
+        unawaited(_loadSafety());
       }
     });
   }
@@ -359,7 +387,9 @@ class _LabScreenState extends State<LabScreen> {
       final next = await _client.resetGroupDimmers();
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (!mounted) return;
+      _toast(_amber(e.message));
+      unawaited(_loadSafety());
     }
   }
 
@@ -430,7 +460,8 @@ class _LabScreenState extends State<LabScreen> {
             synced.flash != _safety.safety.flash ||
             synced.speed != _safety.safety.speed ||
             synced.breakdownHolding != _safety.safety.breakdownHolding ||
-            synced.parkedIds.length != _safety.safety.parkedIds.length) {
+            synced.parkedIds.length != _safety.safety.parkedIds.length ||
+            !mapEquals(synced.groupDimmers, _safety.safety.groupDimmers)) {
           _updateSafetyState(synced);
         }
       }
@@ -1112,6 +1143,7 @@ class _LabScreenState extends State<LabScreen> {
       _gridRedo.clear();
       _gridDraft = grid;
     });
+    _app.setDirty('lab', true);
   }
 
   void _gridStep(List<PlayerGrid> from, List<PlayerGrid> to) {
@@ -1120,13 +1152,27 @@ class _LabScreenState extends State<LabScreen> {
       to.add(_gridDraft!);
       _gridDraft = from.removeLast();
     });
+    _app.setDirty('lab', _gridUndo.isNotEmpty);
   }
 
-  void _endGrid() => setState(() {
-    clearLabGridResize(_gridCanvasKey);
-    _gridDraft = null;
-    _arranging = false;
-  });
+  void _endGrid() {
+    setState(() {
+      clearLabGridResize(_gridCanvasKey);
+      _gridDraft = null;
+      _arranging = false;
+    });
+    _app.setDirty('lab', false);
+  }
+
+  /// Cancel asks first when the layout has changes, so a stray tap doesn't
+  /// throw away a long rearrange.
+  Future<void> _cancelGrid() async {
+    if (_gridUndo.isNotEmpty &&
+        !await askUser(context, 'Discard layout changes?', 'The changes to the layout since you pressed Edit layout are lost.', 'Discard changes')) {
+      return;
+    }
+    if (mounted) _endGrid();
+  }
 
   void _preset(String preset) {
     final current = _gridDraft;
@@ -1193,7 +1239,7 @@ class _LabScreenState extends State<LabScreen> {
     return custom == null ? null : MiniButton('Delete page', danger: true, onPressed: () => _deletePage(custom));
   }
 
-  Widget _phonePlayback() {
+  Widget _pinnedPlayback() {
     final master = _board?.faders.where((fader) => fader.type == '0').firstOrNull;
     return Material(
       color: Sx.panel,
@@ -1204,7 +1250,7 @@ class _LabScreenState extends State<LabScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (master != null)
+              if (master != null && sxPhone(context))
                 ValueListenableBuilder(
                   valueListenable: _live.fader(master.k),
                   builder: (context, value, _) => Row(
@@ -1237,6 +1283,7 @@ class _LabScreenState extends State<LabScreen> {
                   ),
                   releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
                   tapTempoTip.wrap(MiniButton('Tap tempo', onPressed: _tap)),
+                  MiniButton('Stop', key: const ValueKey('pinned-stop'), icon: Icons.stop, onPressed: _stop),
                 ],
               ),
             ],
@@ -1322,7 +1369,7 @@ class _LabScreenState extends State<LabScreen> {
                             children: [
                               MiniButton('Undo', onPressed: _gridUndo.isEmpty ? null : () => _gridStep(_gridUndo, _gridRedo)),
                               MiniButton('Redo', onPressed: _gridRedo.isEmpty ? null : () => _gridStep(_gridRedo, _gridUndo)),
-                              MiniButton('Cancel', onPressed: _endGrid),
+                              MiniButton('Cancel', onPressed: _cancelGrid),
                               MiniButton('Save layout', primary: true, onPressed: _saveGrid),
                             ],
                           ),
@@ -1333,6 +1380,7 @@ class _LabScreenState extends State<LabScreen> {
                   if (!_arranging)
                     BuskingStrip(
                       snapshot: _safety,
+                      pending: _pendingSafety,
                       onMcDuck: () => unawaited(_toggleMcDuck()),
                       onPhotoLock: () => unawaited(_togglePhotoLock()),
                       onFlash: (m) => unawaited(_setFlashMode(m)),
@@ -1341,17 +1389,12 @@ class _LabScreenState extends State<LabScreen> {
                       onResetDimmers: () => unawaited(_resetGroupDimmers()),
                       onOpenSafety: () => unawaited(_openSafetyDialog()),
                     ),
-                  if (sxPhone(context) && _running) _phonePlayback(),
+                  if (_running && (!_arranging || sxPhone(context))) _pinnedPlayback(),
                 ],
               ),
               children: [
-                if (!_arranging && sxPhone(context)) const DropCard(),
+                // Live first: the player controls, then the show buttons, then the extras.
                 if (!_arranging || !sxPhone(context)) _top(),
-                if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
-                if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
-                // Run the night and hotkeys use Cues, which only the SX Studio workspace has.
-                if (!_arranging && boardData != null && app.standalone) const NightRail(tab: 'lab'),
-                if (!useGrid && boardData != null && app.standalone) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
                 if (grid != null && boardData != null)
                   LabGridCanvas(
@@ -1395,6 +1438,11 @@ class _LabScreenState extends State<LabScreen> {
                   board,
                   ?dock,
                 ],
+                if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
+                // Run the night and hotkeys use Cues, which only the SX Studio workspace has.
+                if (!_arranging && boardData != null && app.standalone) const NightRail(tab: 'lab'),
+                if (!useGrid && boardData != null && app.standalone) const HotkeysCard(tab: 'lab'),
+                if (!_arranging && (sxPhone(context) || (!useGrid && boardData != null))) const DropCard(),
               ],
             );
             if (!_arranging) return body;
@@ -1433,12 +1481,15 @@ class _LabScreenState extends State<LabScreen> {
           'SX Player',
           actions: [
             ControlHelp('SX Player controls', [
+              playerAboutTip,
+              _app.standalone ? atGigStudioTip : atGigSxTip,
               blackoutTip,
               releaseAllTip,
               if (!_app.standalone) ...[handOverTip, handLaterTip, handAtTip],
               if (_app.standalone) nightRailTip,
               autoShowTip,
               showKeysTip,
+              editButtonTip,
               tapTempoTip,
               beatOneTip,
               speedFadersTip,
@@ -1448,6 +1499,7 @@ class _LabScreenState extends State<LabScreen> {
               editLayoutTip,
               if (!_app.standalone) ...[startWithSxTip, if (!_phone) reopenTip],
             ], key: const ValueKey('player-help')),
+            if (!sxPhone(context)) _show3dButton(),
             editLayoutTip.wrap(
               MiniButton(
                 _arranging ? 'Editing layout' : 'Edit layout',
@@ -1458,50 +1510,17 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          "Plays your show's scenes and movements straight to the DMX interface. "
-          'Tap a button to start it, tap again to stop. On a MOVEMENTS page one replaces the other. '
-          "A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
-          'The APC mini, keyboard, tempo and Auto Show all work while it plays.',
-          style: Sx.sub,
-        ),
-        const SizedBox(height: 8),
-        InkWell(
-          onTap: () => setState(() => _gigHelp = !_gigHelp),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(_gigHelp ? Icons.arrow_drop_down : Icons.arrow_right, size: 18, color: Sx.dim),
-              Text('At a gig', style: TextStyle(fontSize: 13, color: Sx.dim)),
-            ],
-          ),
-        ),
-        if (_gigHelp)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              _app.standalone
-                  ? "If a USB DMX interface is unplugged, the player waits and resumes when it's plugged back in. The laptop stays awake while the player runs."
-                  : 'Hand over to ShowXpress stops the player and opens ShowXpress straight away, and ShowXpress carries on with what was playing '
-                        '(starting the player does the same the other way round). If the DMX interface gets unplugged the player waits and carries on '
-                        "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
-                        "The laptop doesn't sleep while the player runs. Scenes, chases and movements were checked against ShowXpress's own DMX output; "
-                        "which button wins when two use the same light isn't measured yet.",
-              style: Sx.sub,
-            ),
-          ),
-        const SizedBox(height: 14),
-        if (_app.vizPoppedOut && !_phone)
-          dock3dTip.wrap(MiniButton('Dock 3D', onPressed: _returnDock))
-        else
-          show3dTip.wrap(MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock)),
-        const SizedBox(height: 12),
+        if (sxPhone(context)) Align(alignment: Alignment.centerLeft, child: _show3dButton()),
+        const SizedBox(height: 6),
         _controls(),
         _messages(),
       ],
     ),
   );
+
+  Widget _show3dButton() => _app.vizPoppedOut && !_phone
+      ? dock3dTip.wrap(MiniButton('Dock 3D', onPressed: _returnDock))
+      : show3dTip.wrap(MiniButton('Show 3D', icon: Icons.view_in_ar, on: _show3d, onPressed: _toggleDock));
 
   Widget _startTip(Widget button) => _app.standalone ? button : startWithSxTip.wrap(button);
 
@@ -1526,7 +1545,7 @@ class _LabScreenState extends State<LabScreen> {
                   label: const Text('Start the player'),
                 ),
               ),
-              Text('Or tap a scene below to start the player and play it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
+              Text('Or tap a scene below to start the player and play it. Hold a button to edit it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
             ],
           ),
           Wrap(
@@ -1566,14 +1585,6 @@ class _LabScreenState extends State<LabScreen> {
                 ],
               ),
             ),
-            if (!sxPhone(context)) ...[
-              releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
-              ValueListenableBuilder(
-                valueListenable: _live.bo,
-                builder: (context, bo, _) =>
-                    blackoutTip.wrap(MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout)),
-              ),
-            ],
           ],
         ),
         Wrap(

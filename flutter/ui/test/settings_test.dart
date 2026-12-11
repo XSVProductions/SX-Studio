@@ -256,8 +256,10 @@ void main() {
   _test('unticking a tab hides it everywhere', (tester) async {
     final engine = _Engine();
     final app = await _pump(tester, engine);
-    final rig = tabs.firstWhere((t) => t.id == 'rig');
-    await tester.tap(find.byType(Checkbox).at(tabs.indexOf(rig)));
+    final rig = find.byKey(const ValueKey('tab-name-rig'));
+    await tester.scrollUntilVisible(rig, 150, scrollable: find.byType(Scrollable).first);
+    final row = find.ancestor(of: rig, matching: find.byType(Row)).first;
+    await tester.tap(find.descendant(of: row, matching: find.byType(Checkbox)));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/settings/set']!.last['tabHidden'], ['rig']);
     expect(SettingsModel.of(app).visible().map((t) => t.id), isNot(contains('rig')));
@@ -267,19 +269,29 @@ void main() {
     final engine = _Engine();
     await _pump(tester, engine);
     // the first tab can't go up, and the last of a menu can't go down
-    await tester.tap(find.byIcon(Icons.arrow_drop_up).first);
+    final rigTest = find.byKey(const ValueKey('tab-name-rt'));
+    await tester.scrollUntilVisible(rigTest, 150, scrollable: find.byType(Scrollable).first);
+    final row = find.ancestor(of: rigTest, matching: find.byType(Row)).first;
+    await tester.tap(find.descendant(of: row, matching: find.byIcon(Icons.arrow_drop_up)));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/settings/set'], isNull);
-    await tester.tap(find.byIcon(Icons.arrow_drop_down).first);
+    await tester.tap(find.descendant(of: row, matching: find.byIcon(Icons.arrow_drop_down)));
     await tester.pumpAndSettle();
     final order = (engine.posts['/api/settings/set']!.last['tabOrder'] as List).cast<String>();
     expect(order.take(2), ['aim', 'rt']);
+    await tester.ensureVisible(find.text('Reset'));
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reset the tabs?'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect(engine.posts['/api/settings/set'], hasLength(1));
   });
 
   _test('a new name is saved, and an empty one gives the tab its own name back', (tester) async {
     final engine = _Engine();
     final app = await _pump(tester, engine);
-    await tester.enterText(find.widgetWithText(TextField, 'Rig Test'), 'Hang check');
+    await tester.enterText(find.byKey(const ValueKey('tab-name-rt')), 'Hang check');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(engine.posts['/api/settings/set']!.last['tabNames'], {'rt': 'Hang check'});
@@ -296,14 +308,14 @@ void main() {
     await _pump(tester, engine);
     tester.view.physicalSize = const Size(1200, 700);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.widgetWithText(TextField, 'Rig Test').first);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('tab-name-rt')), 150, scrollable: find.byType(Scrollable).first);
     await tester.pump();
-    await tester.enterText(find.widgetWithText(TextField, 'Rig Test'), 'Hang check');
+    await tester.enterText(find.byKey(const ValueKey('tab-name-rt')), 'Hang check');
     await tester.pump();
     await tester.scrollUntilVisible(find.text('Updates'), 300, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Hang check'), findsNothing, reason: 'the row is off screen, so it is gone');
-    await tester.scrollUntilVisible(find.widgetWithText(TextField, 'Hang check'), -300, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('tab-name-rt')), -300, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Hang check'), findsOneWidget);
     await tester.testTextInput.receiveAction(TextInputAction.done);

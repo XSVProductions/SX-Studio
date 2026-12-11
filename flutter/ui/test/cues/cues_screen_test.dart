@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -34,6 +35,7 @@ class _Engine {
   List<CueList> lists = const [_list];
   List<Hotkey> keys;
   CueNow? now;
+  Completer<void>? goResponse;
   int revision = 1;
   final calls = <(String, Json)>[];
 
@@ -65,7 +67,10 @@ class _Engine {
           lists = b.list('lists', CueList.fromJson);
           keys = b.list('keys', Hotkey.fromJson);
         }
-        if (path == '/api/cues/go') now = CueNow(list: '${b['list']}', n: (b['n'] as int?) ?? ((now?.n ?? -1) + 1), fade: 0.5);
+        if (path == '/api/cues/go') {
+          await goResponse?.future;
+          now = CueNow(list: '${b['list']}', n: (b['n'] as int?) ?? ((now?.n ?? -1) + 1), fade: 0.5);
+        }
       }
       return http.Response(jsonEncode(info()), 200);
     }),
@@ -94,6 +99,36 @@ Future<void> _close(WidgetTester tester, AppState app) async {
 }
 
 void main() {
+  testWidgets('Make hotkeys opens the editor from the empty phone card', (tester) async {
+    final app = await _open(tester, _Engine()..lists = const [], const Size(390, 844));
+    await tester.ensureVisible(find.text('Make hotkeys'));
+    await tester.tap(find.text('Make hotkeys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add hotkey'), findsOneWidget);
+    expect(find.text('Make hotkeys'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await _close(tester, app);
+  });
+
+  testWidgets('GO sends once while it is waiting for the engine', (tester) async {
+    final engine = _Engine()..goResponse = Completer<void>();
+    final app = await _open(tester, engine, const Size(390, 1900));
+    final go = find.ancestor(of: find.text('GO'), matching: find.byType(FilledButton));
+    final send = tester.widget<FilledButton>(go).onPressed!;
+    send();
+    send();
+    await tester.pump();
+    expect(tester.widget<FilledButton>(go).onPressed, isNull);
+    expect(engine.calls.single.$1, '/api/cues/go');
+    expect(engine.calls.single.$2, {'list': 'c1', 'n': 0});
+    expect(find.textContaining('Sending cue'), findsOneWidget);
+    engine.goResponse!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2   Doors'), findsOneWidget);
+    expect(tester.widget<FilledButton>(go).onPressed, isNotNull);
+    await _close(tester, app);
+  });
+
   testWidgets('GO plays the first cue, then the screen shows where the list is', (tester) async {
     final e = _Engine();
     final app = await _open(tester, e, const Size(1300, 2000));

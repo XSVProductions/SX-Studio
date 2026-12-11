@@ -23,3 +23,21 @@ const reopenTip = ControlTip(
 );
 const startWithSxTip = ControlTip('Start the player', 'If ShowXpress is open, asks to close it and tries to carry over the playing buttons or Auto Show.');
 const nightRailTip = ControlTip('Run the night', 'Organizes the event into moments. Tap Next or pick a moment to run its setup.');
+const playerAboutTip = ControlTip(
+  'What the player does',
+  "Plays your show's scenes and movements straight to the DMX interface. Tap a button to start it, tap again to stop. "
+      "On a MOVEMENTS page one replaces the other. A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
+      'The APC mini, keyboard, tempo and Auto Show all work while it plays.',
+);
+const atGigStudioTip = ControlTip(
+  'At a gig',
+  "If a USB DMX interface is unplugged, the player waits and resumes when it's plugged back in. The laptop stays awake while the player runs.",
+);
+const atGigSxTip = ControlTip(
+  'At a gig',
+  'Hand over to ShowXpress stops the player and opens ShowXpress straight away, and ShowXpress carries on with what was playing '
+      '(starting the player does the same the other way round). If the DMX interface gets unplugged the player waits and carries on '
+      "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
+      "The laptop doesn't sleep while the player runs.",
+);
+const editButtonTip = ControlTip('Edit a button', 'Hold a button (or right-click it) to open its scene or movement in the editor.');

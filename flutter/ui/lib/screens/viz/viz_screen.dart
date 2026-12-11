@@ -158,6 +158,8 @@ class _VizScreenState extends State<VizScreen> {
   double? _calibMeasuredM;
   double? _calibTargetM;
   var _presentation = false;
+  var _mobileControls = '';
+  var _fixtureFilter = 'all';
   String? _activeTierId;
   var _exchangeBusy = false;
 
@@ -1056,7 +1058,8 @@ class _VizScreenState extends State<VizScreen> {
         width: 440,
         child: Text(
           'Your rig in 3D, moving with the show. Set up a venue once: the room size, the trusses, and which fixture hangs where. '
-          'Fixtures you have not placed yet stand in a rough spot. Venues are kept on this laptop, apart from the show.',
+          'Fixtures you have not placed yet stand in a rough spot. Venues are kept on this laptop, apart from the show.'
+          '${_diagnostics.isEmpty ? '' : '\n\nRenderer: $_diagnostics'}',
           style: Sx.sub,
         ),
       ),
@@ -1138,12 +1141,17 @@ class _VizScreenState extends State<VizScreen> {
     _newVenue: 'New venue',
   };
 
-  Widget _toolbar(bool wide) {
+  String get _diagnostics {
     final perf = _perf;
     final fps = (perf?['fps'] as num?)?.round();
     final ms = (perf?['frameMsP95'] as num?)?.toStringAsFixed(1);
     final tier = perf?['tier'] ?? _ready?['tier'];
+    return fps == null ? '' : '$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}';
+  }
+
+  Widget _toolbar(bool wide) {
     final venueCams = {for (final c in _draft?.cameras ?? const <VizCamera>[]) c.id: c.name};
+    if (!wide) return _phoneToolbar(venueCams);
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -1209,16 +1217,137 @@ class _VizScreenState extends State<VizScreen> {
         _vizInput.wrap(MiniButton('Viz input', onPressed: _editInput)),
         if (!kIsWeb) _exchangeMenu(),
         MiniButton('About', onPressed: _about),
-        if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
         if (_streamLine.isNotEmpty)
           Text(_streamLine, style: TextStyle(color: _streamNote.isNotEmpty || _blind || _streamState == 'blind' ? Sx.amber : Sx.dim, fontSize: 12)),
       ],
     );
   }
 
+  Widget _phoneToolbar(Map<String, String> venueCams) {
+    final groups = {'simulation': 'Simulation', 'capture': 'Capture', if (!_setup) 'aim': 'Aim on the rig'};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 154,
+              child: SxMenu<String>(items: _venueItems, value: _venueId, onPick: (v) => unawaited(_pickVenue(v))),
+            ),
+            Seg<bool>(value: _setup, options: const {false: 'View', true: 'Setup'}, onChanged: _setSetup),
+            const ControlHelp('3D View controls', [_vizQuad, _vizPresent, _vizBlind, _vizAim, _vizRelease, _vizInput]),
+            SizedBox(
+              width: 100,
+              child: SxMenu<String>(items: {..._cameras, ...venueCams}, value: null, hint: 'Camera', onPick: _poppedOut ? null : _camera),
+            ),
+            _blindToggleButton(),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final entry in groups.entries)
+              MiniButton(
+                entry.value,
+                on: _mobileControls == entry.key,
+                onPressed: () => setState(() {
+                  _mobileControls = _mobileControls == entry.key ? '' : entry.key;
+                }),
+              ),
+            if (_aimApplied || _tool == 'aim') MiniButton('Release aim', roomy: true, danger: true, onPressed: _aimBusy ? null : _releaseAim),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (_mobileControls == 'simulation') ...[
+              _vizQuad.wrap(
+                MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad')),
+              ),
+              MiniButton(
+                'Labels',
+                on: _labels,
+                onPressed: () {
+                  setState(() => _labels = !_labels);
+                  _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
+                },
+              ),
+              _vizInput.wrap(MiniButton('Viz input', onPressed: _editInput)),
+              MiniButton('About', onPressed: _about),
+              SizedBox(
+                width: 126,
+                child: SxMenu<String>(
+                  items: const {'auto': 'Quality: Auto', 'lite': 'Quality: Lite', 'balanced': 'Quality: Balanced', 'ultra': 'Quality: Ultra'},
+                  value: _tier,
+                  onPick: _setTier,
+                ),
+              ),
+            ],
+            if (_mobileControls == 'capture') ...[
+              _vizPresent.wrap(
+                MiniButton(
+                  'Present',
+                  on: _presentation,
+                  onPressed: _poppedOut
+                      ? null
+                      : () {
+                          _togglePresentation();
+                          setState(() => _mobileControls = '');
+                        },
+                ),
+              ),
+              if (_poppedOut)
+                MiniButton('Bring back', onPressed: _windowBusy ? null : _bringBack)
+              else if (!kIsWeb)
+                MiniButton('Pop out', onPressed: _windowBusy ? null : _popOut),
+              if (!kIsWeb) ...[
+                _vizPaperwork.wrap(MiniButton('Paperwork', onPressed: _paperworkBusy || _dirty || _scene == null ? null : () => unawaited(_paperwork()))),
+                _exchangeMenu(),
+              ],
+            ],
+            if (_mobileControls == 'aim' && !_setup) ...[
+              _vizAim.wrap(MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy || _blind ? null : () => _setAim(_tool != 'aim'))),
+              if (_blind) Text('Return to Live to aim on the rig.', style: Sx.sub),
+            ],
+            if (_setup) ...[
+              Seg<String>(
+                value: _tool,
+                options: const {'select': 'Select', 'move': 'Move', 'rotate': 'Turn'},
+                onChanged: (tool) {
+                  setState(() => _tool = tool);
+                  _host.send({'type': 'tool.set', 'tool': tool});
+                },
+              ),
+              MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
+            ],
+          ],
+        ),
+        if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
+        if (_streamLine.isNotEmpty) Text(_streamLine, style: Sx.sub),
+      ],
+    );
+  }
+
   Widget _blindToggleButton() {
     final onPressed = _blindBusy || _poppedOut ? null : () => unawaited(_toggleBlind());
-    if (!_blind) return _vizBlind.wrap(MiniButton('Blind', onPressed: onPressed));
+    if (!_blind)
+      return _vizBlind.wrap(
+        MiniButton(
+          'Blind',
+          onPressed: onPressed == null
+              ? null
+              : () {
+                  if (_mobileControls.isNotEmpty) setState(() => _mobileControls = '');
+                  onPressed();
+                },
+        ),
+      );
     return InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(8),
@@ -1387,21 +1516,35 @@ class _VizScreenState extends State<VizScreen> {
 
   Widget _list() {
     final s = _scene;
+    final visible =
+        s?.fixtures
+            .where(
+              (fixture) => switch (_fixtureFilter) {
+                'hung' => fixture.visible,
+                'placement' => fixture.visible && fixture.placement != 'placed' && _placement(fixture.id) == null,
+                _ => true,
+              },
+            )
+            .toList() ??
+        const <VizSceneFixture>[];
     return _panel(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Expanded(child: Text(s == null ? 'FIXTURES' : 'FIXTURES ${s.fixtures.length}', style: Sx.label)),
-              if (s != null && s.fixtures.isNotEmpty)
+              Expanded(child: Text(s == null ? 'FIXTURES' : 'FIXTURES ${visible.length}', style: Sx.label)),
+              if (visible.isNotEmpty)
                 MiniButton(
-                  _picked.length == s.fixtures.length ? 'None' : 'All',
+                  visible.every((fixture) => _picked.contains(fixture.id)) ? 'Clear shown' : 'Select shown',
                   onPressed: () {
                     setState(() {
-                      final all = _picked.length == s.fixtures.length;
-                      _picked.clear();
-                      if (!all) _picked.addAll([for (final f in s.fixtures) f.id]);
+                      final ids = visible.map((fixture) => fixture.id);
+                      if (ids.every(_picked.contains)) {
+                        _picked.removeWhere(ids.contains);
+                      } else {
+                        _picked.addAll(ids.where((id) => !_picked.contains(id)));
+                      }
                     });
                     _sendSelection();
                     _publishSelection();
@@ -1410,15 +1553,23 @@ class _VizScreenState extends State<VizScreen> {
             ],
           ),
           const SizedBox(height: 8),
+          if (s != null && s.fixtures.isNotEmpty)
+            SxMenu<String>(
+              items: const {'all': 'All fixtures', 'hung': 'Hung', 'placement': 'Needs placement'},
+              value: _fixtureFilter,
+              onPick: (filter) => setState(() => _fixtureFilter = filter),
+            ),
           if (s == null)
             Text(_loading, style: Sx.sub)
           else if (s.fixtures.isEmpty)
             Text('No fixtures in the show patch.', style: Sx.sub)
           else
             Expanded(
-              child: ListView.builder(itemCount: s.fixtures.length, itemExtent: 44, itemBuilder: (c, i) => _row(s, s.fixtures[i])),
+              child: visible.isEmpty
+                  ? Text('No fixtures match this filter.', style: Sx.sub)
+                  : ListView.builder(itemCount: visible.length, itemExtent: 52, itemBuilder: (c, i) => _row(s, visible[i])),
             ),
-          if (s != null && s.diagnostics.isNotEmpty) ...[
+          if (s != null && s.diagnostics.isNotEmpty && (!_blind || !sxNarrow(context))) ...[
             const SizedBox(height: 6),
             Text(
               s.diagnostics.first,
@@ -1468,7 +1619,7 @@ class _VizScreenState extends State<VizScreen> {
                 children: [
                   Text(
                     s.label(f),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: f.visible ? Sx.text : Sx.dim, fontSize: 13),
                   ),

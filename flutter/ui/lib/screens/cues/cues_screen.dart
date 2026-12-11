@@ -71,6 +71,7 @@ class _CuesScreenState extends State<CuesScreen> {
   List<_HDraft>? _keys;
   var _uid = 0;
   var _saving = false;
+  var _sendingCue = false;
   var _saveError = '';
   CuesInfo? _base;
   int _request = 0;
@@ -113,7 +114,7 @@ class _CuesScreenState extends State<CuesScreen> {
   }
 
   Future<void> _load() async {
-    if (_saving) return;
+    if (_saving || _sendingCue) return;
     final request = ++_request;
     try {
       final info = await _app.client.cues();
@@ -124,10 +125,15 @@ class _CuesScreenState extends State<CuesScreen> {
   }
 
   Future<void> _run(Future<CuesInfo> Function(SxClient c) f) async {
+    if (_sendingCue) return;
+    ++_request;
+    setState(() => _sendingCue = true);
     try {
       _take(await f(_app.client));
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _sendingCue = false);
     }
   }
 
@@ -274,7 +280,7 @@ class _CuesScreenState extends State<CuesScreen> {
                 ],
               ),
               const SizedBox(height: 4),
-              Text('Use GO to step through looks for the entrance, speeches, cake or first dance. You can give each cue a fade or a wait.', style: Sx.sub),
+              Text('Cue lists step through lighting looks with GO. Event moments mark parts of the night and can start a look or cue list.', style: Sx.sub),
               const SizedBox(height: 12),
               if (i == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
               if (i != null) _PlayerLine(playing: i.playing),
@@ -288,7 +294,7 @@ class _CuesScreenState extends State<CuesScreen> {
           ),
         ),
         if (i != null && lists == null)
-          for (final l in i.lists) _RunCard(list: l, info: i, run: _run),
+          for (final l in i.lists) _RunCard(list: l, info: i, sending: _sendingCue, run: _run),
         if (i != null && lists != null)
           for (final (n, l) in lists.indexed)
             _EditListCard(
@@ -304,7 +310,7 @@ class _CuesScreenState extends State<CuesScreen> {
               },
             ),
         if (!_editing) const NightRail(tab: 'cues'),
-        if (i != null && !_editing) HotkeysCard(tab: 'cues', info: i, onPressed: _take),
+        if (i != null && !_editing) HotkeysCard(tab: 'cues', info: i, onPressed: _take, onEdit: _edit),
         if (i != null && _editing) _EditKeysCard(keys: _keys!, lists: lists!, info: i, onAdd: _addKey, onChanged: _changed),
       ],
     );
@@ -332,6 +338,8 @@ class _PlayerLine extends StatelessWidget {
             child: Text(
               playing
                   ? 'The SX Player is running. GO plays the next cue. On the APC40, PLAY is GO, the left Bank Select arrow is Back and STOP ALL CLIPS is Release.'
+                  : AppScope.of(context).standalone
+                  ? 'Start SX Player to run cues.'
                   : 'Cues play on the SX Player only. Start it on the SX Player tab. ShowXpress can not play them: '
                         'when the show goes back to ShowXpress, the buttons playing carry over and the cue list stops.',
               style: TextStyle(color: Sx.text, fontSize: 13),
@@ -385,10 +393,11 @@ class _BigButton extends StatelessWidget {
 /// One cue list while the show runs: where it is, GO, Back, Release, and
 /// its cues to jump to.
 class _RunCard extends StatelessWidget {
-  const _RunCard({required this.list, required this.info, required this.run});
+  const _RunCard({required this.list, required this.info, required this.sending, required this.run});
 
   final CueList list;
   final CuesInfo info;
+  final bool sending;
   final Future<void> Function(Future<CuesInfo> Function(SxClient c)) run;
 
   @override
@@ -398,11 +407,13 @@ class _RunCard extends StatelessWidget {
     final cur = n >= 0 && n < list.cues.length ? list.cues[n] : null;
     final nextN = n < 0 ? 0 : (n + 1 < list.cues.length ? n + 1 : (list.loop ? 0 : -1));
     final next = nextN >= 0 && list.cues.isNotEmpty ? list.cues[nextN] : null;
-    final can = info.playing && list.cues.isNotEmpty;
+    final can = info.playing && !sending && list.cues.isNotEmpty;
     String name(int k) => list.cues[k].name.isEmpty ? 'Cue ${k + 1}' : list.cues[k].name;
     final narrow = sxPhone(context);
 
-    final state = now == null
+    final state = sending
+        ? 'Sending cue...'
+        : now == null
         ? 'Not playing'
         : now.fade < 1
         ? 'Fading in, ${(now.fade * 100).round()}%'
@@ -451,13 +462,13 @@ class _RunCard extends StatelessWidget {
               Expanded(
                 flex: 2,
                 child: _cueGoTip.wrap(
-                  _BigButton('GO', icon: Icons.play_arrow, primary: true, onPressed: can && next != null ? () => run((c) => c.cueGo(list.id)) : null),
+                  _BigButton('GO', icon: Icons.play_arrow, primary: true, onPressed: can && next != null ? () => run((c) => c.cueGo(list.id, nextN)) : null),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: _cueReleaseTip.wrap(
-                  _BigButton(narrow ? '' : 'Release', icon: Icons.stop, onPressed: now != null ? () => run((c) => c.cueRelease()) : null),
+                  _BigButton(narrow ? '' : 'Release', icon: Icons.stop, onPressed: now != null && !sending ? () => run((c) => c.cueRelease()) : null),
                 ),
               ),
             ],
@@ -471,7 +482,7 @@ class _RunCard extends StatelessWidget {
                 current: k == n,
                 missing: _missing(list.cues[k].looks, info),
                 presetNames: info.presetNames,
-                onJump: info.playing && k != n ? () => run((c) => c.cueGo(list.id, k)) : null,
+                onJump: can && k != n ? () => run((c) => c.cueGo(list.id, k)) : null,
               ),
           ],
         ],
@@ -854,7 +865,7 @@ class _EditKeysCard extends StatelessWidget {
           'Hotkeys',
           sub:
               'A key on the laptop, or a pad on the screen, that turns several buttons on together and off again. '
-              'Or one that runs a cue list: Space for GO is handy. They work on this tab and the SX Player tab, and win over a ShowXpress button with the same key.',
+              'Or one that runs a cue list: Space for GO is handy. They work on this tab and the SX Player tab.',
           actions: [MiniButton('Add hotkey', icon: Icons.add, onPressed: keys.length < 60 ? onAdd : null)],
         ),
         for (var k = 0; k < keys.length; k++)

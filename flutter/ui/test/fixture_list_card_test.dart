@@ -166,15 +166,21 @@ void main() {
     await tester.tap(find.widgetWithText(MiniButton, 'Address').at(1));
     await tester.pumpAndSettle();
     expect(find.text('Move Intimidator Hybrid 140SR (19ch) #12?'), findsOneWidget);
-    expect(find.textContaining('takes 19 channels'), findsOneWidget);
+    expect(find.textContaining('19 channels'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/fixtures/address'], isNull);
 
     await tester.tap(find.widgetWithText(MiniButton, 'Address').at(1));
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '1');
+    await tester.pump();
+    expect(find.textContaining('Clashes with'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Move fixture')).onPressed, isNull);
     await tester.enterText(find.byType(TextField), '40');
-    await tester.tap(find.text('Move it'));
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Move fixture')).onPressed, isNotNull);
+    await tester.tap(find.text('Move fixture'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/fixtures/address'], [
       {'section': 'Fixture2', 'id': '1763643392', 'address': 40, 'confirm': true},
@@ -217,11 +223,11 @@ void main() {
 
   _test('the library: maker, fixture and mode menus, a search, and Add it sends the pick', (tester, engine) async {
     await _pump(tester, engine, width: 380);
-    await tester.tap(find.text('Add from library'));
+    await tester.tap(find.text('Browse fixtures'));
     await tester.pumpAndSettle();
     expect(find.textContaining('3 fixtures, the copy built into SX Studio, newest change 2026-11-12'), findsOneWidget);
-    expect(find.text('Add it'), findsOneWidget);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add it')).onPressed, isNull, reason: 'nothing picked yet');
+    expect(find.text('Add to this show'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add to this show')).onPressed, isNull, reason: 'nothing picked yet');
 
     await tester.tap(find.text('Pick a maker'));
     await tester.pumpAndSettle();
@@ -256,7 +262,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('already has the profile Chauvet DJ Intimidator Spot 260 (6ch)'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, '120');
-    await tester.tap(find.text('Add it'));
+    await tester.tap(find.text('Add to this show'));
     await tester.pumpAndSettle();
     expect(engine.posts['/api/fixtures/add-library'], [
       {'key': 'chauvet-dj/intimidator-spot-260', 'mode': 1, 'address': 120, 'confirm': true},
@@ -266,7 +272,7 @@ void main() {
 
   _test('the library: Cancel adds nothing, Update now says what it did', (tester, engine) async {
     await _pump(tester, engine);
-    await tester.tap(find.text('Add from library'));
+    await tester.tap(find.text('Browse fixtures'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Update now'));
     await tester.pumpAndSettle();

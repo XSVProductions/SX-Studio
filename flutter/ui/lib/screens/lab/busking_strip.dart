@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -23,6 +24,50 @@ const buskingHelp = <(String, String)>[
   ('Group dimmers', 'Turn a group of lights down without touching the scene. Reset dimmers puts them all back to full.'),
 ];
 
+/// A fixture model name as people say it: 'IntimidatorHybrid251Sr(19ch)'
+/// reads 'Intimidator Hybrid 251SR'. The channel count and other brackets go,
+/// joined words split, and a word with digits in it is upper case.
+String friendlyGroupName(String raw) {
+  var s = raw.replaceAll(RegExp(r'\s*\([^)]*\)?'), ' ');
+  s = s.replaceAllMapped(RegExp(r'([a-z])([A-Z0-9])'), (m) => '${m[1]} ${m[2]}');
+  s = s.replaceAllMapped(RegExp(r'([A-Za-z])(\d)'), (m) => '${m[1]} ${m[2]}');
+  final words = [
+    for (final w in s.split(RegExp(r'[\s_]+')))
+      if (w.isNotEmpty) RegExp(r'\d').hasMatch(w) ? w.toUpperCase() : w,
+  ];
+  return words.isEmpty ? raw.trim() : words.join(' ');
+}
+
+/// Short dimmer labels for [raw] group names, for when the dimmers are too
+/// narrow for full names: leading words two groups share
+/// are dropped ("Intimidator Hybrid 140SR" and "Intimidator Hybrid 251SR"
+/// become "140SR" and "251SR"), keeping a word with letters in it.
+List<String> shortGroupLabels(List<String> raw) {
+  final words = [for (final r in raw) friendlyGroupName(r).split(' ')];
+  int shared(List<String> a, List<String> b) {
+    var n = 0;
+    while (n < a.length && n < b.length && a[n].toLowerCase() == b[n].toLowerCase()) {
+      n++;
+    }
+    return n;
+  }
+
+  return [
+    for (final (i, w) in words.indexed)
+      () {
+        var drop = 0;
+        for (final (j, o) in words.indexed) {
+          if (j != i) drop = math.max(drop, shared(w, o));
+        }
+        drop = math.min(drop, w.length - 1);
+        while (drop > 0 && !w.skip(drop).any((x) => RegExp('[A-Za-z]').hasMatch(x))) {
+          drop--;
+        }
+        return w.skip(drop).join(' ');
+      }(),
+  ];
+}
+
 String _help(String name) => buskingHelp.firstWhere((h) => h.$1 == name).$2;
 
 /// Always-visible Busking & Gig Safety strip pinned above the SX Player board
@@ -46,6 +91,7 @@ class BuskingStrip extends StatelessWidget {
     required this.onGroupDimmer,
     required this.onResetDimmers,
     required this.onOpenSafety,
+    this.pending = const {},
   });
 
   final GigSafetySnapshot snapshot;
@@ -56,6 +102,10 @@ class BuskingStrip extends StatelessWidget {
   final void Function(String group, double level) onGroupDimmer;
   final VoidCallback onResetDimmers;
   final VoidCallback onOpenSafety;
+
+  /// Toggles sent to the engine and not confirmed yet ('mcDuck', 'photoLock').
+  /// They show as waiting, not as on, until the engine answers.
+  final Set<String> pending;
 
   static const _speeds = <(double, String)>[(0.0, 'Pause'), (0.5, '1/2x'), (1.0, '1x'), (2.0, '2x')];
 
@@ -84,8 +134,18 @@ class BuskingStrip extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _tip('MC Duck', _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck)),
-                _tip('Photo lock', _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock)),
+                _tip(
+                  'MC Duck',
+                  pending.contains('mcDuck')
+                      ? const _AmberToggle(label: 'MC Duck...', active: false, onPressed: null)
+                      : _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck),
+                ),
+                _tip(
+                  'Photo lock',
+                  pending.contains('photoLock')
+                      ? const _AmberToggle(label: 'Photo lock...', active: false, onPressed: null)
+                      : _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock),
+                ),
                 _tip(
                   'Flash',
                   _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
@@ -115,8 +175,11 @@ class BuskingStrip extends StatelessWidget {
               const SizedBox(height: 6),
               LayoutBuilder(
                 builder: (context, c) {
+                  final short = shortGroupLabels([for (final g in groups) g.name]);
+                  final labels = {for (final (i, g) in groups.indexed) g.key: short[i]};
                   Widget slider(SafetyGroupInfo g, bool fill) => _GroupDimmerSlider(
-                    label: g.name,
+                    name: friendlyGroupName(g.name),
+                    label: fill ? friendlyGroupName(g.name) : labels[g.key] ?? friendlyGroupName(g.name),
                     heads: g.heads,
                     level: safety.groupDimmers[g.key] ?? 1.0,
                     compact: phone,
@@ -139,14 +202,19 @@ class BuskingStrip extends StatelessWidget {
                       ],
                     );
                   }
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false)),
-                        ?reset,
-                      ],
-                    ),
+                  // Reset stays in view at the end of the row, outside the scroll.
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false))],
+                          ),
+                        ),
+                      ),
+                      ?reset,
+                    ],
                   );
                 },
               ),
@@ -182,11 +250,13 @@ class _AmberToggle extends StatelessWidget {
 
   final String label;
   final bool active;
-  final VoidCallback onPressed;
+
+  /// Null while the engine hasn't confirmed the last press.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    if (!active) return MiniButton(label, onPressed: onPressed);
+    if (!active || onPressed == null) return MiniButton(label, onPressed: onPressed);
     return InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(8),
@@ -286,8 +356,20 @@ class _SpeedBar extends StatelessWidget {
 /// it takes the width it is given and the name gets all of it but what the
 /// slider (90 px at least) and the level need.
 class _GroupDimmerSlider extends StatelessWidget {
-  const _GroupDimmerSlider({required this.label, required this.heads, required this.level, required this.compact, required this.fill, required this.onChanged});
+  const _GroupDimmerSlider({
+    required this.name,
+    required this.label,
+    required this.heads,
+    required this.level,
+    required this.compact,
+    required this.fill,
+    required this.onChanged,
+  });
 
+  /// The group's full name, for the tooltip.
+  final String name;
+
+  /// What the slider shows, short enough to tell the groups apart.
   final String label;
   final int heads;
   final double level;
@@ -297,9 +379,9 @@ class _GroupDimmerSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pct = (level * 100).round();
-    final tip = '$label, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
+    final tip = '$name, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
     return Container(
-      key: ValueKey('group-dimmer-$label'),
+      key: ValueKey('group-dimmer-$name'),
       width: fill ? null : (compact ? 168 : 196),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(

@@ -52,15 +52,16 @@ void main() {
     final app = AppState(client, tab: 'fx');
     await _open(tester, app, const Size(1300, 2400));
     expect(find.text('The SX Player is running. No effect is on.'), findsOneWidget);
-    expect(find.text('1  Dimmer pulse'), findsOneWidget);
+    expect(find.text('Dimmer pulse'), findsNWidgets(8));
+    expect(find.text('Speed'), findsNothing, reason: 'Off effects only show their summary row');
     expect(find.text('fx_01'), findsNothing);
 
-    await tester.tap(find.text('On').first);
+    await tester.tap(find.text('Off').first);
     await tester.pumpAndSettle();
     expect(sent.single['slot'], 'fx_01');
     expect(sent.single['on'], true);
     expect(find.text('The SX Player is running one effect.'), findsOneWidget);
-    expect(find.text('All off'), findsOneWidget);
+    expect(find.text('Stop all effects'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
@@ -87,6 +88,9 @@ void main() {
     final app = AppState(client, tab: 'fx');
     await _open(tester, app, const Size(390, 3000));
     expect(find.textContaining('Effects play on the SX Player only.'), findsOneWidget);
+    expect(find.text('Open Player'), findsOneWidget);
+    await tester.tap(find.text('Edit').first);
+    await tester.pumpAndSettle();
     expect(find.text('None of these heads move: pick moving heads.'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
@@ -95,8 +99,8 @@ void main() {
 
   testWidgets('a conflicted effect keeps its draft and retries against the reviewed revision', (tester) async {
     final sent = <Json>[];
-    const old = FxSlot(id: 'fx_01', kind: 'pan', group: 'movers');
-    final elsewhere = old.copyWith(size: 0.7);
+    var old = const FxSlot(id: 'fx_01', kind: 'pan', group: 'movers', on: true);
+    var elsewhere = old.copyWith(size: 0.7);
     FxInfo state(FxSlot slot, String rev) => FxInfo(slots: [slot], playing: true, revision: rev);
     final app = AppState(
       SxClient(
@@ -104,6 +108,11 @@ void main() {
         token: 't',
         client: MockClient((req) async {
           if (req.method == 'GET') return http.Response(jsonEncode(state(old, 'one')), 200);
+          if (req.url.path == '/api/effects/off') {
+            old = old.copyWith(on: false);
+            elsewhere = elsewhere.copyWith(on: false);
+            return http.Response(jsonEncode(state(elsewhere, 'two')), 200);
+          }
           final body = jsonDecode(req.body) as Json;
           sent.add(body);
           if (body['baseRevision'] == 'one') {
@@ -125,6 +134,8 @@ void main() {
       tab: 'fx',
     );
     await _open(tester, app, const Size(1300, 1200));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Mirror'));
     await tester.pumpAndSettle();
     expect(find.text('Phone or tablet'), findsOneWidget);
@@ -132,6 +143,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Review changes'), findsOneWidget);
     expect(sent.single['baseRevision'], 'one');
+    await tester.tap(find.text('Stop all effects'));
+    await tester.pumpAndSettle();
+    expect(find.text('The SX Player is running. No effect is on.'), findsOneWidget);
+    expect(app.dirtyTabs, {'fx'});
     await tester.tap(find.text('Review changes'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Keep mine'));
@@ -200,6 +215,8 @@ void main() {
     );
     final app = AppState(client, tab: 'fx');
     await _open(tester, app, const Size(390, 6000));
+    await tester.tap(find.text('Edit').first);
+    await tester.pumpAndSettle();
     // only the movement offers a mirror
     expect(find.text('Mirror'), findsOneWidget);
     await tester.tap(find.text('Mirror'));
@@ -237,8 +254,12 @@ void main() {
     );
     final app = AppState(client, tab: 'fx');
     await _open(tester, app, const Size(390, 2600));
-    expect(find.text('1  2-colour chase'), findsOneWidget);
-    expect(find.text('2  Pixel wipe'), findsOneWidget);
+    expect(find.text('2-colour chase'), findsOneWidget);
+    expect(find.text('Pixel wipe'), findsOneWidget);
+    for (var n = 0; n < 3; n++) {
+      await tester.tap(find.text('Edit').first);
+      await tester.pumpAndSettle();
+    }
     expect(find.text('Block size'), findsOneWidget);
     expect(find.text('Direction'), findsOneWidget);
     expect(find.text('None of these heads have zoom: pick heads with zoom.'), findsOneWidget);

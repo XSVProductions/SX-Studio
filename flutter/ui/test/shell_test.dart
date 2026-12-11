@@ -12,16 +12,27 @@ import 'package:sx_studio/theme.dart';
 /// A pretend engine with a tab layout, and a count of show reads.
 class _Engine {
   var sxOpen = false;
+  var playing = false;
+  WorkspaceInfo? workspace;
+  final posts = <String>[];
   var speedReads = 0;
   final settings = const SxSettings(tabHidden: ['apc'], tabNames: {'speed': 'Tempo'}).toJson();
 
   SxClient client() => SxClient(Uri.parse('http://laptop'), token: 't', client: MockClient(_answer));
 
   Future<http.Response> _answer(http.Request r) async {
+    if (r.method == 'POST') posts.add(r.url.path);
     final Object answer = switch (r.url.path) {
+      '/api/lab/handoff' => () {
+        playing = false;
+        sxOpen = true;
+        return {'ok': true, 'titles': <String>[]};
+      }(),
       '/api/sx' => {
         'ok': true,
         'open': sxOpen,
+        'play': playing,
+        if (workspace != null) 'workspace': workspace!.toJson(),
         'q': {'items': <Object>[], 'reopen': true},
       },
       '/api/settings' => {'ok': true, 'settings': settings, 'ver': '2.0.0', 'phone': true},
@@ -109,6 +120,43 @@ void main() {
     expect(find.text('ShowXpress closed'), findsOneWidget);
     expect(find.text('Launch ShowXpress'), findsOneWidget);
     expect(find.text('STUDIO'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('the header says when the SX Player drives the lights', (tester) async {
+    final engine = _Engine()..playing = true;
+    final app = await pump(tester, engine);
+    expect(find.text('SX Player running'), findsOneWidget);
+    await end(tester, app);
+  });
+
+  testWidgets('Launch ShowXpress while the player plays asks, then hands over', (tester) async {
+    final engine = _Engine()..playing = true;
+    final app = await pump(tester, engine);
+    await tester.tap(find.text('Launch ShowXpress'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hand over to ShowXpress?'), findsOneWidget);
+    expect(engine.posts, isEmpty, reason: 'nothing happens before the user says yes');
+    await tester.tap(find.text('Hand over'));
+    await tester.pumpAndSettle();
+    expect(engine.posts, contains('/api/lab/handoff'));
+    expect(engine.posts, isNot(contains('/api/sx/launch')));
+    await end(tester, app);
+  });
+
+  testWidgets('menus mark unsaved tabs, and a switch made elsewhere says which edits were lost', (tester) async {
+    final engine = _Engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'r1', name: 'Wedding', path: 'C:/P/Wedding.sxshow');
+    final app = await pump(tester, engine);
+    expect(find.byKey(const ValueKey('unsaved-dot')), findsNothing);
+    app.setDirty('scene', true);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('unsaved-dot')), findsOneWidget);
+    engine.workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'r2', name: 'Party', path: 'C:/P/Party.sxshow');
+    await app.refresh();
+    await tester.pump();
+    expect(app.result?.title, 'The show was changed on another device');
+    expect(app.result?.text.single, contains('Scene Editor'));
+    expect(app.dirtyTabs, isEmpty);
     await end(tester, app);
   });
 }

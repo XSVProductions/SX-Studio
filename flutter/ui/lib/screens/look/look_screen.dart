@@ -65,7 +65,7 @@ class _LookScreenState extends State<LookScreen> {
   /// The look on show, for the lights.
   BuiltLook? _cur;
 
-  late final OnTheLights _lights = OnTheLights(AppScope.read(context), raw: true, tick: const Duration(milliseconds: 40), frame: _frame);
+  late final OnTheLights _lights = OnTheLights(AppScope.read(context), tab: 'look', raw: true, tick: const Duration(milliseconds: 40), frame: _frame);
 
   @override
   void initState() {
@@ -251,7 +251,7 @@ class _LookScreenState extends State<LookScreen> {
                     },
                   )
                 : null,
-            child: const Text('Make the scene'),
+            child: const Text('Create scene'),
           ),
         ],
       ),
@@ -262,13 +262,20 @@ class _LookScreenState extends State<LookScreen> {
             children: [
               SxHeader(
                 'One-click Looks',
-                sub:
-                    "Make a new scene from a template and see it on the lights first. It's always a new scene file: no scene you have is changed, "
-                    "and ShowXpress's live board isn't touched. Put the look on a button in ShowXpress, or on one of the SX Player's own pages.",
+                sub: 'Choose a template, preview the look, then create a scene.',
                 actions: [
                   const ControlHelp('Look controls', [_lookPreview, _backForth, _spreadLook]),
-                  OutlinedButton(onPressed: _load, child: const Text('Reload')),
-                  MiniButton('Movement presets', onPressed: _lights.on ? null : () => setState(() => _movement = true)),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Tooltip(
+                    message: 'Reload scene names and fixtures',
+                    child: OutlinedButton(onPressed: _lights.on ? null : _load, child: const Text('Reload')),
+                  ),
+                  OutlinedButton(onPressed: _lights.on ? null : () => setState(() => _movement = true), child: const Text('Movement presets')),
                 ],
               ),
               ErrorBox(_error),
@@ -280,6 +287,7 @@ class _LookScreenState extends State<LookScreen> {
               if (rig != null && look != null) ...[
                 const SizedBox(height: 14),
                 _templates(),
+                _lightsRow(),
                 const SizedBox(height: 14),
                 // the old `.lkgrid`: options 1.1, heads 1, one column up to 760 px
                 () {
@@ -296,7 +304,6 @@ class _LookScreenState extends State<LookScreen> {
                     ],
                   );
                 }(),
-                _lightsRow(),
                 const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,
@@ -652,10 +659,7 @@ class _LookScreenState extends State<LookScreen> {
           if (l.busy.isNotEmpty)
             Text(l.busy, style: TextStyle(fontSize: 12.5, color: Sx.amber))
           else if (!on)
-            Text(
-              'See the look on the rig before you make it. ShowXpress is closed while this runs; nothing is written until you press Make.',
-              style: Sx.sub.copyWith(fontSize: 12.5),
-            ),
+            Text('Preview the look on the rig before creating the scene.', style: Sx.sub.copyWith(fontSize: 12.5)),
           if (on) ...[OutputTag(l), ReopenBox(l)],
           if (on)
             MiniButton(
@@ -685,15 +689,7 @@ class _LookScreenState extends State<LookScreen> {
                 padding: const EdgeInsets.only(right: 8),
                 child: Icon(Icons.check, size: 18, color: Sx.green),
               ),
-              Expanded(
-                child: SxHeader(
-                  'Made: ${m.name}',
-                  sub:
-                      "A new scene in the show. To play it, add a button for it on ShowXpress's live board (if ShowXpress is open, open the show "
-                      "again so it lists the new scene), or put it on one of the SX Player's own pages here"
-                      "${m.beat ? ', where it gets BPM + flash, so it flashes on every beat' : ''}.",
-                ),
-              ),
+              Expanded(child: SxHeader('Made: ${m.name}', sub: 'Choose an SX Player page for the new scene.')),
             ],
           ),
           const SizedBox(height: 12),
@@ -709,7 +705,7 @@ class _LookScreenState extends State<LookScreen> {
                 (id) => setState(() => _page = id),
                 width: 240,
               ),
-              OutlinedButton(onPressed: _toPlayer, child: const Text('Put it on this SX Player page')),
+              OutlinedButton(onPressed: _toPlayer, child: const Text('Add to SX Player')),
               OutlinedButton(onPressed: () => AppScope.read(context).openFile('scene', m.file), child: const Text('Change it in the Scene Editor')),
             ],
           ),

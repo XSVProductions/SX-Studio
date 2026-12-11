@@ -37,6 +37,14 @@ class ApcEdits {
 
   bool get dirty => data.pads.any(changed);
 
+  /// Inspects a pad without changing its assignments.
+  void inspect(int n) {
+    final here = at(n);
+    final previous = here.indexWhere((pad) => pad.sec == selected);
+    selected = here.isEmpty ? null : here[(previous + 1) % here.length].sec;
+    message = '';
+  }
+
   /// A tap on pad [n]: pick what is on it, or move the picked button there.
   /// A tap on a used pad swaps the two.
   void tap(int n) {
@@ -148,7 +156,7 @@ class ApcEdits {
           level: 'error',
           title: '${padPlace(n)} plays ${at(n).length} buttons',
           detail:
-              '${at(n).map((p) => '${p.title} (${p.pageName})').join(', ')}. One press fires all of them. Tap the pad (again to pick the next one) and move one away.',
+              '${at(n).map((p) => '${p.title} (${p.pageName})').join(', ')}. One press fires all of them. Inspect the pad (tap again for the next button), then choose Move to another pad.',
           sec: null,
           action: ApcIssueAction.none,
         ),

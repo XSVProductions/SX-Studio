@@ -100,17 +100,20 @@ class MusicRunner {
     });
   }
 
+  bool _audioOnly = false;
+
   /// Starts listening. A problem shows up in the status's `error`.
-  Future<MusicStatus> start() async {
+  Future<MusicStatus> start({bool audioOnly = false}) async {
     if (running) return status();
     _status = const MusicStatus();
+    _audioOnly = audioOnly;
     try {
       final s = readMusicSettings(settingsFile());
       _device = s.device;
-      _l = await _Listener.spawn((settings: s.toJson(), port: os2lPort()), (s) {
+      _l = await _Listener.spawn((settings: s.toJson(), port: audioOnly ? 0 : os2lPort()), (s) {
         _status = s;
-        if (s.running) onLevel?.call(s.level);
-      }, onEvent);
+        if (s.running && !audioOnly) onLevel?.call(s.level);
+      }, audioOnly ? null : onEvent);
       // give it a moment to open the input, so the answer says whether it worked
       await Future<void>.delayed(const Duration(milliseconds: 400));
     } on Object catch (e) {
@@ -125,7 +128,7 @@ class MusicRunner {
     if (!running) return;
     if (s.device.trim() != _device.trim()) {
       await stop();
-      await start();
+      await start(audioOnly: _audioOnly);
       return;
     }
     _l?.commands.send(s.toJson());

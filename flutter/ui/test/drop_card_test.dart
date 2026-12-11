@@ -81,4 +81,38 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
+
+  testWidgets('an Off Drop engine is one line until turned on or opened', (tester) async {
+    final client = SxClient(
+      Uri.parse('http://engine'),
+      token: 't',
+      client: MockClient(
+        (req) async => http.Response(
+          jsonEncode({'ok': true, 'playing': true, 'settings': const DropSettings().toJson(), 'state': const DropState().toJson(), 'presets': []}),
+          200,
+        ),
+      ),
+    );
+    final app = AppState(client, tab: 'lab');
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(touch: false),
+          home: const Scaffold(body: SingleChildScrollView(child: DropCard())),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('drop-off-line')), findsOneWidget);
+    expect(find.text('Arm Drop'), findsNothing);
+    expect(find.text('Waiting'), findsNothing);
+    await tester.tap(find.text('Drop settings'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('drop-off-line')), findsNothing);
+    expect(find.text('Arm Drop'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
 }

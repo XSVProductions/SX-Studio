@@ -18,11 +18,12 @@ class _Engine {
   ];
   List<String> kiosk = [];
   bool kioskNext = true;
+  bool playing = true;
   int at = -1, revision = 1;
   List<Hotkey> keys = const [];
   final calls = <(String, Json)>[];
 
-  Json night() => NightInfo(steps: steps, at: at, kiosk: kiosk, kioskNext: kioskNext, revision: '$revision').toJson();
+  Json night() => NightInfo(steps: steps, at: at, kiosk: kiosk, kioskNext: kioskNext, revision: '$revision', playing: playing).toJson();
   Json cues() => CuesInfo(
     keys: keys,
     playing: true,
@@ -95,6 +96,17 @@ Future<void> _close(WidgetTester tester, AppState app) async {
 }
 
 void main() {
+  testWidgets('a stopped player leaves Next disabled and the moment unstarted', (tester) async {
+    final engine = _Engine()..playing = false;
+    final app = await _open(tester, engine);
+    final next = find.ancestor(of: find.text('Next: Cocktail'), matching: find.bySubtype<FilledButton>());
+    expect(tester.widget<FilledButton>(next).onPressed, isNull);
+    expect(find.text('Start SX Player to run event moments.'), findsOneWidget);
+    expect(find.textContaining('Now:'), findsNothing);
+    expect(engine.calls, isEmpty);
+    await _close(tester, app);
+  });
+
   testWidgets('the rail shows the moments, and Next moves the night on', (tester) async {
     final e = _Engine();
     final app = await _open(tester, e);
@@ -104,7 +116,7 @@ void main() {
     expect(e.calls.last.$1, '/api/night/next');
     expect(find.text('Now: Cocktail'), findsOneWidget);
     expect(find.text('Next: Speeches'), findsOneWidget);
-    await tester.tap(find.text('Dancing'));
+    await tester.tap(find.text('Dancing (marker)'));
     await tester.pumpAndSettle();
     expect(e.calls.last.$2, {'i': 2});
     expect(find.text('Last moment'), findsOneWidget);
@@ -128,7 +140,7 @@ void main() {
     expect(e.calls.last.$1, '/api/night/save');
     expect(e.steps[1].name, 'Toasts');
     expect(e.kiosk, ['n2']);
-    expect(find.text('Toasts'), findsOneWidget, reason: 'the rail shows the saved night');
+    expect(find.text('Toasts (marker)'), findsOneWidget, reason: 'the rail shows the saved night');
     await _close(tester, app);
   });
 

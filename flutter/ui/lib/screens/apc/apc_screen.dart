@@ -5,6 +5,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../health/issue_row.dart';
+import '../rig/control_help.dart';
 import 'apc_edits.dart';
 import 'apc_palette.dart';
 import 'apc_parts.dart';
@@ -18,6 +19,11 @@ class ApcScreen extends StatefulWidget {
   @override
   State<ApcScreen> createState() => _ApcScreenState();
 }
+
+const _movePad = ControlTip('Move a pad', 'Drag a pad, or select it and tap a destination. Dropping on an occupied pad swaps the assignments.');
+const _takeOff = ControlTip('Take off the pads', 'Remove the MIDI pad assignment when you save. The show button and scene stay available.');
+const _putBack = ControlTip('Put back', 'Restore this button to its original pad assignment before saving.');
+const _faderCc = ControlTip('CC', 'The MIDI control number for the physical fader that adjusts this speed.');
 
 class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
   ApcEdits? _e;
@@ -169,7 +175,10 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
                   sub:
                       "The 8x8 grid as it sits on the controller (top row first), in each pad's own colours. "
                       'Tap a pad, then tap where it should go, or pick its colours.',
-                  actions: [OutlinedButton(onPressed: _load, child: const Text('Refresh'))],
+                  actions: [
+                    const ControlHelp('APC mini controls', [_movePad, _takeOff, _putBack, _faderCc]),
+                    OutlinedButton(onPressed: _load, child: const Text('Refresh')),
+                  ],
                 ),
                 ErrorBox(_error),
                 if (e == null && _error.isEmpty && _loading)
@@ -302,7 +311,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton(onPressed: () => _edit((e) => e.takeOff(sel.sec)), child: const Text('Take off the pads')),
+              _takeOff.wrap(OutlinedButton(onPressed: () => _edit((e) => e.takeOff(sel.sec)), child: const Text('Take off the pads'))),
               OutlinedButton(onPressed: () => _edit((e) => e.deselect()), child: const Text('Done')),
             ],
           ),
@@ -318,7 +327,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Move a pad', style: Sx.title),
+          _movePad.wrap(Text('Move a pad', style: Sx.title), touch: true),
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 8),
             child: Text(
@@ -378,7 +387,7 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
                     ),
                     Row(
                       children: [
-                        Text('CC ${f.cc} ', style: TextStyle(fontSize: 12.5, color: Sx.dim)),
+                        _faderCc.wrap(Text('CC ${f.cc} ', style: TextStyle(fontSize: 12.5, color: Sx.dim)), touch: true),
                         Icon(Icons.arrow_forward, size: 12, color: Sx.dim),
                         Flexible(
                           child: Text(
@@ -433,8 +442,8 @@ class _ApcScreenState extends State<ApcScreen> with ShowWatcher {
                 }),
               ),
             if (i.action == ApcIssueAction.moveOrTakeOff || i.action == ApcIssueAction.takeOff)
-              MiniButton('Take off', onPressed: () => _edit((e) => e.takeOff(i.sec!))),
-            if (i.action == ApcIssueAction.putBack) MiniButton('Put back', onPressed: () => _edit((e) => e.putBack(i.sec!))),
+              _takeOff.wrap(MiniButton('Take off', onPressed: () => _edit((e) => e.takeOff(i.sec!)))),
+            if (i.action == ApcIssueAction.putBack) _putBack.wrap(MiniButton('Put back', onPressed: () => _edit((e) => e.putBack(i.sec!)))),
           ],
         ),
     ];

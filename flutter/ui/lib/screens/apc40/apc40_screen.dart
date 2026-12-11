@@ -9,6 +9,8 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../apc/apc_palette.dart';
 import '../apc/apc_parts.dart';
+import '../rig/control_help.dart';
+import '../rig/hover.dart';
 import 'apc40_edits.dart';
 
 const _tab = 'apc40';
@@ -23,6 +25,12 @@ class Apc40Screen extends StatefulWidget {
   @override
   State<Apc40Screen> createState() => _Apc40ScreenState();
 }
+
+const _trackSelect = ControlTip('Track Select', 'The numbered buttons under the physical pads switch to the matching page.');
+const _fillPads = ControlTip('Fill the empty pads', 'Put buttons from the chosen ShowXpress page on the empty pads here.');
+const _padColour = ControlTip('Use the ShowXpress button colour', 'Clear this pad\'s colour override so it follows the assigned button.');
+const _clearPads = ControlTip('Clear all pads', 'Remove all pad assignments from the current APC40 page.');
+const _faderAssign = ControlTip('Fader assignment', 'Choose which show speed or dimmer fader this physical fader controls.');
 
 class _Apc40ScreenState extends State<Apc40Screen> {
   Apc40Edits? _e;
@@ -328,7 +336,12 @@ class _Apc40ScreenState extends State<Apc40Screen> {
     final text = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('APC40 pads', style: Sx.title),
+        const SxHeader(
+          'APC40 pads',
+          actions: [
+            ControlHelp('APC40 controls', [_trackSelect, _fillPads, _padColour, _clearPads, _faderAssign]),
+          ],
+        ),
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text.rich(
@@ -445,8 +458,9 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                 _edit((_) {});
                 _say(m);
               },
-              builder: (context, over, _) => Tooltip(
-                message: 'Track Select ${i + 1}',
+              builder: (context, over, _) => HoverTip(
+                touch: false,
+                message: 'Track Select ${i + 1} opens this page on the controller.',
                 child: _PageTab('${i + 1} · ${p.name}', on: i == e.page, drop: over.isNotEmpty, onTap: () => _edit((e) => e.showPage(i))),
               ),
             ),
@@ -636,7 +650,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           PadPalette(current: e.colour(n, false) ?? -1, onPick: (v) => _edit((e) => e.setColour(n, false, v))),
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 10),
-            child: MiniButton('Use the ShowXpress button colour', onPressed: own ? () => _edit((e) => e.useButtonColour(n)) : null),
+            child: _padColour.wrap(MiniButton('Use the ShowXpress button colour', onPressed: own ? () => _edit((e) => e.useButtonColour(n)) : null)),
           ),
         ],
       ],
@@ -674,15 +688,17 @@ class _Apc40ScreenState extends State<Apc40Screen> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
-          child: _Select<String>(
-            value: null,
-            hint: 'Fill the empty pads from a ShowXpress page…',
-            items: {for (final p in e.sxPages) p: p},
-            onPick: (p) {
-              String m = '';
-              _edit((e) => m = e.fill(p));
-              _say(m);
-            },
+          child: _fillPads.wrap(
+            _Select<String>(
+              value: null,
+              hint: 'Fill the empty pads from a ShowXpress page…',
+              items: {for (final p in e.sxPages) p: p},
+              onPick: (p) {
+                String m = '';
+                _edit((e) => m = e.fill(p));
+                _say(m);
+              },
+            ),
           ),
         ),
         Wrap(
@@ -700,11 +716,13 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                 },
               ),
             if (used > 0)
-              MiniButton(
-                'Clear all pads',
-                onPressed: () async {
-                  if (await _ask('Clear every pad on ${e.pg.name}?', 'Clear')) _edit((e) => e.clearAll());
-                },
+              _clearPads.wrap(
+                MiniButton(
+                  'Clear all pads',
+                  onPressed: () async {
+                    if (await _ask('Clear every pad on ${e.pg.name}?', 'Clear')) _edit((e) => e.clearAll());
+                  },
+                ),
               ),
           ],
         ),
@@ -740,10 +758,12 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Sx.text),
                     ),
                     const SizedBox(height: 4),
-                    _Select<int>(
-                      value: e.info.faders.any((x) => x.k == e.layout.faders[f]) ? e.layout.faders[f]! : -1,
-                      items: {-1: 'nothing', for (final x in e.info.faders) x.k: '${x.caption.isEmpty ? 'Fader ${x.k + 1}' : x.caption} ${x.type}'},
-                      onPick: (k) => _edit((e) => e.setFader(f, k < 0 ? null : k)),
+                    _faderAssign.wrap(
+                      _Select<int>(
+                        value: e.info.faders.any((x) => x.k == e.layout.faders[f]) ? e.layout.faders[f]! : -1,
+                        items: {-1: 'nothing', for (final x in e.info.faders) x.k: '${x.caption.isEmpty ? 'Fader ${x.k + 1}' : x.caption} ${x.type}'},
+                        onPick: (k) => _edit((e) => e.setFader(f, k < 0 ? null : k)),
+                      ),
                     ),
                   ],
                 ),

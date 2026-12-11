@@ -4,6 +4,11 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
+
+const _findDmx = ControlTip('Find it', 'Scan the serial ports for an Enttec DMX USB Pro.');
+const _checkDmx = ControlTip('Check', 'Try opening the saved DMX output and report whether it works from this computer.');
+const _networkDmx = ControlTip('Network adapter', 'Choose the local network connection that sends Art-Net or sACN.');
 
 /// Settings > DMX output: which interface SX Studio itself sends DMX
 /// through, for the SX Player, Live Aim and previews. ShowXpress keeps its
@@ -93,6 +98,9 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
         children: [
           const SxHeader(
             'DMX output',
+            actions: [
+              ControlHelp('DMX output controls', [_findDmx, _checkDmx, _networkDmx]),
+            ],
             sub: 'Which interface SX Studio sends DMX through when the SX Player, Live Aim or a preview drives the lights. ShowXpress keeps using its own.',
           ),
           ErrorBox(_error),
@@ -131,7 +139,7 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
                     )
                   else
                     _field(_port, 'COM5, or empty', 220),
-                  MiniButton('Find it', icon: Icons.search, onPressed: _busy ? null : () => _run((c) => c.dmxOutputFind(), keepEdits: true)),
+                  _findDmx.wrap(MiniButton('Find it', icon: Icons.search, onPressed: _busy ? null : () => _run((c) => c.dmxOutputFind(), keepEdits: true))),
                 ],
               ),
               _line('Universe 1 only. A DMXking ultraDMX works here too.'),
@@ -172,7 +180,7 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
               ),
             ],
             if (k.usesArtnet || k.usesSacn) ...[
-              GroupLabel('Network adapter'),
+              _networkDmx.wrap(const GroupLabel('Network adapter'), touch: true),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 340),
                 child: SxMenu<String>(
@@ -216,7 +224,9 @@ class _DmxOutputCardState extends State<DmxOutputCard> {
                   style: Sx.sub,
                 );
                 final buttons = [
-                  OutlinedButton(onPressed: _busy || _changed ? null : () => _run((c) => c.dmxOutputCheck(), keepEdits: true), child: const Text('Check')),
+                  _checkDmx.wrap(
+                    OutlinedButton(onPressed: _busy || _changed ? null : () => _run((c) => c.dmxOutputCheck(), keepEdits: true), child: const Text('Check')),
+                  ),
                   const SizedBox(width: 8),
                   OutlinedButton(onPressed: _busy || !_changed ? null : () => setState(() => _fill(i.settings)), child: const Text('Undo')),
                   const SizedBox(width: 8),

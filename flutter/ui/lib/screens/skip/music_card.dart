@@ -6,6 +6,11 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
+
+const _leadTip = ControlTip('Beats go out', 'Send beats early by this many milliseconds to compensate for a delay.');
+const _beatOutput = ControlTip('Send the beat to ShowXpress', 'Send tempo and beats through the VirtualDJ link so beat-timed scenes follow the music.');
+const _snareTip = ControlTip('Snare flashes outside builds too', 'Trigger the assigned snare button on detected snare hits in other parts of the track too.');
 
 /// The music detector, in the Strobe tab: listens to the DJ feed from the
 /// mixer and presses ShowXpress buttons for the break, the build, snare
@@ -173,6 +178,7 @@ class _MusicCardState extends State<MusicCard> {
                 'Listens to the DJ feed from the mixer and presses your ShowXpress buttons for the break, the build, snare hits, the gap and the drop. '
                 'It also sends ShowXpress every beat, so BPM scenes follow the music.',
             actions: [
+              const ControlHelp('Music detector controls', [_leadTip, _beatOutput, _snareTip]),
               if (i != null)
                 FilledButton(
                   onPressed: _busy || (!i.status.running && !i.canListen && !_fileInput) ? null : () => _startStop(!run),
@@ -230,12 +236,16 @@ class _MusicCardState extends State<MusicCard> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _numField('dropBars', 'Drop button on for', 'bars'),
-                _numField('leadMs', 'Beats go out', 'ms early'),
-                _check('Send the beat to ShowXpress', (_edit ?? i.settings).beats, (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(beats: v))),
-                _check(
-                  'Snare flashes outside builds too',
-                  (_edit ?? i.settings).snareAlways,
-                  (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(snareAlways: v)),
+                _leadTip.wrap(_numField('leadMs', 'Beats go out', 'ms early')),
+                _beatOutput.wrap(
+                  _check('Send the beat to ShowXpress', (_edit ?? i.settings).beats, (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(beats: v))),
+                ),
+                _snareTip.wrap(
+                  _check(
+                    'Snare flashes outside builds too',
+                    (_edit ?? i.settings).snareAlways,
+                    (v) => setState(() => _edit = (_edit ?? i.settings).copyWith(snareAlways: v)),
+                  ),
                 ),
               ],
             ),

@@ -10,9 +10,17 @@ import '../../app_state.dart';
 import '../../page_store.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'aim_widgets.dart';
 import 'live_aim_model.dart';
 import 'pointer_lock.dart';
+
+const _corners = ControlTip(
+  'One corner / Four corners',
+  'Use the centre and one corner for a rectangular pattern, or aim each of the four corners separately.',
+);
+const _aimSpeed = ControlTip('Speed', 'Change how far the head moves for the same drag in the aim pad.');
+const _flipAim = ControlTip('Flip left / right or up / down', 'Reverse how the aim controls move this head on that axis.');
 
 /// How the live aim screen was left. [aims] is null for Cancel.
 typedef LiveAimExit = ({Map<String, LiveAim>? aims, bool reopen});
@@ -348,6 +356,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
               ),
             ],
           ),
+          const ControlHelp('Live Aim controls', [_corners, _aimSpeed, _flipAim]),
           Text('${_m.mode == AimMode.room ? 'Room' : 'Dance floor'} · ${_m.aimTitle}', style: Sx.sub),
           Tag(s.test ? 'TEST - no real output' : 'Output: ${s.iface}', color: s.test ? Sx.red : Sx.blue),
           if (!AppScope.of(context).standalone) CheckRow('Open ShowXpress again after', value: _reopen, onChanged: (v) => setState(() => _reopen = v)),
@@ -578,7 +587,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
                   : {AimStep.center: '1 · CENTER', AimStep.corner: phone ? '2 · CORNER' : '2 · CORNER (optional)'},
               onChanged: _setStep,
             ),
-            Seg<bool>(value: _m.four, options: const {false: 'One corner', true: 'Four corners'}, onChanged: _setFour),
+            _corners.wrap(Seg<bool>(value: _m.four, options: const {false: 'One corner', true: 'Four corners'}, onChanged: _setFour)),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -587,13 +596,15 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
                     padding: const EdgeInsets.only(right: 8),
                     child: Text('Speed', style: Sx.sub),
                   ),
-                Seg<double>(
-                  value: _m.speed,
-                  options: {for (final (v, l) in aimSpeeds) v: l},
-                  onChanged: (v) {
-                    widget.prefs.set('sxh_lvspd', v == v.roundToDouble() ? '${v.toInt()}' : '$v');
-                    setState(() => _m.speed = v);
-                  },
+                _aimSpeed.wrap(
+                  Seg<double>(
+                    value: _m.speed,
+                    options: {for (final (v, l) in aimSpeeds) v: l},
+                    onChanged: (v) {
+                      widget.prefs.set('sxh_lvspd', v == v.roundToDouble() ? '${v.toInt()}' : '$v');
+                      setState(() => _m.speed = v);
+                    },
+                  ),
                 ),
               ],
             ),
@@ -794,9 +805,9 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
         const SizedBox(height: 4),
         Text('dashed = normal floor · amber = tonight · ring = where it points now', style: Sx.sub.copyWith(fontSize: 11.5)),
         const SizedBox(height: 10),
-        CheckRow('Flip left / right for this head', value: _m.flip.x, onChanged: (v) => _setFlip((x: v, y: _m.flip.y))),
+        _flipAim.wrap(CheckRow('Flip left / right for this head', value: _m.flip.x, onChanged: (v) => _setFlip((x: v, y: _m.flip.y)))),
         const SizedBox(height: 4),
-        CheckRow('Flip up / down for this head', value: _m.flip.y, onChanged: (v) => _setFlip((x: _m.flip.x, y: v))),
+        _flipAim.wrap(CheckRow('Flip up / down for this head', value: _m.flip.y, onChanged: (v) => _setFlip((x: _m.flip.x, y: v)))),
         const SizedBox(height: 10),
         if (!phone) buttons,
         const SizedBox(height: 12),

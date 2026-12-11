@@ -5,6 +5,10 @@ import '../../app_state.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
+
+const _allOffTip = ControlTip('All off', 'Releases every playing ShowXpress button. Stop the Auto Show in its own tab.');
+const _stopTestTip = ControlTip('Stop', 'Turns off these test looks while the player stays running.');
 
 /// A yes/no question in a dialog. True when the user pressed [ok].
 /// The old page's `ask()`. Shared by the Auto Show screen and [RemoteRow].
@@ -40,10 +44,11 @@ Future<void> enableRemote(BuildContext context, {Future<void> Function()? after}
 
 /// Buttons that go on together, under one name ("DF CHECK 140 + 251").
 class RemoteSet {
-  const RemoteSet(this.label, this.titles);
+  const RemoteSet(this.label, this.titles, {this.tip});
 
   final String label;
   final List<String> titles;
+  final ControlTip? tip;
 }
 
 bool _isSetup(String page) => RegExp(r'^\s*setup\s*$', caseSensitive: false).hasMatch(page);
@@ -281,9 +286,9 @@ class _RemoteRowState extends State<RemoteRow> {
       for (final s in sets) {
         final miss = s.titles.any((x) => !have.contains(x));
         final b = MiniButton(s.label, on: identical(cur, s), onPressed: miss ? null : () => _set(s));
-        actions.add(miss ? Tooltip(message: 'Not in the show yet', child: b) : b);
+        actions.add(miss ? Tooltip(message: 'Not in the show yet', child: b) : s.tip?.wrap(b) ?? b);
       }
-      if (on.isNotEmpty) actions.add(MiniButton('All off', onPressed: _off));
+      if (on.isNotEmpty) actions.add(_allOffTip.wrap(MiniButton('All off', onPressed: _off)));
     }
 
     // the old `.remrow`
@@ -401,6 +406,11 @@ class _PlayerSetsState extends State<PlayerSets> {
     return 'Stopped.';
   }
 
+  Widget _playButton(RemoteSet set) {
+    final button = MiniButton('Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: _busy ? null : () => _run((c) => _play(c, set)));
+    return set.tip?.wrap(button) ?? button;
+  }
+
   @override
   Widget build(BuildContext context) => Padding(
     padding: widget.margin,
@@ -412,9 +422,8 @@ class _PlayerSetsState extends State<PlayerSets> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            for (final set in widget.sets)
-              MiniButton('Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: _busy ? null : () => _run((c) => _play(c, set))),
-            MiniButton('Stop', icon: Icons.stop_rounded, onPressed: _busy ? null : () => _run(_stop)),
+            for (final set in widget.sets) _playButton(set),
+            _stopTestTip.wrap(MiniButton('Stop', icon: Icons.stop_rounded, onPressed: _busy ? null : () => _run(_stop))),
           ],
         ),
         if (_note.isNotEmpty)

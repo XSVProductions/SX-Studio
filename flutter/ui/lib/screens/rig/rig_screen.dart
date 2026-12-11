@@ -8,6 +8,7 @@ import '../../widgets/sx_widgets.dart';
 import '../aim/aim_scope_dialog.dart';
 import '../viz/viz_fields.dart';
 import '../viz/viz_units.dart';
+import 'control_help.dart';
 import 'hover.dart';
 import 'rig_widgets.dart';
 import 'room_grid.dart';
@@ -21,6 +22,11 @@ class RigScreen extends StatefulWidget {
   @override
   State<RigScreen> createState() => _RigScreenState();
 }
+
+const _allHeads = ControlTip('All heads', 'Mark every mover as hung. Save to restore the complete chase scenes.');
+const _reversePan = ControlTip('Pan', 'Reverse left and right for this head throughout the show when you save.');
+const _reverseTilt = ControlTip('Tilt', 'Reverse up and down for this head throughout the show when you save.');
+const _tidy = ControlTip('Tidy up', 'Arrange crowded and unplaced heads into rows in the 3D room layout.');
 
 class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   RigPreview? _data;
@@ -194,9 +200,11 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         hint: _hint(app),
         actions: [
           TextButton(onPressed: d != null && dirty ? _undo : null, child: const Text('Undo')),
-          OutlinedButton(
-            onPressed: d == null || d.heads.every((h) => _hung.contains(h.id)) ? null : () => _edit(() => _hung.addAll(d.heads.map((h) => h.id))),
-            child: const Text('All heads'),
+          _allHeads.wrap(
+            OutlinedButton(
+              onPressed: d == null || d.heads.every((h) => _hung.contains(h.id)) ? null : () => _edit(() => _hung.addAll(d.heads.map((h) => h.id))),
+              child: const Text('All heads'),
+            ),
           ),
           FilledButton(onPressed: d != null && dirty && _hung.isNotEmpty ? _save : null, child: const Text('Save')),
         ],
@@ -207,6 +215,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
           children: [
             RigHeader(
               "Tonight's rig",
+              help: const ControlHelp('Rig controls', [_allHeads, _reversePan, _reverseTilt, _tidy]),
               sub:
                   'Tap the movers that are hung tonight. Chase scenes (CHASE, SKIP AROUND, SKIP FLASH...) drop the steps that would be dark without them, so nothing stutters. The BEAT scenes keep their style but are made again from where the hung heads are in the 2D view. Heads not hung are hidden in the 2D and 3D views, and the 3D view puts the hung heads where the 2D view has them. Tick them all again to put every scene back.',
               dirty: d == null ? null : dirty,
@@ -334,7 +343,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text('Room layout (SX Studio 3D)', style: Sx.title),
-            if (layout != null && hung.isNotEmpty) MiniButton('Tidy up', onPressed: tidy),
+            if (layout != null && hung.isNotEmpty) _tidy.wrap(MiniButton('Tidy up', onPressed: tidy)),
           ],
         ),
         const SizedBox(height: 4),
@@ -499,8 +508,8 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
               extra: Wrap(
                 alignment: WrapAlignment.center,
                 children: [
-                  _Axis('pan', Icons.swap_horiz, 'Reverse pan (left / right)', f.pan, () => toggle(h.id, true)),
-                  _Axis('tilt', Icons.swap_vert, 'Reverse tilt (up / down)', f.tilt, () => toggle(h.id, false)),
+                  _Axis('pan', Icons.swap_horiz, _reversePan.message, f.pan, () => toggle(h.id, true)),
+                  _Axis('tilt', Icons.swap_vert, _reverseTilt.message, f.tilt, () => toggle(h.id, false)),
                 ],
               ),
             );
@@ -578,6 +587,7 @@ class _Axis extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(2, 7, 2, 0),
     child: HoverTip(
       message: tip,
+      touch: false,
       child: HoverTap(
         onTap: onTap,
         builder: (context, _) => Container(

@@ -223,6 +223,7 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
                     ? const SizedBox.shrink()
                     : _summary(items),
               ),
+              if (!_loading && _at != null) Text('Checked at ${_time(_at!)}', style: Sx.sub),
               if (!_loading && items != null)
                 for (final g in groups.entries) ...[
                   Padding(

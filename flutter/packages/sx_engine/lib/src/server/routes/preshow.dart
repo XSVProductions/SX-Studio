@@ -10,6 +10,7 @@ import '../../dmx/enttec_pro.dart';
 import '../../dmx/helper_dmx.dart';
 import '../../dmx/nova.dart';
 import '../../player/midi_mac.dart' show macMidiAvailable;
+import '../../player/player_links.dart';
 import '../../player/player_show.dart';
 import '../../show/show_env.dart';
 import '../../sx/desktop_sx_app.dart';
@@ -48,17 +49,44 @@ void registerPreshowRoutes(Engine e) {
       );
     }
     final env = e.show();
-    final l = _AskOnce(laptop());
-    final r = preshowCheck(env, l, project: project?.path);
-    final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env, studio: studio);
-    return PreReport(
-      show: r.show,
-      items: [
-        ...r.items,
-        ...playerCheck(env, facts, l.windows ? l.facts() : null, studio: studio),
-        ...computerCheck(e.find<ComputerFacts>() ?? _computerFacts(e)),
-      ],
-    );
+    final laptopCheck = _AskOnce(laptop());
+    final items = <PreItem>[];
+    Future<void> check(String name, Future<List<PreItem>> Function() run) async {
+      try {
+        items.addAll(await run());
+      } catch (error) {
+        items.add(
+          PreItem(
+            group: 'Checks',
+            level: 'warn',
+            title: "Couldn't check $name",
+            detail: error is ToolError ? error.message : '',
+            fix: const PreFix(key: 'retry', label: 'Retry'),
+          ),
+        );
+      }
+    }
+
+    final player = e.find<PlayerControl>();
+    final status = player?.status?.json;
+    final running = player?.running == true;
+    final (level, title, detail) = switch ((running, status?['iface'], status?['bo'])) {
+      (false, _, _) => ('info', 'SX Player is stopped', 'Start playback and check a fixture to confirm output.'),
+      (true, 'none', _) => ('error', 'No DMX interface', 'SX Player is sending to 3D View only.'),
+      (true, 'lost', _) => ('error', 'DMX interface disconnected', 'Reconnect the interface and check the rig.'),
+      (true, 'ok', true) => ('warn', 'SX Player blackout is on', 'Open Player to check the blackout control.'),
+      (true, 'ok', _) when e.dmx.spec is! FakeDmxSpec => ('ok', 'SX Player output is active', 'Check that a fixture responds.'),
+      _ => ('info', 'SX Player live DMX is unconfirmed', 'Check the output destination in SX Player.'),
+    };
+    if (studio || running) items.add(PreItem(group: 'Output', level: level, title: title, detail: detail));
+
+    await check('show and laptop', () async => preshowCheck(env, laptopCheck, project: project?.path).items);
+    await check('SX Player', () async {
+      final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env, studio: studio);
+      return playerCheck(env, facts, laptopCheck.windows ? laptopCheck.facts() : null, studio: studio);
+    });
+    await check('computer capabilities', () async => computerCheck(e.find<ComputerFacts>() ?? _computerFacts(e)));
+    return PreReport(show: project?.path ?? env.root, items: items);
   });
 
   e.api.post('/api/pre/fix', (req) {

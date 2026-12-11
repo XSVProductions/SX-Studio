@@ -54,32 +54,33 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop, 
   }
 
   void output(DmxSpec s) {
+    void line(String level, String title, [String detail = '', String advice = '']) => add(level, title, detail, advice, 'Output');
     switch (s) {
       case FakeDmxSpec():
-        add('info', 'The SX Player sends to a test file', 'No lights get anything from it.');
+        line('warn', 'The SX Player sends to a test file', 'No lights get anything from it.');
       case EfkDmxSpec():
-        add(
-          'ok',
-          'The SX Player uses the Chauvet interface',
-          studio ? 'Check the interface and DMX cable before starting playback.' : 'The one ShowXpress uses. Whether it is plugged in is under Gear.',
+        line(
+          'info',
+          'SX Player output is set to the Chauvet interface',
+          studio ? 'Check the interface and DMX cable before starting playback.' : 'This is the saved interface setting.',
         );
       case EnttecProSpec(:final port):
         final set = port.trim();
         if (set.isNotEmpty) {
           if (f.serialPorts.any((x) => psEq(x, set))) {
-            add('ok', 'The SX Player uses the Enttec on $set', 'Its port is there.');
+            line('ok', 'The SX Player uses the Enttec on $set', 'Its port is there.');
           } else {
-            add('warn', 'Enttec on $set not found', 'The SX Player plays on it.', 'Plug it in, or pick its port in Settings, DMX output.');
+            line(studio ? 'error' : 'warn', 'Enttec on $set not found', 'The SX Player plays on it.', 'Plug it in, or pick its port in Settings, DMX output.');
           }
         } else if (f.serialPorts.isEmpty) {
-          add('warn', 'No Enttec found', 'The SX Player plays on an Enttec, and no serial port is there.', 'Plug it in.');
+          line(studio ? 'error' : 'warn', 'No DMX interface: no Enttec found', 'The SX Player plays on an Enttec, and no serial port is there.', 'Plug it in.');
         } else {
-          add('ok', 'The SX Player uses the Enttec', 'It looks for it on ${f.serialPorts.join(', ')}.');
+          line('info', 'The SX Player uses the Enttec', 'It looks for it on ${f.serialPorts.join(', ')}.');
         }
       case ArtNetSpec(:final host):
-        add('info', 'The SX Player sends Art-Net to $host', "SX Studio can't see the node from here. Check its lights react once the player plays.");
+        line('info', 'The SX Player sends Art-Net to $host', "SX Studio can't see the node from here. Check its lights react once the player plays.");
       case SacnSpec(:final host, :final first):
-        add(
+        line(
           'info',
           'The SX Player sends sACN to ${host.isEmpty ? 'the network (multicast), universe $first' : host}',
           "SX Studio can't see the node from here. Check its lights react once the player plays.",

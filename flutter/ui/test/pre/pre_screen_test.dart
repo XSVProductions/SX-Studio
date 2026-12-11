@@ -65,16 +65,17 @@ void main() {
     });
   });
 
-  testWidgets('the Health Check goes third in the list and its button opens the tab', (t) async {
+  testWidgets('output is first and the Health Check button opens its tab', (t) async {
     final (app, end) = await pumpScreen(t, Canned({'/api/pre': _pre, '/api/health': _health, '/api/gdrive': _drive(found: false)}), PreScreen.new);
     final y = [
-      'ShowXpress is open',
+      'Can the rig get light?',
       'DMX output is on in Live',
-      'Health Check: 1 problem(s) in the show',
+      'ShowXpress is open',
       'Rig Test saved today',
+      'Health Check: 1 problem in the show',
     ].map((s) => t.getTopLeft(find.text(s)).dy).toList();
     expect(y, [...y]..sort());
-    expect(find.text('1 thing(s) to fix before the show · 0 to check', findRichText: true), findsOneWidget);
+    expect(find.text('1 thing to fix before the show, 0 to check', findRichText: true), findsOneWidget);
 
     await t.tap(find.text('Open Health Check'));
     await t.pump();
@@ -82,21 +83,25 @@ void main() {
     await end();
   });
 
-  testWidgets('when the Health Check and Google Drive fail the rest still shows', (t) async {
+  testWidgets('failed checks stay visible with Retry below output blockers', (t) async {
     final (_, end) = await pumpScreen(
       t,
       Canned({
-        '/api/pre': _pre,
+        '/api/pre': {
+          'items': [_item('No DMX interface found', group: 'Gear', level: 'error'), _item('Rig Test saved today')],
+        },
         '/api/health': {'ok': false, 'error': 'boom'},
         '/api/gdrive': {'ok': false, 'error': 'boom'},
       }),
       PreScreen.new,
     );
     expect(find.text('Rig Test saved today'), findsOneWidget);
-    expect(find.textContaining('Health Check'), findsNothing);
-    expect(find.textContaining(RegExp('backed up to Google Drive', caseSensitive: false)), findsNothing);
+    expect(find.text("Couldn't check Health Check"), findsOneWidget);
+    expect(find.text("Couldn't check Google Drive backup"), findsOneWidget);
+    expect(find.text('Retry'), findsNWidgets(2));
+    expect(t.getTopLeft(find.text('No DMX interface found')).dy, lessThan(t.getTopLeft(find.text('Rig Test saved today')).dy));
     expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Sync to Google Drive')).onPressed, isNull);
-    expect(find.text('All good, ready for the show'), findsOneWidget);
+    expect(find.text('All good, ready for the show'), findsNothing);
     await end();
   });
 
@@ -111,15 +116,15 @@ void main() {
     final y = ['Rig Test saved today', 'Show not backed up to Google Drive yet', 'Controller found'].map((s) => t.getTopLeft(find.text(s)).dy).toList();
     expect(y, [...y]..sort());
 
-    await t.tap(find.text('Sync now'));
+    await t.tap(find.text('Back up to Google Drive'));
     await t.pumpAndSettle();
     expect(c.posts.single.$1, '/api/gdrive/sync');
     expect(find.textContaining('Backed up to Google Drive today at'), findsOneWidget);
-    expect(find.text('Sync now'), findsNothing);
+    expect(find.text('Back up to Google Drive'), findsNothing);
     await end();
   });
 
-  testWidgets('Sync now waits for ShowXpress to close, the bar button does not', (t) async {
+  testWidgets('the backup action is available to queue while ShowXpress is open', (t) async {
     final c = Canned({
       '/api/sx': {'ok': true, 'open': true},
       '/api/pre': _pre,
@@ -127,7 +132,7 @@ void main() {
       '/api/gdrive': _drive(),
     });
     final (_, end) = await pumpScreen(t, c, PreScreen.new);
-    expect(t.widget<MiniButton>(find.widgetWithText(MiniButton, 'Sync now')).onPressed, isNull);
+    expect(t.widget<MiniButton>(find.widgetWithText(MiniButton, 'Back up to Google Drive')).onPressed, isNotNull);
     await t.tap(find.text('Sync to Google Drive'));
     await t.pumpAndSettle();
     expect(c.posts.single.$1, '/api/gdrive/sync');

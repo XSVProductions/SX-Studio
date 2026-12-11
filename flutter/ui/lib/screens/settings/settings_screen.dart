@@ -110,7 +110,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const DmxOutputCard(),
               if (app.standalone) const StudioDevicesCard(),
               if (!app.standalone) const ShowFileCard(),
-              if (app.workspace?.path != '') fixtureListCard(context, fixtures),
+              if (app.workspace?.path != '') fixtureListCard(context, fixtures, studio: app.standalone),
               const UpdateCard(),
               const ConfigCard(),
             ],

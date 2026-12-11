@@ -56,6 +56,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   @override
   Future<void> load() async {
     final app = AppScope.read(context);
+    if (app.standalone) return;
     try {
       final d = await app.client.rt();
       if (!mounted) return;
@@ -68,7 +69,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
       if (!mounted) return;
       setState(() {
         _data = null;
-        _error = e.message;
+        _error = e.message.contains('Editor/2DView/fixtures.ini') ? 'Open the 2D view in ShowXpress once, then refresh the map.' : e.message;
       });
     }
     app.setDirty(tabId, false);
@@ -167,40 +168,43 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     final free = Map<String, RtPlace>.of(_free);
     final b = TextStyle(color: Sx.text, fontWeight: FontWeight.w700);
     return ScreenBody(
-      bar: SaveBar(
-        hint: _hint(app, d),
-        actions: [
-          TextButton(
-            onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
-                ? () => _edit(() {
-                    _assign.clear();
-                    _free.clear();
-                    _sel = null;
-                  })
-                : null,
-            child: const Text('New event'),
-          ),
-          TextButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
-          _saveMap.wrap(
-            FilledButton(
-              onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
-                  ? () => runSave(
-                      context,
-                      () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
-                      what: 'rt',
-                      busy: 'Saving the 2D view.',
-                      after: () async {
-                        await load();
-                        app.showEdited();
-                      },
-                    )
-                  : null,
-              child: const Text('Save to 2D view'),
+      bar: app.standalone
+          ? null
+          : SaveBar(
+              hint: _hint(app, d),
+              actions: [
+                TextButton(
+                  onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
+                      ? () => _edit(() {
+                          _assign.clear();
+                          _free.clear();
+                          _sel = null;
+                        })
+                      : null,
+                  child: const Text('New event'),
+                ),
+                TextButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
+                _saveMap.wrap(
+                  FilledButton(
+                    onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
+                        ? () => runSave(
+                            context,
+                            () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
+                            what: 'rt',
+                            busy: 'Saving the 2D view.',
+                            after: () async {
+                              await load();
+                              app.showEdited();
+                            },
+                          )
+                        : null,
+                    child: const Text('Save to 2D view'),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
       children: [
+        const LoadInCard(),
         SxCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,31 +213,19 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 'Rig test: which mover is where',
                 help: const ControlHelp('Rig Test controls', [_rigId, _extraTowers, _unhung, _saveMap, _syncRig]),
                 dirty: d == null ? null : dirty,
-                onRefresh: load,
-                subText: Text.rich(
-                  TextSpan(
-                    style: Sx.sub,
-                    children: [
-                      TextSpan(text: '1. ', style: b),
-                      TextSpan(text: 'RIG ID', style: b),
-                      TextSpan(
-                        text: AppScope.of(context).standalone
-                            ? ': press Play RIG ID below. It plays on the lights, or in the 3D View when no DMX interface is plugged in. Every 140 lights in its own look (key below). '
-                            : ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
-                      ),
-                      TextSpan(text: '2. ', style: b),
-                      const TextSpan(
-                        text:
-                            'Tap each truss spot and pick the look you see on that head. A head somewhere else (a third on a tower, the stage, a video wall): drag it on the 2D view grid. ',
-                      ),
-                      TextSpan(text: '3. ', style: b),
-                      TextSpan(text: AppScope.of(context).standalone ? 'Press ' : 'Close ShowXpress (save first) and press '),
-                      TextSpan(text: 'Save to 2D view', style: b),
-                      const TextSpan(text: '.'),
-                    ],
-                  ),
-                ),
+                onRefresh: app.standalone ? null : load,
+                sub: app.standalone
+                    ? "Spot picking needs a 2D fixture map. Use Tonight's Rig to choose which fixtures are hung, or 3D View to place them."
+                    : 'Play RIG ID, then match each mover to its spot on the 2D fixture map.',
               ),
+              if (app.standalone)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(onPressed: () => app.go('rig'), child: const Text("Open Tonight's Rig")),
+                    OutlinedButton(onPressed: () => app.go('viz'), child: const Text('Open 3D View')),
+                  ],
+                ),
               // The old `#rtrem`, under the header (`margin: 12px 0 0`).
               const RemoteRow(
                 tab: 'rt',
@@ -243,7 +235,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 ],
               ),
               ErrorBox(_error),
-              if (d == null && _error.isEmpty)
+              if (!app.standalone && d == null && _error.isEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
                   child: Text('Reading the show.', style: Sx.sub),
@@ -277,7 +269,6 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
             ],
           ),
         ),
-        const LoadInCard(),
       ],
     );
   }

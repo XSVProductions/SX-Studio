@@ -184,7 +184,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     if (!dirty) return 'The show already matches these heads.';
     return [
       if (_flipDirty) 'Reversed heads: every scene and movement flips for those heads.',
-      if (_moved.isNotEmpty) "Moved heads: saved to SX Studio's 3D venue only. ShowXpress's views follow Rig Test.",
+      if (_moved.isNotEmpty) 'Moved heads: saved to the linked 3D venue.',
       if (_hungDirty)
         'Chase scenes change for the hung heads, and the BEAT scenes follow where they hang in the 2D view. The full scenes are kept, so ticking every head puts them back.',
     ].join(' ');
@@ -349,8 +349,8 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         const SizedBox(height: 4),
         Text(
           layout == null
-              ? "Where the heads are in SX Studio's 3D View. Link a venue in 3D View to place them here. ShowXpress's 2D view is set in Rig Test."
-              : "${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Where the heads are in SX Studio's 3D View: drag a head or enter its position in feet. The top is the back of the room. ShowXpress's 2D view is set in Rig Test, not here.",
+              ? "Where the heads are in SX Studio's 3D View. Link a venue in 3D View to place them here."
+              : "${layout.venueName}, ${vizLength(layout.room.width)} wide and ${vizLength(layout.room.length)} deep. Where the heads are in SX Studio's 3D View: drag a head or enter its position in feet. The top is the back of the room.",
           style: Sx.sub,
         ),
         const SizedBox(height: 12),
@@ -642,7 +642,7 @@ class _SceneRow extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Sx.text),
             ),
             if (s.trimmed) _Tag('trimmed now', Sx.amber, .4, 'trimmed for the rig saved last time'),
-            if (s.edited) _Tag('edited', Sx.red, .45, 'Changed in ShowXpress while it was trimmed. That version now counts as the full scene.'),
+            if (s.edited) _Tag('edited', Sx.red, .45, 'Changed on disk while it was trimmed. That version now counts as the full scene.'),
           ],
         ),
         if (others.isNotEmpty) Text('button: ${others.join(', ')}', style: TextStyle(color: Sx.dim, fontSize: 11.5)),

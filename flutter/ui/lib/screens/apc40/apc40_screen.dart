@@ -27,8 +27,8 @@ class Apc40Screen extends StatefulWidget {
 }
 
 const _trackSelect = ControlTip('Track Select', 'The numbered buttons under the physical pads switch to the matching page.');
-const _fillPads = ControlTip('Fill the empty pads', 'Put buttons from the chosen ShowXpress page on the empty pads here.');
-const _padColour = ControlTip('Use the ShowXpress button colour', 'Clear this pad\'s colour override so it follows the assigned button.');
+const _fillPads = ControlTip('Fill from page', 'Put buttons from the chosen page on the empty pads here.');
+const _padColour = ControlTip('Use the show button colour', 'Clear this pad\'s colour override so it follows the assigned button.');
 const _clearPads = ControlTip('Clear all pads', 'Remove all pad assignments from the current APC40 page.');
 const _faderAssign = ControlTip('Fader assignment', 'Choose which show speed or dimmer fader this physical fader controls.');
 
@@ -248,7 +248,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           e.colourOpen = true;
         }),
       ),
-      (text: 'Use the ShowXpress button colour', enabled: e.pg.colors.containsKey(n), go: () => _edit((e) => e.useButtonColour(n))),
+      (text: 'Use the show button colour', enabled: e.pg.colors.containsKey(n), go: () => _edit((e) => e.useButtonColour(n))),
       (text: 'Clear this pad', enabled: t != null, go: () => _edit((e) => e.clear(n, deselect: true))),
     ]);
   }
@@ -258,6 +258,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
     final e = _e;
     final dirty = e?.dirty ?? false;
     final stacked = sxNarrow(context);
+    final app = AppScope.of(context);
     return EscCatcher(
       onEsc: _deselect,
       child: ScreenBody(
@@ -270,8 +271,8 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                 : e == null
                 ? ''
                 : dirty
-                ? "Not saved yet. Saving only changes SX Studio's own APC40 settings. ShowXpress can stay open."
-                : 'The APC40 is using these pages.',
+                ? 'Unsaved APC40 pages.'
+                : 'APC40 layout saved on this device.',
             actions: [
               OutlinedButton(onPressed: dirty ? () => _edit((e) => e.undo()) : null, child: const Text('Undo changes')),
               FilledButton(onPressed: dirty ? _save : null, child: const Text('Save APC40 pages')),
@@ -317,7 +318,9 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      "What each fader moves in ShowXpress (its master faders). A speed fader's middle is normal speed: down = slower, up = faster.",
+                      app.standalone
+                          ? 'Assign each fader to an SX Player control.'
+                          : "Assign each fader to a master fader in ShowXpress. A speed fader's middle is normal speed.",
                       style: Sx.sub,
                     ),
                   ),
@@ -332,37 +335,24 @@ class _Apc40ScreenState extends State<Apc40Screen> {
 
   Widget _header(Apc40Edits? e) {
     final phone = sxGutter(context) < 22;
-    const b = TextStyle(fontWeight: FontWeight.w700);
-    final text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SxHeader(
-          'APC40 pads',
-          actions: [
-            ControlHelp('APC40 controls', [_trackSelect, _fillPads, _padColour, _clearPads, _faderAssign]),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text.rich(
-            TextSpan(
-              style: Sx.sub,
-              children: const [
-                TextSpan(text: 'Up to 8 pages of your own, 40 pads each. Put any ShowXpress button on any pad. On the APC40 the numbered '),
-                TextSpan(text: 'Track Select', style: b),
-                TextSpan(
-                  text:
-                      " buttons under the pads switch pages. A pad turns its button on (press again for off) and shows its ShowXpress colour (or a colour you pick for that pad), bright while it's on. The top ",
-                ),
-                TextSpan(text: 'Scene Launch', style: b),
-                TextSpan(
-                  text:
-                      " button is green while ShowXpress is connected, blue while the pads play the SX Player. Then PLAY is GO on the Cues tab (lit while there are cues), the left Bank Select arrow is Back and STOP ALL CLIPS is Release. The APC mini, ShowXpress's pages and the show aren't changed.",
-                ),
-              ],
-            ),
+    final text = SxHeader(
+      'APC40 pads',
+      sub: 'Choose a pad to assign a show button.',
+      actions: [
+        ControlHelp('APC40 controls', [
+          _trackSelect,
+          _fillPads,
+          _padColour,
+          _clearPads,
+          _faderAssign,
+          const ControlTip('Pad lights', 'A pad follows its assigned button colour until you choose an override. Bright pads are playing.'),
+          ControlTip(
+            'Playback target',
+            AppScope.of(context).standalone
+                ? 'When SX Player runs, PLAY is GO, left Bank Select is Back and STOP ALL CLIPS is Release.'
+                : 'Pads follow ShowXpress when connected. When SX Player runs, PLAY is GO, left Bank Select is Back and STOP ALL CLIPS is Release.',
           ),
-        ),
+        ]),
       ],
     );
     final refresh = OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh'));
@@ -392,7 +382,8 @@ class _Apc40ScreenState extends State<Apc40Screen> {
 
   /// The status line, the old `#a4conn`.
   Widget _conn(Apc40Edits e) {
-    final s = apc40StatusLine(e.info.windows, _status);
+    final app = AppScope.of(context);
+    final s = apc40StatusLine(e.info.windows, _status, studio: app.standalone, player: app.status?.play == true);
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 12),
@@ -548,7 +539,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(cur),
-                      if (cb != null) ApcTag(cb.pageName, null) else Text('  not in ShowXpress!', style: TextStyle(color: Sx.red)),
+                      if (cb != null) ApcTag(cb.pageName, null) else Text('Missing from show', style: TextStyle(color: Sx.red)),
                     ],
                   ),
           ),
@@ -563,7 +554,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
                   const Text('playing  '),
                   PadSwatch(padColor(e.colour(n, false) ?? -1)),
                   const Text('idle'),
-                  ApcTag(own ? 'own' : 'from ShowXpress', own ? Sx.blue : null),
+                  ApcTag(own ? 'own' : 'from show', own ? Sx.blue : null),
                 ],
               ),
             ),
@@ -573,7 +564,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           controller: _query,
           focusNode: _queryFocus,
           style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(hintText: 'Search ShowXpress buttons…', contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
+          decoration: const InputDecoration(hintText: 'Search show buttons', contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
           onChanged: (_) => setState(() {}),
         ),
         Container(
@@ -650,7 +641,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           PadPalette(current: e.colour(n, false) ?? -1, onPick: (v) => _edit((e) => e.setColour(n, false, v))),
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 10),
-            child: _padColour.wrap(MiniButton('Use the ShowXpress button colour', onPressed: own ? () => _edit((e) => e.useButtonColour(n)) : null)),
+            child: _padColour.wrap(MiniButton('Use the show button colour', onPressed: own ? () => _edit((e) => e.useButtonColour(n)) : null)),
           ),
         ],
       ],
@@ -682,7 +673,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           ('On the APC40', Text('Track Select ${i + 1}')),
         ]),
         Text(
-          'Tap a pad to choose what it plays and its colour (pads take the ShowXpress button colour until you pick one). '
+          'Tap a pad to choose what it plays and its colour (pads take the show button colour until you pick one). '
           'Drag a pad to move it (onto another pad to swap, onto a page tab to send it to that page). Right-click a pad for more.',
           style: Sx.sub,
         ),
@@ -691,7 +682,7 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           child: _fillPads.wrap(
             _Select<String>(
               value: null,
-              hint: 'Fill the empty pads from a ShowXpress page…',
+              hint: 'Fill from page',
               items: {for (final p in e.sxPages) p: p},
               onPick: (p) {
                 String m = '';
@@ -844,7 +835,7 @@ class _A4Pad extends StatelessWidget {
                     style: TextStyle(fontSize: 10, height: 1.15, fontWeight: FontWeight.w600, color: b != null ? padText : Sx.redText, shadows: shadow),
                   ),
                   Text(
-                    b?.pageName ?? 'not in ShowXpress!',
+                    b?.pageName ?? 'Missing from show',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 8.5, color: padSubText, shadows: shadow),

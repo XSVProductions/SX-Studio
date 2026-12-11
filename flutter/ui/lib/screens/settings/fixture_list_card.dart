@@ -67,7 +67,7 @@ class FixtureListModel extends ChangeNotifier {
 }
 
 /// The card: a heading with the add row, then a row per fixture.
-SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
+SxListCard fixtureListCard(BuildContext context, FixtureListModel m, {bool studio = false}) {
   m.loadOnce();
   final i = m.info;
   final off = m.busy;
@@ -91,9 +91,9 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
                 const SetTitle('Fixture list'),
                 const SizedBox(height: 4),
                 Text(
-                  "The show's fixtures, as ShowXpress has them. Move one to another address, add one more of a model, add a new one from "
-                  'the fixture library, or take one out. '
-                  'Close ShowXpress first. Each change asks before it saves.',
+                  studio
+                      ? "Move, add or remove fixtures in this show's patch."
+                      : "The show's fixtures, as ShowXpress has them. Close ShowXpress before moving, adding or removing fixtures.",
                   style: Sx.sub,
                 ),
               ],
@@ -128,7 +128,11 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
                 onPick: off ? null : m.pick,
               ),
             ),
-            MiniButton('Add one', icon: Icons.add, onPressed: off || m.model == null ? null : () => _add(context, m, m.model!)),
+            MiniButton(
+              'Add one',
+              icon: Icons.add,
+              onPressed: off || m.model == null ? null : () => _add(context, m, m.model!, studio: studio),
+            ),
             _fixtureAdd.wrap(MiniButton('Add from library', icon: Icons.library_add_outlined, onPressed: off ? null : () => _fromLibrary(context, m))),
           ],
         ),
@@ -185,12 +189,13 @@ Widget _row(BuildContext context, FixtureListModel m, FixtureRow f) => Container
   ),
 );
 
-Future<void> _add(BuildContext context, FixtureListModel m, String model) async {
+Future<void> _add(BuildContext context, FixtureListModel m, String model, {required bool studio}) async {
   final ok = await settingsAsk(
     context,
     'Add one more $model?',
-    "It goes into the show's fixtures.ini at the first free address, with the groups of the last one of this model. "
-        'Then place it in the 2D and 3D views in ShowXpress, and add it to scenes.',
+    studio
+        ? 'Adds the fixture at the first free address. Place it in 3D View after adding.'
+        : "Adds the fixture at the first free address. Place it in the 2D and 3D views in ShowXpress and add it to scenes.",
     'Add it',
   );
   if (ok) await m.run((c) => c.fixtureAdd(model));

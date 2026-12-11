@@ -156,11 +156,11 @@ void main() {
     Apc40Status s(String apc, String sx, {String error = '', String last = ''}) =>
         Apc40Status(running: true, pid: 1, apc: apc, sx: sx, page: 2, pageName: 'Dinner', pages: 2, last: last, error: error, at: '');
     expect(apc40StatusLine(false, null).text, startsWith('The APC40 works with SX Studio on Windows.'));
-    expect(apc40StatusLine(true, null).text, 'Starting the APC40 part of SX Studio…');
+    expect(apc40StatusLine(true, null).text, 'APC40 not connected');
     final ok = apc40StatusLine(true, s('ok', 'ok', last: 'RED'));
-    expect((ok.dot, ok.bold, ok.text, ok.last), (Apc40Dot.green, 'APC40 connected', ' · on page 2 (Dinner) · ShowXpress connected', 'RED'));
-    expect(apc40StatusLine(true, s('ok', 'refused', error: 'ShowXpress refused.')).text, endsWith(' · ShowXpress refused.'));
+    expect((ok.dot, ok.bold, ok.text, ok.last), (Apc40Dot.green, 'APC40 connected', ', on page 2 (Dinner). ShowXpress connected', 'RED'));
+    expect(apc40StatusLine(true, s('ok', 'refused', error: 'ShowXpress refused.')).text, endsWith('. ShowXpress refused.'));
     expect(apc40StatusLine(true, s('busy', 'waiting')).dot, Apc40Dot.red);
-    expect(apc40StatusLine(true, s('missing', 'waiting')).text, startsWith('APC40 not plugged in.'));
+    expect(apc40StatusLine(true, s('missing', 'waiting')).text, startsWith('APC40 not connected.'));
   });
 }

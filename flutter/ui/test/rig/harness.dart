@@ -21,6 +21,8 @@ class FakeEngine {
 
   /// ShowXpress open, for the status poll.
   var sxOpen = false;
+  var player = false;
+  WorkspaceInfo? workspace;
 
   /// When the queue last saved into the show, for the status poll.
   String? queueRan;
@@ -47,6 +49,8 @@ class FakeEngine {
         return _json({
           'ok': true,
           'open': sxOpen,
+          'play': player,
+          'workspace': ?workspace?.toJson(),
           'q': {
             'items': <Object>[],
             'reopen': true,
@@ -69,6 +73,7 @@ Future<AppState> pumpScreen(WidgetTester tester, FakeEngine e, String tab, Widge
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final app = AppState(e.client, tab: tab);
+  if (e.workspace case final workspace?) app.useWorkspace(workspace);
   await tester.pumpWidget(
     AppScope(
       state: app,

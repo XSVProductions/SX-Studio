@@ -259,7 +259,7 @@ class _CaptureDialogState extends State<_CaptureDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('What plays now becomes a moment of the night. Nothing is written to ShowXpress.', style: Sx.sub),
+            Text('What plays now becomes a moment of the night.', style: Sx.sub),
             const SizedBox(height: 12),
             _field('Name', TextFormField(initialValue: _name, maxLength: 60, decoration: _box(), onChanged: (v) => setState(() => _name = v))),
             const SizedBox(height: 10),

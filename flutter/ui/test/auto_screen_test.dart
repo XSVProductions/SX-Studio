@@ -15,6 +15,8 @@ class _Engine {
   _Engine({this.ready = true, this.remote = const RemoteState()});
 
   bool ready;
+  bool player = false;
+  WorkspaceInfo? workspace;
   AutoStatus status = const AutoStatus(running: false);
   RemoteState remote;
   final posts = <String, Json>{};
@@ -34,7 +36,7 @@ class _Engine {
   ];
 
   Json _answer(String path, Json body) => switch (path) {
-    '/api/sx' => {'ok': true, 'open': true, 'auto': status.toJson()},
+    '/api/sx' => {'ok': true, 'open': true, 'play': player, 'auto': status.toJson(), 'workspace': ?workspace?.toJson()},
     '/api/auto' => AutoInfo(show: 'Test Show', config: config, buttons: buttons, ready: ready, open: true, setup: _setup, status: status).toJson(),
     '/api/auto/status' => {'ok': true, 'status': status.toJson()},
     '/api/auto/save' => {'ok': true, 'out': 'saved', 'error': '', 'config': body['config']},
@@ -76,6 +78,7 @@ Future<AppState> _pump(WidgetTester tester, Widget Function(BuildContext) screen
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final app = AppState(e.client, tab: tab);
+  if (e.workspace case final workspace?) app.useWorkspace(workspace);
   await tester.pumpWidget(
     AppScope(
       state: app,
@@ -96,10 +99,30 @@ Future<void> _done(WidgetTester tester, AppState app) async {
 }
 
 void main() {
+  testWidgets('Studio waits for current SX Player status and offers to open Player', (tester) async {
+    final engine = _Engine(ready: false)..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio', path: 'show.sxshow');
+    final app = await _pump(tester, AutoScreen.new, engine);
+    expect(find.textContaining('ShowXpress'), findsNothing);
+    expect(find.textContaining('auto_show.json'), findsNothing);
+    expect(find.text('Start SX Player first.'), findsOneWidget);
+    await tester.tap(find.text('Open Player'));
+    expect(app.tab, 'lab');
+    app.go('auto');
+
+    engine.player = true;
+    await app.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('Start SX Player first.'), findsNothing);
+    await tester.tap(find.text('Start Auto Show'));
+    await tester.pumpAndSettle();
+    expect(engine.posts['/api/auto/start'], {'look': 'aaaaaaaa'});
+    await _done(tester, app);
+  });
+
   testWidgets('an edited look name marks the tab, and Save sends the edit and clears the mark', (tester) async {
     final e = _Engine();
     final app = await _pump(tester, AutoScreen.new, e);
-    expect(find.text('2 of 2 looks in the show · one round ≈ 0:46 at 124 BPM'), findsOneWidget);
+    expect(find.text('2 of 2 looks in the show, one round about 0:46 at 124 BPM'), findsOneWidget);
 
     await tester.enterText(find.widgetWithText(TextFormField, 'Circles'), 'Big circles');
     await tester.pump();
@@ -182,7 +205,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Split into 2 looks'));
     await tester.pumpAndSettle();
-    expect(find.text('3 of 3 looks in the show · one round ≈ 1:02 at 124 BPM'), findsOneWidget);
+    expect(find.text('3 of 3 looks in the show, one round about 1:02 at 124 BPM'), findsOneWidget);
     expect(app.dirtyTabs, contains('auto'));
     await _done(tester, app);
   });

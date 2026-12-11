@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/screens/rig/room_grid.dart';
 import 'package:sx_studio/screens/rt/rt_screen.dart';
 import 'package:sx_studio/widgets/sx_widgets.dart';
@@ -37,6 +38,16 @@ Future<void> _place(WidgetTester tester, int spot, int num) async {
 }
 
 void main() {
+  testWidgets('Studio shows placement alternatives and skips reading a legacy map', (tester) async {
+    final engine = _engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio', path: 'show.sxshow');
+    final app = await pumpScreen(tester, engine, 'rt', RtScreen.new);
+    expect(engine.reads['/api/rt'], isNull);
+    expect(find.text("Open Tonight's Rig"), findsOneWidget);
+    expect(find.text('Open 3D View'), findsOneWidget);
+    expect(find.textContaining('ShowXpress'), findsNothing);
+    await finish(tester, app);
+  });
+
   testWidgets('Rig Test help explains RIG ID without playing it', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);

@@ -110,7 +110,7 @@ void main() {
     await t.tap(_pad('RED'));
     await t.pump();
     expect(find.text('Pad: row 1, column 1'), findsOneWidget);
-    await t.tap(find.text('Search ShowXpress buttons…'));
+    await t.tap(find.text('Search show buttons'));
     await t.pump();
     expect(find.text('Pad: row 1, column 1'), findsOneWidget, reason: 'the side panel keeps it');
 

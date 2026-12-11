@@ -407,7 +407,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
 
   /// Closes ShowXpress for the preview when it is open, after asking. Port of `sxCloseLive`.
   Future<({bool go, bool reo})> _closeSx() async {
-    if (!_app.sxOpen) return (go: true, reo: false);
+    if (!_app.sxBlocks) return (go: true, reo: false);
     final ok = await sceneAsk(context, 'Close ShowXpress to see the scene on the lights?', [
       ('Only one program can use the DMX interface, so ShowXpress closes while you preview. ', false),
       ('Save your show first', true),
@@ -540,8 +540,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               : w == null
               ? 'Open a scene to change it.'
               : w.readonly
-              ? 'This scene can only be changed in ShowXpress.'
-              : app.sxOpen
+              ? (app.standalone ? 'This scene is read-only in SX Studio.' : 'This scene can only be changed in ShowXpress.')
+              : app.sxBlocks
               ? 'ShowXpress is open. A save waits until it closes.'
               : dirty
               ? '${w.what()}. Only that is changed in the file.'
@@ -563,9 +563,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
           children: [
             SxHeader(
               w?.scene.name ?? 'Scene Editor',
-              sub:
-                  "Change a scene's steps and values and see it on the lights. Saving changes only what you changed in the scene file. "
-                  'Everything else in it stays exactly as ShowXpress wrote it.',
+              sub: "Change a scene's steps and values and preview it on the lights.",
               actions: [
                 if (w != null && !phone) _stateTag(w),
                 if (w != null) OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All scenes')),
@@ -585,7 +583,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               child: const Text('What touches this scene'),
             ),
           ),
-        if (w != null && _backups.isNotEmpty) _backupsCard(app.sxOpen),
+        if (w != null && _backups.isNotEmpty) _backupsCard(app.sxBlocks),
       ],
     );
   }
@@ -675,7 +673,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     final s = w.scene, ro = s.readonly;
     final np = w.heads.where((h) => h.addr == 0).length;
     return [
-      if (ro.isNotEmpty) ('', "SX Studio doesn't change this scene: $ro. ShowXpress still opens and edits it as before."),
+      if (ro.isNotEmpty) ('', 'Read-only scene: $ro.'),
       if (s.trimmed)
         (
           "Tonight's Rig has trimmed this scene for tonight.",
@@ -737,13 +735,9 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
               ),
             ],
           ),
-          if (!on)
-            Text(
-              "See the step you're on as you change it, or play the whole scene. ShowXpress is closed while this runs; nothing is saved until you press Save.",
-              style: Sx.sub,
-            ),
+          if (!on) Text("Preview this step as you edit it, or play the whole scene.", style: Sx.sub),
           if (on) SceneTag(pv.test ? 'TEST - no real output' : 'Output: ${pv.iface}', color: pv.test ? Sx.red : Sx.blue),
-          if (on)
+          if (on && !_app.standalone)
             InkWell(
               onTap: () => setState(() => _reo = !_reo),
               child: Row(
@@ -1012,7 +1006,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   Widget _backupsCard(bool sxOpen) => SxListCard(
     stretch: true,
     children: [
-      const SxHeader('Earlier versions', sub: 'Every save keeps the scene as it was just before. Revert puts one back (with ShowXpress closed).'),
+      const SxHeader('Earlier versions', sub: 'Every save keeps the previous scene. Revert restores the selected version.'),
       const SizedBox(height: 4),
       for (final b in _backups)
         SceneRow(

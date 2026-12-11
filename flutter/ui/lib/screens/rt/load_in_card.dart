@@ -22,16 +22,42 @@ class _LoadInCardState extends State<LoadInCard> {
   var _error = '';
   var _busy = false;
 
-  SxClient get _client => AppScope.read(context).client;
+  late final AppState _app = AppScope.read(context);
+  SxClient get _client => _app.client;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _run(() => _client.loadIn()));
+    _app.polled.addListener(_poll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _poll());
+  }
+
+  @override
+  void dispose() {
+    _app.polled.removeListener(_poll);
+    super.dispose();
+  }
+
+  var _reading = false;
+  var _action = 0;
+
+  Future<void> _poll() async {
+    if (!mounted || _app.tab != 'rt' || _reading || _busy) return;
+    final action = _action;
+    _reading = true;
+    try {
+      final info = await _client.loadIn();
+      if (mounted && action == _action) setState(() => _info = info);
+    } on ApiException {
+      // Keep End walk available based on the last confirmed walk state.
+    } finally {
+      _reading = false;
+    }
   }
 
   Future<void> _run(Future<LoadInInfo> Function() call) async {
     if (_busy) return;
+    _action++;
     setState(() => _busy = true);
     try {
       final info = await call();
@@ -97,20 +123,21 @@ class _LoadInCardState extends State<LoadInCard> {
   @override
   Widget build(BuildContext context) {
     final info = _info;
+    final app = AppScope.of(context);
     final h = info?.current;
-    final walking = info != null && info.on && h != null;
+    final walking = info?.on == true;
+    final canStart = app.connected && app.status?.play == true && !app.sxBlocks;
     return SxCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SxHeader(
             'Load-in walk',
-            sub: walking
-                ? 'Head ${info.at + 1} of ${info.heads.length}'
-                : 'Each head lights white in turn, with its address here. Start SX Player${AppScope.of(context).standalone ? '' : ' and close ShowXpress'} first.',
+            sub: walking && h != null ? 'Head ${info!.at + 1} of ${info.heads.length}' : 'Light one fixture at a time and check its address and movement.',
+            actions: [if (walking) OutlinedButton(onPressed: _busy ? null : () => _run(() => _client.loadInEnd()), child: const Text('End walk'))],
           ),
           const SizedBox(height: 10),
-          if (walking) ...[
+          if (walking && h != null) ...[
             Text(h.name, style: Sx.title),
             const SizedBox(height: 2),
             Text(
@@ -141,19 +168,29 @@ class _LoadInCardState extends State<LoadInCard> {
                     onPressed: _busy ? null : () => _run(() => _client.loadInFlip('tilt')),
                   ),
                 ],
-                MiniButton('Back', onPressed: _busy || info.at == 0 ? null : () => _run(() => _client.loadInGo(info.at - 1))),
-                MiniButton('End walk', onPressed: _busy ? null : () => _run(() => _client.loadInEnd())),
+                MiniButton('Back', onPressed: _busy || info!.at == 0 ? null : () => _run(() => _client.loadInGo(info.at - 1))),
               ],
             ),
-          ] else
+          ] else if (!walking)
             Wrap(
               spacing: 10,
               runSpacing: 10,
               children: [
                 FilledButton(
-                  onPressed: _busy ? null : () => _run(() => _client.loadInStart()),
+                  onPressed: _busy || !canStart ? null : () => _run(() => _client.loadInStart()),
                   child: Text(info != null && info.checked > 0 ? 'Walk again' : 'Start the walk'),
                 ),
+                if (!canStart) ...[
+                  OutlinedButton(onPressed: () => app.go('lab'), child: const Text('Open Player')),
+                  Text(
+                    !app.connected
+                        ? 'Player status is unavailable.'
+                        : app.sxBlocks
+                        ? 'Close ShowXpress first.'
+                        : 'Start SX Player first.',
+                    style: Sx.sub,
+                  ),
+                ],
               ],
             ),
           if (info != null && info.heads.isNotEmpty) ...[
@@ -163,7 +200,7 @@ class _LoadInCardState extends State<LoadInCard> {
               runSpacing: 6,
               children: [
                 for (final (i, head) in info.heads.indexed)
-                  _HeadChip(i: i, head: head, lit: walking && i == info.at, onTap: _busy ? null : () => _run(() => _client.loadInGo(i))),
+                  _HeadChip(i: i, head: head, lit: walking && i == info.at, onTap: _busy || !walking ? null : () => _run(() => _client.loadInGo(i))),
               ],
             ),
           ],

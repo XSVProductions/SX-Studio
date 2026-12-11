@@ -332,6 +332,8 @@ class _PlayerLine extends StatelessWidget {
             child: Text(
               playing
                   ? 'The SX Player is running. GO plays the next cue. On the APC40, PLAY is GO, the left Bank Select arrow is Back and STOP ALL CLIPS is Release.'
+                  : AppScope.of(context).standalone
+                  ? 'Start SX Player to run cues.'
                   : 'Cues play on the SX Player only. Start it on the SX Player tab. ShowXpress can not play them: '
                         'when the show goes back to ShowXpress, the buttons playing carry over and the cue list stops.',
               style: TextStyle(color: Sx.text, fontSize: 13),
@@ -854,7 +856,7 @@ class _EditKeysCard extends StatelessWidget {
           'Hotkeys',
           sub:
               'A key on the laptop, or a pad on the screen, that turns several buttons on together and off again. '
-              'Or one that runs a cue list: Space for GO is handy. They work on this tab and the SX Player tab, and win over a ShowXpress button with the same key.',
+              'Or one that runs a cue list: Space for GO is handy. They work on this tab and the SX Player tab.',
           actions: [MiniButton('Add hotkey', icon: Icons.add, onPressed: keys.length < 60 ? onAdd : null)],
         ),
         for (var k = 0; k < keys.length; k++)

@@ -392,6 +392,8 @@ class _PlayerLine extends StatelessWidget {
     final color = playing ? Sx.green : Sx.amber;
     final text = playing
         ? (on == 0 ? 'The SX Player is running. No effect is on.' : 'The SX Player is running ${on == 1 ? 'one effect' : '$on effects'}.')
+        : AppScope.of(context).standalone
+        ? 'Start SX Player to run effects.'
         : 'Effects play on the SX Player only. Start it on the SX Player tab. ShowXpress can not play them.';
     return Container(
       width: double.infinity,

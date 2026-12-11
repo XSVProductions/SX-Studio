@@ -350,6 +350,11 @@ const _slotHex = {
   'warm_white': 'ffe0b0',
 };
 
+/// About how a color-wheel slot called [name] looks ("pastel sky blue",
+/// "CTO"), as hex without #, or null when the name isn't a color (index,
+/// rotate, open...).
+String? colorSlotHex(String name) => _slotHex[name.trim().toLowerCase().replaceAll(RegExp(r'[\s-]+'), '_')];
+
 /// How a prism lit by the prism fan is drawn.
 const prismHex = 'e8ecff';
 

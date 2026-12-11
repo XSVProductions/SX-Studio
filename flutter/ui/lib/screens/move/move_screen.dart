@@ -9,6 +9,7 @@ import '../../app_state.dart';
 import '../../page_store.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
+import '../../widgets/head_map.dart';
 import '../../widgets/sx_widgets.dart';
 import 'move_canvas.dart';
 import 'move_parts.dart';
@@ -50,6 +51,12 @@ class _MoveScreenState extends State<MoveScreen> {
   MoveView _view = wholeRange;
   var _err = '';
   MoveBackups? _bk;
+
+  /// Where each head sits in ShowXpress's 2D view, for the 2D head picker.
+  SceneView2d? _view2d;
+
+  /// Heads picked on the 2D map: only their rows show. None picked shows all.
+  var _headSel = <String>{};
 
   /// Goes up while a drag on the canvas moves points or a point is picked.
   /// Only the canvas and the settings beside it follow it, as the old
@@ -224,9 +231,28 @@ class _MoveScreenState extends State<MoveScreen> {
       _t0 = DateTime.now();
       _hold = false;
       _bk = null;
+      if (was == null) _headSel = {};
+      _headSel = {
+        for (final id in _headSel)
+          if (r.heads.any((h) => h.id == id)) id,
+      };
     });
     _markDirty();
     _loadBackups();
+    unawaited(_loadView2d());
+  }
+
+  /// The 2D view's head places. A show without one keeps the table.
+  Future<void> _loadView2d() async {
+    SceneView2d? v;
+    try {
+      v = await _app.client.sceneView2d();
+    } on ApiException {
+      v = null;
+    } on FormatException {
+      v = null;
+    }
+    if (mounted) setState(() => _view2d = v);
   }
 
   void _reset() {
@@ -812,8 +838,7 @@ class _MoveScreenState extends State<MoveScreen> {
             );
           },
         ),
-        _gh('Heads', d.aim.isNotEmpty ? 'aim and size are set by Aim Movers' : 'aim = where it points, as 16-bit pan / tilt steps · zoom = size of its shape'),
-        ..._heads(d, narrow),
+        ValueListenableBuilder(valueListenable: HeadPickMode.shared, builder: (context, twoD, _) => _headsPart(d, narrow, twoD)),
       ],
     ];
   }
@@ -1206,7 +1231,69 @@ class _MoveScreenState extends State<MoveScreen> {
 
   /// The heads' aim and size. Port of `mvHeadsDraw`: a table on a laptop,
   /// one block per head on a phone. One child per head, for the card's lazy list.
-  List<Widget> _heads(MoveDoc d, bool narrow) {
+  /// The Heads group: the 2D map (the default) over the rows of the heads
+  /// picked on it, or the plain table.
+  Widget _headsPart(MoveDoc d, bool narrow, bool twoD) {
+    final can = HeadMap.usable(_view2d, d.heads.map((h) => h.id));
+    final map = twoD && can;
+    final only = map && _headSel.isNotEmpty ? _headSel : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _gh(
+                'Heads',
+                d.aim.isNotEmpty ? 'aim and size are set by Aim Movers' : 'aim = where it points, as 16-bit pan / tilt steps · zoom = size of its shape',
+              ),
+            ),
+            if (can) const HeadPickSwitch(),
+          ],
+        ),
+        if (map) ...[
+          HeadMap(
+            view: _view2d!,
+            heads: [
+              for (final h in d.heads)
+                HeadMapHead(
+                  id: h.id,
+                  name: h.label.isEmpty ? h.name : '${h.model} ${h.label}',
+                  model: h.model,
+                  detail: h.addr != 0 ? 'DMX ${h.addr}' : 'not patched',
+                  label: h.label.isEmpty ? null : h.label.replaceAll('#', '').trim(),
+                ),
+            ],
+            selected: _headSel,
+            maxHeight: narrow ? 240 : 300,
+            onTap: (h) => setState(() {
+              _headSel = {..._headSel};
+              if (!_headSel.remove(h.id)) _headSel.add(h.id);
+            }),
+            onBox: (hs, add) => setState(() => _headSel = {if (add) ..._headSel, for (final h in hs) h.id}),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  only == null
+                      ? 'Every head below. Click heads on the map to show only those.'
+                      : 'Showing the ${only.length == 1 ? 'head' : '${only.length} heads'} picked on the map.',
+                  style: TextStyle(fontSize: 12, color: Sx.mute),
+                ),
+              ),
+              if (only != null) MiniButton('Show all', onPressed: () => setState(() => _headSel = {})),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
+        ..._heads(d, narrow, only: only),
+      ],
+    );
+  }
+
+  List<Widget> _heads(MoveDoc d, bool narrow, {Set<String>? only}) {
     final own = d.aim.isNotEmpty;
     const cols = [('op', 'Aim pan', 'OffsetPan'), ('ot', 'Aim tilt', 'OffsetTilt'), ('zp', 'Zoom pan', 'ZoomPan'), ('zt', 'Zoom tilt', 'ZoomTilt')];
     Widget cell(int i, MoveHead h, (String, String, String) c) {
@@ -1246,45 +1333,46 @@ class _MoveScreenState extends State<MoveScreen> {
     if (narrow) {
       return [
         for (final (i, h) in d.heads.indexed)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-            decoration: BoxDecoration(border: line),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: name(h)),
-                    Text('DMX ', style: th),
-                    dmx(h),
-                  ],
-                ),
-                if (tags(h).isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Wrap(runSpacing: 4, children: tags(h)),
+          if (only == null || only.contains(h.id))
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+              decoration: BoxDecoration(border: line),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: name(h)),
+                      Text('DMX ', style: th),
+                      dmx(h),
+                    ],
                   ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  children: [
-                    for (final c in cols)
-                      if (h.has.contains(c.$3))
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(c.$2, style: th.copyWith(fontSize: 11.5)),
-                            cell(i, h, c),
-                          ],
-                        ),
-                  ],
-                ),
-              ],
+                  if (tags(h).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(runSpacing: 4, children: tags(h)),
+                    ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    children: [
+                      for (final c in cols)
+                        if (h.has.contains(c.$3))
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(c.$2, style: th.copyWith(fontSize: 11.5)),
+                              cell(i, h, c),
+                            ],
+                          ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
       ];
     }
     Widget pad(Widget c) => Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4), child: c);
@@ -1308,7 +1396,8 @@ class _MoveScreenState extends State<MoveScreen> {
         for (final t in ['Head', 'DMX', for (final c in cols) c.$2, '']) Text(t, style: th),
       ]),
       for (final (i, h) in d.heads.indexed)
-        row([name(h), dmx(h), for (final c in cols) cell(i, h, c), Wrap(runSpacing: 4, children: tags(h))], deco: BoxDecoration(border: line)),
+        if (only == null || only.contains(h.id))
+          row([name(h), dmx(h), for (final c in cols) cell(i, h, c), Wrap(runSpacing: 4, children: tags(h))], deco: BoxDecoration(border: line)),
     ];
   }
 

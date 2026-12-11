@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/screens/cues/cues_screen.dart' show NightRail;
 import 'package:sx_studio/screens/cues/hotkeys.dart';
 import 'package:sx_studio/screens/lab/hand_later.dart';
@@ -500,6 +501,28 @@ void main() {
     await t.pumpAndSettle();
     expect(h.app.tab, 'move');
     expect(h.app.takeFile('move'), 'CIRCLE.gpj');
+    await h.end();
+  });
+
+  testWidgets('in a Studio project Edit movement says the Movement Editor is in ShowXpress mode', (t) async {
+    final h = await pumpLab(t, Script());
+    h.app.useWorkspace(const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio'));
+    await t.pump();
+    await t.tap(find.text('CIRCLE'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(find.text('Edit movement (in ShowXpress mode)'), findsOneWidget);
+    await t.tap(find.text('Edit movement (in ShowXpress mode)'), warnIfMissed: false);
+    await t.pumpAndSettle();
+    expect(h.app.tab, 'lab');
+    expect(h.app.takeFile('move'), isNull);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    // Scenes edit in both modes.
+    await t.tap(find.text('RED'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Edit scene'));
+    await t.pumpAndSettle();
+    expect(h.app.tab, 'scene');
     await h.end();
   });
 

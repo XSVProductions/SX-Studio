@@ -1,8 +1,10 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/scene/scene_screen.dart';
 import 'package:sx_studio/theme.dart';
+import 'package:sx_studio/widgets/head_map.dart';
 
 import 'scene_fixture.dart';
 
@@ -13,6 +15,14 @@ void main() {
   // what the fake engine's status says, and how often the scenes were read
   var sxOpen = false, queueDone = '';
   var listReads = 0, sceneReads = 0;
+
+  // the show's 2D view, null for a show without one; and a change to the scene
+  Map<String, Object?>? view2d;
+  void Function(Map<String, Object?> scene)? sceneEdit;
+  setUp(() {
+    view2d = null;
+    sceneEdit = null;
+  });
 
   Map<String, Object? Function(Map<String, Object?>)> engine() => {
     '/api/sx': (_) => {
@@ -41,8 +51,9 @@ void main() {
     },
     '/api/scene': (q) {
       sceneReads++;
-      return sceneJson('${q['f']}');
+      return sceneJson('${q['f']}')..also(sceneEdit);
     },
+    if (view2d != null) '/api/scene/view2d': (_) => view2d,
     '/api/scene/backups': (_) => {'ok': true, 'file': 'TEST SCENE.scex', 'backups': []},
     '/api/scene/impact': (_) => {
       'ok': true,
@@ -285,4 +296,95 @@ void main() {
     expect(listReads, 2);
     await finish(tester);
   });
+
+  testWidgets('heads are picked on the 2D view by default, the list is one click away', (tester) async {
+    view2d = {
+      'heads': [
+        {'id': '1', 'name': 'Spot 1', 'model': 'Spot', 'x': 100, 'y': 40},
+        {'id': '9', 'name': 'Wash', 'model': 'Wash', 'x': 250, 'y': 40},
+        {'id': '2', 'name': 'Spot 2', 'model': 'Spot', 'x': 400, 'y': 40},
+      ],
+    };
+    HeadPickMode.shared.pick(true);
+    await pumpScreen(tester);
+    await openScene(tester);
+    expect(find.byKey(const ValueKey('head-map')), findsOneWidget);
+    expect(find.byKey(const ValueKey('head-map-1')), findsOneWidget);
+    // A fixture the scene doesn't have is on the map for orientation, not to pick.
+    expect(find.byKey(const ValueKey('head-map-9')), findsNothing);
+    expect(find.textContaining('Spot 1 · step 1'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('head-map-2')));
+    await tester.pump();
+    expect(find.textContaining('Spot 1, Spot 2 · step 1'), findsOneWidget);
+
+    // A box round head 2 alone picks just it.
+    final two = tester.getCenter(find.byKey(const ValueKey('head-map-2')));
+    final g = await tester.startGesture(two + const Offset(-40, -16), kind: PointerDeviceKind.mouse);
+    for (var i = 1; i <= 8; i++) {
+      await g.moveTo(two + Offset(-40 + 10.0 * i, -16 + 4.0 * i));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump();
+    expect(find.textContaining('Spot 2 · step 1'), findsOneWidget);
+    expect(find.textContaining('Spot 1, Spot 2'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('head-pick-list')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('head-map')), findsNothing);
+    expect(find.text('DMX 11'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('head-pick-2d')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('head-map')), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('a show without a 2D view keeps the head list, with no switch', (tester) async {
+    HeadPickMode.shared.pick(true);
+    await pumpScreen(tester);
+    await openScene(tester);
+    expect(find.byKey(const ValueKey('head-map')), findsNothing);
+    expect(find.byKey(const ValueKey('head-pick-list')), findsNothing);
+    expect(find.text('DMX 11'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('a color wheel value shows its color next to the named range', (tester) async {
+    sceneEdit = (scene) {
+      final models = scene['models']! as Map<String, Object?>;
+      final spot = models['Spot']! as Map<String, Object?>;
+      (spot['ranges']! as Map<String, Object?>)['color'] = [
+        {'n': 'white', 'lo': 0, 'hi': 3},
+        {'n': 'red', 'lo': 4, 'hi': 7},
+        {'n': 'right_rotate', 'lo': 188, 'hi': 219},
+      ];
+      final step = (scene['steps']! as List).first as Map<String, Object?>;
+      final fx = (step['fx']! as List).first as Map<String, Object?>;
+      (fx['ch']! as List).add([2, 'color', 6, 0]);
+    };
+    await pumpScreen(tester);
+    await openScene(tester);
+    final box = find.byKey(const ValueKey('scene-color-swatch'));
+    expect(box, findsOneWidget);
+    BoxDecoration deco() => tester.widget<Container>(box).decoration! as BoxDecoration;
+    expect(deco().color, const Color(0xffff0000));
+
+    await tester.enterText(find.widgetWithText(TextField, '6'), '200');
+    await tester.pump();
+    expect(deco().color, isNull);
+    expect(deco().gradient, isA<SweepGradient>());
+    await tester.enterText(find.widgetWithText(TextField, '200'), '100');
+    await tester.pump();
+    expect(deco().color, isNull);
+    expect(deco().gradient, isNull);
+    await finish(tester);
+  });
+}
+
+extension<T> on T {
+  T also(void Function(T)? f) {
+    f?.call(this);
+    return this;
+  }
 }

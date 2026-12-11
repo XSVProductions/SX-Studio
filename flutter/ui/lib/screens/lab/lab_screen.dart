@@ -1791,6 +1791,10 @@ class _LabScreenState extends State<LabScreen> {
   /// opens its scene or movement in that editor (lbEditFile).
   Future<void> _menu(LabTile t, Offset at) async {
     final tab = editorTab(t.file);
+    // The Movement Editor is a ShowXpress-mode tab: in a Studio project the
+    // item says so instead of doing nothing.
+    final away = tab != null && !_app.allowsTab(tab);
+    final off = t.missing || away;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final edit = await showMenu<bool>(
       context: context,
@@ -1820,18 +1824,18 @@ class _LabScreenState extends State<LabScreen> {
         ),
         PopupMenuItem(
           value: true,
-          enabled: !t.missing && tab != null,
+          enabled: !off && tab != null,
           height: 34,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
             children: [
-              Icon(Icons.edit, size: 14, color: t.missing ? Sx.mute : Sx.text),
+              Icon(Icons.edit, size: 14, color: off ? Sx.mute : Sx.text),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Edit ${tab == 'move' ? 'movement' : 'scene'}${t.missing ? ' (file missing)' : ''}',
+                  'Edit ${tab == 'move' ? 'movement' : 'scene'}${t.missing ? ' (file missing)' : away ? ' (in ShowXpress mode)' : ''}',
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: t.missing ? Sx.mute : Sx.text),
+                  style: TextStyle(fontSize: 13, color: off ? Sx.mute : Sx.text),
                 ),
               ),
             ],

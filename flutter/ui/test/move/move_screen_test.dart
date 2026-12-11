@@ -11,6 +11,7 @@ import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/move/move_canvas.dart';
 import 'package:sx_studio/screens/move/move_screen.dart';
 import 'package:sx_studio/theme.dart';
+import 'package:sx_studio/widgets/head_map.dart';
 
 /// A movement with the shape, one value graph and two heads, one of them not patched.
 Json doc() => {
@@ -95,6 +96,9 @@ class Engine {
   final posts = <(String, Json)>[];
   final gets = <String>[];
   var sxOpen = false;
+
+  /// The show's 2D view. Empty: a show without one.
+  Json view2d = {'heads': []};
   Json revert = {'ok': true, 'out': 'CHANGED'};
   List<Json> backups = [
     {'id': '20261124-101500-000', 'at': '2026-11-24T10:15:00', 'what': 'Pan / Tilt: shape'},
@@ -134,6 +138,7 @@ class Engine {
         ],
       },
       '/api/move' => doc(),
+      '/api/scene/view2d' => view2d,
       '/api/move/backups' => {'ok': true, 'file': 'CIRCLE.gpj', 'backups': backups},
       '/api/move/save' => {'ok': true, 'out': 'CHANGED'},
       '/api/move/revert' => revert,
@@ -284,6 +289,41 @@ void main() {
     await t.pump();
     expect(find.text('2 movements · tap one to open it'), findsOneWidget);
     expect(app.dirtyTabs, isEmpty);
+    await end(t, app);
+  });
+
+  testWidgets('heads picked on the 2D view show only their aim rows, and List brings the table back', (t) async {
+    final e = Engine()
+      ..view2d = {
+        'heads': [
+          {'id': 'h1', 'name': 'Beam 1', 'model': 'Beam', 'x': 50, 'y': 50},
+          {'id': 'h2', 'name': 'Beam 2', 'model': 'Beam', 'x': 300, 'y': 50},
+        ],
+      };
+    HeadPickMode.shared.pick(true);
+    final app = await pumpMove(t, e);
+    await open(t);
+    expect(find.byKey(const ValueKey('head-map')), findsOneWidget);
+    expect(find.byKey(const ValueKey('h0op')), findsOneWidget);
+    expect(find.byKey(const ValueKey('h1op')), findsOneWidget);
+    expect(find.text('not patched'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('head-map-h1')));
+    await t.pump();
+    expect(find.text('not patched'), findsNothing);
+    expect(find.byKey(const ValueKey('h0op')), findsOneWidget);
+    expect(find.byKey(const ValueKey('h1op')), findsNothing);
+    expect(find.text('Showing the head picked on the map.'), findsOneWidget);
+
+    await t.tap(find.text('Show all'));
+    await t.pump();
+    expect(find.text('not patched'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('head-pick-list')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('head-map')), findsNothing);
+    expect(find.text('not patched'), findsOneWidget);
+    HeadPickMode.shared.pick(true);
     await end(t, app);
   });
 

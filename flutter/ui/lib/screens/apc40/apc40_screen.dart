@@ -698,25 +698,28 @@ class _Apc40ScreenState extends State<Apc40Screen> {
           children: [
             if (i > 0) MiniButton('Move page left', icon: Icons.arrow_back, onPressed: () => _edit((e) => e.movePage(i - 1))),
             if (i < e.layout.pages.length - 1) MiniButton('Move page right', icon: Icons.arrow_forward, onPressed: () => _edit((e) => e.movePage(i + 1))),
-            if (e.layout.pages.length > 1)
-              MiniButton(
-                'Delete this page',
-                danger: true,
-                onPressed: () async {
-                  if (await _ask('Delete page ${i + 1} (${e.pg.name})?', 'Delete')) _edit((e) => e.deletePage());
-                },
-              ),
-            if (used > 0)
-              _clearPads.wrap(
-                MiniButton(
-                  'Clear all pads',
-                  onPressed: () async {
-                    if (await _ask('Clear every pad on ${e.pg.name}?', 'Clear')) _edit((e) => e.clearAll());
-                  },
-                ),
-              ),
           ],
         ),
+        if (used > 0)
+          _clearPads.wrap(
+            OutlinedButton(
+              onPressed: () async {
+                if (await _ask('Clear all $used pads on ${e.pg.name}? The page stays.', 'Clear')) _edit((e) => e.clearAll());
+              },
+              child: const Text('Clear all pads'),
+            ),
+          ),
+        if (e.layout.pages.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: OutlinedButton(
+              style: sxDangerStyle(),
+              onPressed: () async {
+                if (await _ask('Delete page ${i + 1} (${e.pg.name})?', 'Delete')) _edit((e) => e.deletePage());
+              },
+              child: const Text('Delete this page'),
+            ),
+          ),
       ],
     );
   }

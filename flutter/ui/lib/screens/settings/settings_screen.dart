@@ -157,9 +157,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _save(m, SettingsChange(tabOrder: _order(m), tabHidden: _hidden(m), tabNames: names));
   }
 
+  bool _tabsChanged(SettingsModel m) {
+    final defaults = tabs.where((tab) => m.ordered().any((shown) => shown.id == tab.id)).map((tab) => tab.id).toList();
+    final current = _order(m);
+    return _hidden(m).isNotEmpty || m.settings.tabNames.isNotEmpty || defaults.indexed.any((entry) => entry.$2 != current[entry.$1]);
+  }
+
   Future<void> _reset(SettingsModel m) async {
-    if (m.settings.tabNames.isNotEmpty &&
-        !await confirm(context, 'Reset the tabs?', 'Every tab gets its first place and name back, and hidden tabs show again.', 'Reset')) {
+    if (!await confirm(context, 'Reset the tabs?', 'Every tab gets its first place and name back, and hidden tabs show again.', 'Reset')) {
       return;
     }
     await _save(m, SettingsChange(tabOrder: [for (final t in tabs) t.id], tabHidden: const [], tabNames: const {}));
@@ -186,14 +191,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '${m.mode == null ? 'The tabs' : '${m.mode!.label} tabs'} are in the menus along the top. Use the arrows to change the order in a menu, and type a new name to rename a tab '
-                    '(Enter to keep it, empty gives it its own name back). Untick a tab to hide it (it leaves the Home page too).',
+                    '(saved for this workspace when you press Enter or leave the field). An empty name restores the default.',
                     style: Sx.sub,
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 10),
-            MiniButton('Reset', onPressed: () => _reset(m)),
+            OutlinedButton(onPressed: _tabsChanged(m) ? () => _reset(m) : null, child: const Text('Reset')),
           ],
         ),
         ErrorBox(_tabsError),

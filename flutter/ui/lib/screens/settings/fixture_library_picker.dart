@@ -12,16 +12,16 @@ typedef LibraryPick = ({String key, String name, int mode, String model, int? ad
 /// Settings > Fixture list > Add from library: pick a fixture from Open
 /// Fixture Library by maker, type or search, then its mode, and see the
 /// channels it will have. The Add it button is the confirm. New in SX Studio.
-Future<LibraryPick?> pickFromLibrary(BuildContext context, SxClient client, {bool browseOnly = false}) => showDialog<LibraryPick>(
+Future<LibraryPick?> pickFromLibrary(BuildContext context, SxClient client, {bool browseOnly = false, bool studio = false}) => showDialog<LibraryPick>(
   context: context,
-  builder: (context) => _LibraryPicker(client, browseOnly: browseOnly),
+  builder: (context) => _LibraryPicker(client, browseOnly: browseOnly, studio: studio),
 );
 
 class _LibraryPicker extends StatefulWidget {
-  const _LibraryPicker(this.client, {required this.browseOnly});
+  const _LibraryPicker(this.client, {required this.browseOnly, required this.studio});
 
   final SxClient client;
-  final bool browseOnly;
+  final bool browseOnly, studio;
 
   @override
   State<_LibraryPicker> createState() => _LibraryPickerState();
@@ -131,7 +131,7 @@ class _LibraryPickerState extends State<_LibraryPicker> {
     );
 
     return AlertDialog(
-      title: Text(widget.browseOnly ? 'Fixture Library' : 'Add from the fixture library', style: Sx.title.copyWith(fontSize: 16)),
+      title: Text('Fixture Library', style: Sx.title.copyWith(fontSize: 16)),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -220,25 +220,27 @@ class _LibraryPickerState extends State<_LibraryPicker> {
                 if (mode != null) ...[
                   label(mode.exists ? 'The show already has the profile ${mode.model}. It is used as it is.' : 'New profile: ${mode.model}'),
                   _Channels(mode),
-                  label('Address (leave it empty for the first free one)'),
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: _address,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)],
-                      decoration: const InputDecoration(isDense: true, hintText: 'First free'),
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) => _done(),
+                  if (!widget.browseOnly) ...[
+                    label('Address (leave it empty for the first free one)'),
+                    SizedBox(
+                      width: 140,
+                      child: TextField(
+                        controller: _address,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)],
+                        decoration: const InputDecoration(isDense: true, hintText: 'First free'),
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _done(),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    "${mode.exists ? '' : "This writes the profile into the show's fixtures folder. "}"
-                    "The fixture goes into the show's fixtures.ini. Close ShowXpress first. "
-                    'Check the channels against the manual: the library is written by its users.',
-                    style: TextStyle(color: Sx.text2, fontSize: 13, height: 1.4),
-                  ),
+                    const SizedBox(height: 10),
+                    Text(
+                      "${mode.exists ? '' : "This writes the profile into the show's fixtures folder. "}"
+                      "The fixture goes into this show's patch. ${widget.studio ? '' : 'Close ShowXpress first. '}"
+                      'Check the channels against the manual: the library is written by its users.',
+                      style: TextStyle(color: Sx.text2, fontSize: 13, height: 1.4),
+                    ),
+                  ],
                 ],
               ],
             ],
@@ -247,7 +249,7 @@ class _LibraryPickerState extends State<_LibraryPicker> {
       ),
       actions: [
         OutlinedButton(onPressed: () => Navigator.pop(context), child: Text(widget.browseOnly ? 'Close' : 'Cancel')),
-        if (!widget.browseOnly) FilledButton(onPressed: mode == null || _busy ? null : _done, child: const Text('Add it')),
+        if (!widget.browseOnly) FilledButton(onPressed: mode == null || _busy ? null : _done, child: const Text('Add to this show')),
       ],
     );
   }

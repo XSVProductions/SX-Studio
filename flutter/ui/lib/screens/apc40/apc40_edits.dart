@@ -275,7 +275,7 @@ enum Apc40Dot { amber, green, red }
               'ok' => 'ShowXpress connected',
               'closed' => "ShowXpress is closed. The pads light up once it's open",
               'off' || 'refused' => s.error,
-              _ => 'connecting to ShowXpress…',
+              _ => 'connecting to ShowXpress...',
             };
       return (
         dot: Apc40Dot.green,

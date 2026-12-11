@@ -318,7 +318,11 @@ extension _SetupPanel on _VizScreenState {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Seg<bool>(value: _hangBack, options: const {false: 'Face stage', true: 'Face back'}, onChanged: (b) => _set(() => _hangBack = b)),
-          if (n > 1) MiniButton('Right to left', on: _hangReverse, onPressed: () => _set(() => _hangReverse = !_hangReverse)),
+          if (n > 1)
+            const ControlTip(
+              'Right to left',
+              'Reverse the order of the fixtures along this truss.',
+            ).wrap(MiniButton('Right to left', on: _hangReverse, onPressed: () => _set(() => _hangReverse = !_hangReverse)), touch: true),
         ],
       ),
       const SizedBox(height: 8),
@@ -354,7 +358,10 @@ extension _SetupPanel on _VizScreenState {
         ),
       ];
     }
-    final forget = MiniButton('Back to rough spot', onPressed: () => _editRig((v, r) => vizUnplace(r, f.id)));
+    final forget = const ControlTip(
+      'Back to rough spot',
+      'Clear the saved placement so the fixture returns to its default spot.',
+    ).wrap(MiniButton('Back to rough spot', onPressed: () => _editRig((v, r) => vizUnplace(r, f.id))), touch: true);
     if (a != null) {
       final t = vizStructure(v, a.structureId);
       final mount = t?.mounts.where((m) => m.id == a.mountId).firstOrNull;

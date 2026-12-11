@@ -7,6 +7,7 @@ import '../../app_state.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import '../../workspace_switch.dart';
 
 /// Settings tools for reviewed transfers between workspaces, including E2 new
@@ -31,7 +32,10 @@ class ShowTransferCard extends StatelessWidget {
           runSpacing: 6,
           children: [
             for (final kind in TransferKind.values) MiniButton(kind.label, onPressed: () => _open(context, kind)),
-            MiniButton('Recovery journals', onPressed: () => _openJournals(context)),
+            HoverTip(
+              message: 'Review the backups from earlier exports and revert an export if needed.',
+              child: MiniButton('Recovery journals', onPressed: () => _openJournals(context)),
+            ),
           ],
         ),
       ],

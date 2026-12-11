@@ -11,6 +11,7 @@ import '../../app_state.dart';
 import '../../page_store.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'viz_fields.dart';
 import 'viz_host.dart';
 import 'viz_input.dart';
@@ -33,6 +34,14 @@ const _tab = 'viz';
 const _cameras = {'home': 'Home', 'top': 'Top', 'front': 'Front', 'side': 'Side', 'fit': 'Fit'};
 
 /// The four panes available in 4-view mode.
+const _vizQuad = ControlTip('4-view', 'Switch between the 3D camera and a layout with top, front, side and 3D views.');
+const _vizPresent = ControlTip('Present', 'Open a clean view of the venue with presentation tier controls.');
+const _vizBlind = ControlTip('Blind', 'Preview a scene, look or preset in 3D without sending it to the real lights.');
+const _vizAim = ControlTip('Aim live', 'Select fixtures and pick a surface in 3D to aim the real lights there.');
+const _vizRelease = ControlTip('Release aim', 'Clear the live aim override and let the playing scenes control position again.');
+const _vizInput = ControlTip('Viz input', 'Choose whether the 3D view follows the SX Player or receives lighting data over Art-Net or sACN.');
+const _vizPaperwork = ControlTip('Paperwork', 'Generate documents from the saved rig, including patch and placement details.');
+
 const _quadPanes = {'top': 'Top', 'front': 'Front', 'side': 'Side', 'perspective': '3D'};
 const _layoutKey = 'sxh_viz_layout';
 const _paneKey = 'sxh_viz_pane';
@@ -1141,6 +1150,7 @@ class _VizScreenState extends State<VizScreen> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Text('3D View', style: Sx.title),
+        const ControlHelp('3D View controls', [_vizQuad, _vizPresent, _vizBlind, _vizAim, _vizRelease, _vizInput, if (!kIsWeb) _vizPaperwork]),
         SizedBox(
           width: 190,
           child: SxMenu<String>(items: _venueItems, value: _venueId, onPick: (v) => unawaited(_pickVenue(v))),
@@ -1176,8 +1186,8 @@ class _VizScreenState extends State<VizScreen> {
             width: 150,
             child: SxMenu<String>(items: venueCams, value: null, hint: 'Venue view', hintColor: Sx.text, onPick: _poppedOut ? null : _camera),
           ),
-        MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad')),
-        MiniButton('Present', on: _presentation, onPressed: _poppedOut ? null : _togglePresentation),
+        _vizQuad.wrap(MiniButton('4-view', on: _layout == 'quad', onPressed: _poppedOut ? null : () => _setLayout(_layout == 'quad' ? 'single' : 'quad'))),
+        _vizPresent.wrap(MiniButton('Present', on: _presentation, onPressed: _poppedOut ? null : _togglePresentation)),
         _blindToggleButton(),
         MiniButton(
           'Labels',
@@ -1187,16 +1197,16 @@ class _VizScreenState extends State<VizScreen> {
             _host.send({'type': 'view.options', 'labels': _labels, 'labelMode': _labels ? 'name' : 'off'});
           },
         ),
-        if (!_setup) MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy || _blind ? null : () => _setAim(_tool != 'aim')),
-        if (_aimApplied || _tool == 'aim') MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim),
+        if (!_setup) _vizAim.wrap(MiniButton('Aim live', on: _tool == 'aim', onPressed: _aimBusy || _blind ? null : () => _setAim(_tool != 'aim'))),
+        if (_aimApplied || _tool == 'aim') _vizRelease.wrap(MiniButton('Release aim', onPressed: _aimBusy ? null : _releaseAim)),
         if (_aimStatus.isNotEmpty) Text(_aimStatus, style: Sx.sub),
         MiniButton('Feet', on: _feet, onPressed: () => setState(() => _feet = !_feet)),
-        if (!kIsWeb) MiniButton('Paperwork', onPressed: _paperworkBusy || _dirty || _scene == null ? null : () => unawaited(_paperwork())),
+        if (!kIsWeb) _vizPaperwork.wrap(MiniButton('Paperwork', onPressed: _paperworkBusy || _dirty || _scene == null ? null : () => unawaited(_paperwork()))),
         if (_poppedOut)
           MiniButton('Bring back', onPressed: _windowBusy ? null : _bringBack)
         else if (!kIsWeb)
           MiniButton('Pop out', icon: Icons.open_in_new, onPressed: _windowBusy ? null : _popOut),
-        MiniButton('Viz input', onPressed: _editInput),
+        _vizInput.wrap(MiniButton('Viz input', onPressed: _editInput)),
         if (!kIsWeb) _exchangeMenu(),
         MiniButton('About', onPressed: _about),
         if (fps != null && !_poppedOut) Text('$fps fps, ${ms ?? '-'} ms${tier != null ? ', $tier' : ''}', style: TextStyle(color: Sx.dim, fontSize: 12)),
@@ -1208,7 +1218,7 @@ class _VizScreenState extends State<VizScreen> {
 
   Widget _blindToggleButton() {
     final onPressed = _blindBusy || _poppedOut ? null : () => unawaited(_toggleBlind());
-    if (!_blind) return MiniButton('Blind', onPressed: onPressed);
+    if (!_blind) return _vizBlind.wrap(MiniButton('Blind', onPressed: onPressed));
     return InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(8),

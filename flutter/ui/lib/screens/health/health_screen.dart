@@ -4,7 +4,11 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'issue_row.dart';
+
+const _keepFix = ControlTip('Keep', 'Keep the fix and discard its backup.');
+const _revertFix = ControlTip('Revert', 'Use the saved backup to undo this fix.');
 
 /// Health Check: problems in the show, with fixes that can be applied,
 /// reverted or kept. Checking changes nothing.
@@ -141,6 +145,9 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
           children: [
             const SxHeader(
               'Show health check',
+              actions: [
+                ControlHelp('Health Check controls', [_keepFix, _revertFix]),
+              ],
               sub:
                   'Looks through the whole show for things that have caused trouble before: missing scenes, broken beat settings, '
                   'APC pads that fire two buttons, colour chases that spin the wheel. Checking changes nothing. Each problem shows a '
@@ -195,8 +202,8 @@ class _HealthScreenState extends State<HealthScreen> with ShowWatcher {
             title: a.title,
             detail: '${a.label} · ${a.time}. Revert puts it back as it was, Keep forgets the backup.',
             actions: [
-              MiniButton('Revert', icon: Icons.undo, onPressed: app.sxOpen || _loading ? null : () => _revert(a)),
-              MiniButton('Keep', onPressed: _loading ? null : () => _keep(a)),
+              _revertFix.wrap(MiniButton('Revert', icon: Icons.undo, onPressed: app.sxOpen || _loading ? null : () => _revert(a))),
+              _keepFix.wrap(MiniButton('Keep', onPressed: _loading ? null : () => _keep(a))),
             ],
           ),
       ],

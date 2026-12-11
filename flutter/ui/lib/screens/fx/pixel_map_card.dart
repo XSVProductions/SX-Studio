@@ -6,6 +6,10 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
+
+const _autoMap = ControlTip('Auto layout', 'Replace the current pixel map with an automatically arranged map.');
+const _singleCell = ControlTip('Add single-cell heads', 'Include lights that have just one colour cell, such as single-cell uplights or washes.');
 
 /// Interactive 2D cell map editor for multi-cell LED bars, tubes, uplight
 /// rings, and optional single-cell colour heads.
@@ -317,6 +321,9 @@ class _PixelMapCardState extends State<PixelMapCard> {
         children: [
           SxHeader(
             '2D Pixel map',
+            actions: [
+              const ControlHelp('Pixel map controls', [_autoMap, _singleCell]),
+            ],
             sub:
                 'Place multi-cell LED bars, tubes, and uplight rings on the 2D canvas for Pixel wipe, Pixel chase, and Pixel audio pulse. '
                 'Drag fixtures to position them. Live cell colours also show in 3D View.',
@@ -327,10 +334,12 @@ class _PixelMapCardState extends State<PixelMapCard> {
             runSpacing: 6,
             children: [
               MiniButton('Save pixel map', primary: true, onPressed: _dirty && !_saving ? () => _save() : null),
-              MiniButton('Auto layout', onPressed: _info != null && !_saving ? _reset : null),
-              MiniButton(
-                _includeSingleCell ? 'Single-cell heads: On' : 'Add single-cell heads',
-                onPressed: _info != null && !_saving ? () => _save(includeSingleCell: !_includeSingleCell) : null,
+              _autoMap.wrap(MiniButton('Auto layout', onPressed: _info != null && !_saving ? _reset : null)),
+              _singleCell.wrap(
+                MiniButton(
+                  _includeSingleCell ? 'Single-cell heads: On' : 'Add single-cell heads',
+                  onPressed: _info != null && !_saving ? () => _save(includeSingleCell: !_includeSingleCell) : null,
+                ),
               ),
             ],
           ),

@@ -6,6 +6,12 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
+
+const _phase = ControlTip('Phase offset', 'Choose where in the movement cycle all heads start.');
+const _spread = ControlTip('Spread across heads', 'Stagger the heads along the movement cycle so they follow one another.');
+const _rigOrder = ControlTip('Rig order / Around the room', 'Choose whether the stagger follows patch order or fixture positions around the room.');
+const _mirror = ControlTip('Mirror right side', 'Reverse the left and right motion on fixtures on the right side.');
 
 /// Editors, animated pan and tilt paths, and reviewed export for movement presets.
 class MovementScreen extends StatefulWidget {
@@ -168,7 +174,10 @@ class _MovementScreenState extends State<MovementScreen> with SingleTickerProvid
               SxHeader(
                 'Movement presets',
                 sub: 'Build a repeating movement for moving heads. Save the settings to reuse, or review a scene to add to ShowXpress.',
-                actions: [MiniButton('One-click Looks', onPressed: widget.onBack)],
+                actions: [
+                  const ControlHelp('Movement preset controls', [_phase, _spread, _rigOrder, _mirror]),
+                  MiniButton('One-click Looks', onPressed: widget.onBack),
+                ],
               ),
               ErrorBox(_error),
               if (_working && book == null) Text('Reading moving heads', style: Sx.sub),
@@ -225,17 +234,21 @@ class _MovementScreenState extends State<MovementScreen> with SingleTickerProvid
                         slider('Centre X', _draft.centerX, (v) => _set(_draft.copyWith(centerX: v))),
                         slider('Centre Y', _draft.centerY, (v) => _set(_draft.copyWith(centerY: v))),
                         slider('Speed', _draft.speedHz, (v) => _set(_draft.copyWith(speedHz: v)), hz: true),
-                        slider('Phase offset', _draft.phase, (v) => _set(_draft.copyWith(phase: v))),
-                        slider('Spread across heads', _draft.spread, (v) => _set(_draft.copyWith(spread: v))),
-                        SxMenu<bool>(
-                          items: const {false: 'Rig order', true: 'Around the room'},
-                          value: _draft.around,
-                          onPick: (value) => _set(_draft.copyWith(around: value)),
+                        _phase.wrap(slider('Phase offset', _draft.phase, (v) => _set(_draft.copyWith(phase: v)))),
+                        _spread.wrap(slider('Spread across heads', _draft.spread, (v) => _set(_draft.copyWith(spread: v)))),
+                        _rigOrder.wrap(
+                          SxMenu<bool>(
+                            items: const {false: 'Rig order', true: 'Around the room'},
+                            value: _draft.around,
+                            onPick: (value) => _set(_draft.copyWith(around: value)),
+                          ),
                         ),
-                        MiniButton(
-                          'Mirror right side',
-                          on: _draft.mirror,
-                          onPressed: _working ? null : () => _set(_draft.copyWith(mirror: !_draft.mirror)),
+                        _mirror.wrap(
+                          MiniButton(
+                            'Mirror right side',
+                            on: _draft.mirror,
+                            onPressed: _working ? null : () => _set(_draft.copyWith(mirror: !_draft.mirror)),
+                          ),
                         ),
                       ],
                     );

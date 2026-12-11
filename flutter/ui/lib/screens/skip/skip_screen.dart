@@ -6,6 +6,7 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../drop/drop_card.dart';
 import '../rig/rig_widgets.dart';
+import '../rig/hover.dart';
 import 'music_card.dart';
 
 /// Strobe: which movers the SKIP FLASH button flashes tonight, and the
@@ -184,7 +185,10 @@ class _SkipScreenState extends State<SkipScreen> with ShowWatcher, RigReloads {
             alignment: WrapAlignment.spaceBetween,
             runSpacing: 4,
             children: [
-              Text('Flash order', style: Sx.title),
+              HoverTip(
+                message: 'Shows which heads will flash and in what order after you save.',
+                child: Text('Flash order', style: Sx.title),
+              ),
               Text.rich(
                 TextSpan(
                   style: TextStyle(color: Sx.dim, fontSize: 13),

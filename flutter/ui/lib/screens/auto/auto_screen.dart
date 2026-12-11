@@ -8,6 +8,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
+import '../rig/control_help.dart';
 import 'auto_logic.dart';
 import 'button_picker.dart';
 import 'now_playing.dart';
@@ -25,6 +26,13 @@ typedef _Live = ({AutoStatus? status, DateTime at, bool onTab});
 /// What the screen shows of a status outside the "now playing" lines. A
 /// status that only moves the bar and the time left keeps this the same.
 Object _shape(AutoStatus? s) => (s?.running, s?.lookId, s?.held, s?.target, s?.error);
+
+const _holdTip = ControlTip('Hold / Resume', 'Keep the current look playing. Resume starts its bar count again.');
+const _barTip = ControlTip('Bar 1 now', 'Press on the downbeat to restart the bar count for the current look.');
+const _barsTip = ControlTip('Bars', 'Set how many four-beat bars this look plays before the next change.');
+const _includeTip = ControlTip('In the show', 'Include this look in the rotation. Switch it off to skip the look and keep it saved.');
+const _captureTip = ControlTip("What's playing", 'Copy the buttons currently playing in ShowXpress, excluding the SETUP page.');
+const _orderTip = ControlTip('Order', 'Play enabled looks in list order or shuffle them.');
 
 /// Auto Show: SX Studio presses the user's looks in ShowXpress one after
 /// another, each for a number of bars, while the DJ mixes.
@@ -436,8 +444,11 @@ class _AutoScreenState extends State<AutoScreen> {
             children: [
               const SxHeader(
                 'Auto Show',
+                actions: [
+                  ControlHelp('Auto Show controls', [_holdTip, _barTip, _barsTip, _includeTip, _captureTip, _orderTip]),
+                ],
                 sub:
-                    'SX Studio presses your looks in ShowXpress one after another, each for a number of bars, for the stretches when you are busy mixing. '
+                    'SX Studio plays your looks one after another, each for a number of bars, while you mix. '
                     'A look is a few buttons that play together (a movement, a colour, uplights). Whatever you press yourself on the APC still works on top. '
                     'Tap the BPM to the music and press Bar 1 now on a downbeat to line the changes up.',
               ),
@@ -601,14 +612,15 @@ class _AutoScreenState extends State<AutoScreen> {
               icon: const Icon(Icons.skip_next, size: 18),
               label: const Text('Next look'),
             ),
-            OutlinedButton(
-              style: OutlinedButton.styleFrom(padding: pad),
-              onPressed: () => _cmd(s.held ? AutoCmd.resume : AutoCmd.hold),
-              child: Text(s.held ? 'Resume' : 'Hold'),
+            _holdTip.wrap(
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(padding: pad),
+                onPressed: () => _cmd(s.held ? AutoCmd.resume : AutoCmd.hold),
+                child: Text(s.held ? 'Resume' : 'Hold'),
+              ),
             ),
-            Tooltip(
-              message: 'Press on the first beat of a bar: the bar count starts again from here',
-              child: OutlinedButton(
+            _barTip.wrap(
+              OutlinedButton(
                 style: OutlinedButton.styleFrom(padding: pad),
                 onPressed: () => _cmd(AutoCmd.sync),
                 child: const Text('Bar 1 now'),
@@ -657,7 +669,9 @@ class _AutoScreenState extends State<AutoScreen> {
             ),
           ),
           OutlinedButton(onPressed: _newLook, child: const Text('+ New look')),
-          OutlinedButton.icon(onPressed: _newFromPlaying, icon: const Icon(Icons.download, size: 18), label: const Text("New look from what's playing")),
+          _captureTip.wrap(
+            OutlinedButton.icon(onPressed: _newFromPlaying, icon: const Icon(Icons.download, size: 18), label: const Text("New look from what's playing")),
+          ),
         ],
       ),
       if (looks.isEmpty)
@@ -679,13 +693,15 @@ class _AutoScreenState extends State<AutoScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text('Order', style: Sx.sub),
-            Seg<String>(
-              value: c.order,
-              options: const {'order': 'In order', 'shuffle': 'Shuffle'},
-              onChanged: (v) {
-                c.order = v;
-                _edited();
-              },
+            _orderTip.wrap(
+              Seg<String>(
+                value: c.order,
+                options: const {'order': 'In order', 'shuffle': 'Shuffle'},
+                onChanged: (v) {
+                  c.order = v;
+                  _edited();
+                },
+              ),
             ),
             Text('When I stop', style: Sx.sub),
             _Select<String>(
@@ -795,23 +811,27 @@ class _LookRow extends StatelessWidget {
                     },
                   ),
                 ),
-                _Select<int>(
-                  width: 88,
-                  value: l.bars,
-                  items: {for (final b in bars) b: '$b bar${b > 1 ? 's' : ''}'},
-                  onPick: (v) {
-                    l.bars = v;
-                    s._edited();
-                  },
+                _barsTip.wrap(
+                  _Select<int>(
+                    width: 88,
+                    value: l.bars,
+                    items: {for (final b in bars) b: '$b bar${b > 1 ? 's' : ''}'},
+                    onPick: (v) {
+                      l.bars = v;
+                      s._edited();
+                    },
+                  ),
                 ),
                 Text('≈ ${fmtSeconds(lookSeconds(l, bpm))}', style: Sx.sub),
-                _Check(
-                  'In the show',
-                  value: l.on,
-                  onChanged: (v) {
-                    l.on = v;
-                    s._edited();
-                  },
+                _includeTip.wrap(
+                  _Check(
+                    'In the show',
+                    value: l.on,
+                    onChanged: (v) {
+                      l.on = v;
+                      s._edited();
+                    },
+                  ),
                 ),
                 MiniButton(run ? 'Play now' : 'Try', icon: Icons.play_arrow, onPressed: l.titles.isEmpty ? null : () => s._lookAction('try', i)),
                 Tooltip(message: 'Move up', child: _IconMini(Icons.arrow_upward, i > 0 ? () => s._lookAction('up', i) : null)),
@@ -871,10 +891,7 @@ class _LookRow extends StatelessWidget {
                     },
                   ),
                 MiniButton('+ Button', onPressed: () => s._lookAction('add', i)),
-                Tooltip(
-                  message: 'Use the buttons playing in ShowXpress now',
-                  child: MiniButton("What's playing", icon: Icons.download, onPressed: () => s._lookAction('grab', i)),
-                ),
+                _captureTip.wrap(MiniButton("What's playing", icon: Icons.download, onPressed: () => s._lookAction('grab', i))),
               ],
             ),
           ],

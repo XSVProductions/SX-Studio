@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 
 /// Speed Faders: which master speed fader each live button follows.
 ///
@@ -178,7 +179,10 @@ class _SpeedScreenState extends State<SpeedScreen> with ShowWatcher {
                 GroupLabel(
                   buttons.first.pageName,
                   count: buttons.length,
-                  trailing: _FaderMenu(names: names, hint: 'Set all on this page', onPick: (k) => _pick(buttons, k)),
+                  trailing: HoverTip(
+                    message: 'Assign one fader to all buttons shown in this page group.',
+                    child: _FaderMenu(names: names, hint: 'Set all on this page', onPick: (k) => _pick(buttons, k)),
+                  ),
                 ),
                 for (final b in buttons) _row(names, b),
               ],

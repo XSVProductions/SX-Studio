@@ -6,6 +6,7 @@ import '../../theme.dart';
 import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
 import '../health/issue_row.dart';
+import '../rig/control_help.dart';
 import '../settings/settings_bits.dart' show whenText;
 
 /// Pre-show Check: the show, the gear and the laptop in one look, plus lines
@@ -74,6 +75,9 @@ PreItem? driveLine(DriveInfo? g, {DateTime? now}) {
     fix: const PreFix(key: 'gsync', label: 'Sync now'),
   );
 }
+
+const _checkTip = ControlTip('Check again', 'Read the current show, devices and computer settings again.');
+const _syncTip = ControlTip('Sync to Google Drive', 'Back up the current ShowXpress show to the Google Drive folder on this laptop.');
 
 class _PreScreenState extends State<PreScreen> with ShowWatcher {
   List<PreItem>? _items;
@@ -173,8 +177,8 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
       bar: SaveBar(
         hint: _at == null || items == null ? '' : 'Checked at ${_time(_at!)}. Checking changes nothing; a fix button changes only what it says.',
         actions: [
-          FilledButton(onPressed: _loading ? null : _load, child: const Text('Check again')),
-          if (!app.standalone) OutlinedButton(onPressed: _drive?.found ?? false ? _sync : null, child: const Text('Sync to Google Drive')),
+          _checkTip.wrap(FilledButton(onPressed: _loading ? null : _load, child: const Text('Check again'))),
+          if (!app.standalone) _syncTip.wrap(OutlinedButton(onPressed: _drive?.found ?? false ? _sync : null, child: const Text('Sync to Google Drive'))),
         ],
       ),
       children: [
@@ -182,8 +186,11 @@ class _PreScreenState extends State<PreScreen> with ShowWatcher {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SxHeader(
+              SxHeader(
                 'Pre-show check',
+                actions: [
+                  ControlHelp('Pre-show controls', [_checkTip, if (!app.standalone) _syncTip]),
+                ],
                 sub: 'One look before the guests arrive: the show, your gear, the laptop and what this computer can check. Checking changes nothing.',
               ),
               Padding(

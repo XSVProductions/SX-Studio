@@ -5,6 +5,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
+import '../rig/control_help.dart';
 import '../rig/rig_widgets.dart';
 import '../rig/room_grid.dart';
 import 'load_in_card.dart';
@@ -19,6 +20,12 @@ class RtScreen extends StatefulWidget {
   @override
   State<RtScreen> createState() => _RtScreenState();
 }
+
+const _rigId = ControlTip('RIG ID', 'Gives each 140 mover a distinct look so you can match it to its spot on the rig.');
+const _extraTowers = ControlTip('Extra towers', 'Adds the middle tower positions for the front and back rows.');
+const _unhung = ControlTip('Not hung', 'Clears this head from its assigned spot so you can leave it out or place it elsewhere.');
+const _saveMap = ControlTip('Save to 2D view', 'Save the head positions for the 2D view.');
+const _syncRig = ControlTip('Also update the rig and strobe', 'Use the placed heads as tonight\'s hung rig and update the chase and SKIP FLASH steps.');
 
 class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   RtPreview? _data;
@@ -174,20 +181,22 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
             child: const Text('New event'),
           ),
           TextButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
-          FilledButton(
-            onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
-                ? () => runSave(
-                    context,
-                    () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
-                    what: 'rt',
-                    busy: 'Saving the 2D view.',
-                    after: () async {
-                      await load();
-                      app.showEdited();
-                    },
-                  )
-                : null,
-            child: const Text('Save to 2D view'),
+          _saveMap.wrap(
+            FilledButton(
+              onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
+                  ? () => runSave(
+                      context,
+                      () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
+                      what: 'rt',
+                      busy: 'Saving the 2D view.',
+                      after: () async {
+                        await load();
+                        app.showEdited();
+                      },
+                    )
+                  : null,
+              child: const Text('Save to 2D view'),
+            ),
           ),
         ],
       ),
@@ -198,6 +207,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
             children: [
               RigHeader(
                 'Rig test: which mover is where',
+                help: const ControlHelp('Rig Test controls', [_rigId, _extraTowers, _unhung, _saveMap, _syncRig]),
                 dirty: d == null ? null : dirty,
                 onRefresh: load,
                 subText: Text.rich(
@@ -229,7 +239,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 tab: 'rt',
                 margin: EdgeInsets.only(top: 12),
                 sets: [
-                  RemoteSet('RIG ID', ['RIG ID']),
+                  RemoteSet('RIG ID', ['RIG ID'], tip: _rigId),
                 ],
               ),
               ErrorBox(_error),
@@ -252,8 +262,10 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                   runSpacing: 6,
                   spacing: 12,
                   children: [
-                    _Check('Bigger event: 2 extra towers (top middle and bottom middle)', _extra, (v) => _edit(() => _extra = v)),
-                    _Check("Also update Tonight's Rig and Strobe (heads not on a truss or the grid = not hung)", _rig, (v) => setState(() => _rig = v)),
+                    _extraTowers.wrap(_Check('Bigger event: 2 extra towers (top middle and bottom middle)', _extra, (v) => _edit(() => _extra = v))),
+                    _syncRig.wrap(
+                      _Check("Also update Tonight's Rig and Strobe (heads not on a truss or the grid = not hung)", _rig, (v) => setState(() => _rig = v)),
+                    ),
                   ],
                 ),
                 if (d.saved case final s? when s.isNotEmpty)
@@ -375,7 +387,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                       : '#${sel.num} (${sel.lookText}) picked. Tap the grid where it hangs.',
                   style: TextStyle(color: Sx.text, fontSize: 13),
                 ),
-                if (hung.contains(sel.id)) MiniButton('Not hung', onPressed: () => _unhang(sel.id)),
+                if (hung.contains(sel.id)) _unhung.wrap(MiniButton('Not hung', onPressed: () => _unhang(sel.id))),
                 MiniButton('Done', onPressed: () => setState(() => _sel = null)),
               ],
             )

@@ -7,6 +7,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import 'color_wheel.dart';
 import 'on_the_lights.dart';
 
@@ -396,7 +397,10 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Text('Brightness  $_bright%', style: TextStyle(fontSize: 12.5, color: Sx.dim)),
+                HoverTip(
+                  message: 'Changes the brightness of the colour you are choosing.',
+                  child: Text('Brightness  $_bright%', style: TextStyle(fontSize: 12.5, color: Sx.dim)),
+                ),
                 Slider(min: 10, max: 100, value: _bright.toDouble().clamp(10, 100), onChanged: _brightness),
                 Text('Tap or drag on the wheel. The uplights get exactly this colour, the movers only have their wheel colours.', style: Sx.sub),
               ],
@@ -514,10 +518,13 @@ class _ColorScreenState extends State<ColorScreen> with ShowWatcher {
           ),
         const SizedBox(height: 12),
         if (!_lights.on)
-          OutlinedButton.icon(
-            onPressed: _lights.busy.isEmpty ? _lightsOn : null,
-            icon: const Icon(Icons.lightbulb_outline, size: 17),
-            label: const Text('Show it on the lights'),
+          HoverTip(
+            message: 'Preview this colour on the rig before saving.',
+            child: OutlinedButton.icon(
+              onPressed: _lights.busy.isEmpty ? _lightsOn : null,
+              icon: const Icon(Icons.lightbulb_outline, size: 17),
+              label: const Text('Show it on the lights'),
+            ),
           )
         else
           _LiveBox(_lights),

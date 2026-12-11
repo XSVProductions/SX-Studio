@@ -7,6 +7,7 @@ import '../../app_state.dart';
 import '../../quit_guard.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import 'settings_bits.dart';
 import 'settings_model.dart';
 
@@ -126,10 +127,13 @@ class _UpdateCardState extends State<UpdateCard> {
               ],
             ),
             const SizedBox(height: 10),
-            LinkCheck(
-              'Check for a new version when SX Studio opens',
-              value: m.settings.autoUpd,
-              onChanged: (v) => m.save(SettingsChange(autoUpd: v)),
+            HoverTip(
+              message: 'Looks for an update at startup so you can choose when to install one.',
+              child: LinkCheck(
+                'Check for a new version when SX Studio opens',
+                value: m.settings.autoUpd,
+                onChanged: (v) => m.save(SettingsChange(autoUpd: v)),
+              ),
             ),
           ],
         ),

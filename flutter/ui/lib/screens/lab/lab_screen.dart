@@ -206,7 +206,25 @@ class _LabScreenState extends State<LabScreen> {
       _load();
     } else {
       unawaited(_loadSafety());
+      unawaited(_refreshBoard());
       _pollNow();
+    }
+  }
+
+  /// Coming back to the tab picks up buttons added or renamed in the show
+  /// meanwhile, without the Loading screen. Only while stopped and not
+  /// editing the layout: a running player keeps the board it started with.
+  Future<void> _refreshBoard() async {
+    if (_running || _arranging || widget.fixture != null) return;
+    try {
+      final next = await _client.lab();
+      if (!mounted || _running || _arranging) return;
+      setState(() {
+        _board = next;
+        _boardError = '';
+      });
+    } on ApiException {
+      // Keep the board on screen; Reload the show says what is wrong.
     }
   }
 

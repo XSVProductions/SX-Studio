@@ -376,14 +376,17 @@ class _TabBar extends StatelessWidget {
           if (shown.where((t) => t.group == g).toList() case final inGroup when inGroup.isNotEmpty)
             // A group with one tab left (the others hidden in Settings) is a plain button.
             if (inGroup.length == 1)
-              SegButton(
-                on: app.tab == inGroup.single.id,
-                onTap: () => app.go(inGroup.single.id),
-                padding: pad,
-                amberIndicator: amber,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [Text(m.nameOf(inGroup.single)), if (app.dirtyTabs.contains(inGroup.single.id)) const _UnsavedDot()],
+              _Reveal(
+                active: phone && app.tab == inGroup.single.id,
+                child: SegButton(
+                  on: app.tab == inGroup.single.id,
+                  onTap: () => app.go(inGroup.single.id),
+                  padding: pad,
+                  amberIndicator: amber,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [Text(m.nameOf(inGroup.single)), if (app.dirtyTabs.contains(inGroup.single.id)) const _UnsavedDot()],
+                  ),
                 ),
               )
             else
@@ -406,21 +409,24 @@ class _TabBar extends StatelessWidget {
                 ],
                 builder: (context, menu, _) {
                   final current = tabs.where((t) => t.group == g && t.id == app.tab).firstOrNull;
-                  return SegButton(
-                    on: current != null,
-                    onTap: () => menu.isOpen ? menu.close() : menu.open(),
-                    padding: pad,
-                    amberIndicator: amber,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // A phone has no room for both, so it shows the tab's name only.
-                        if (current == null || !phone) Text(g.title, style: current == null ? null : TextStyle(color: Sx.dim)),
-                        if (current != null && !phone) Text('  ·  ', style: TextStyle(color: Sx.mute)),
-                        if (current != null) Text(m.nameOf(current)),
-                        if (inGroup.any((t) => app.dirtyTabs.contains(t.id))) const _UnsavedDot(),
-                        Icon(Icons.arrow_drop_down, size: 16, color: Sx.mute),
-                      ],
+                  return _Reveal(
+                    active: phone && current != null,
+                    child: SegButton(
+                      on: current != null,
+                      onTap: () => menu.isOpen ? menu.close() : menu.open(),
+                      padding: pad,
+                      amberIndicator: amber,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // A phone has no room for both, so it shows the tab's name only.
+                          if (current == null || !phone) Text(g.title, style: current == null ? null : TextStyle(color: Sx.dim)),
+                          if (current != null && !phone) Text('  ·  ', style: TextStyle(color: Sx.mute)),
+                          if (current != null) Text(m.nameOf(current)),
+                          if (inGroup.any((t) => app.dirtyTabs.contains(t.id))) const _UnsavedDot(),
+                          Icon(Icons.arrow_drop_down, size: 16, color: Sx.mute),
+                        ],
+                      ),
                     ),
                   );
                 },
@@ -445,4 +451,40 @@ class _UnsavedDot extends StatelessWidget {
       decoration: BoxDecoration(color: Sx.amber, shape: BoxShape.circle),
     ),
   );
+}
+
+/// Scrolls its child into view when it becomes [active]: on a phone the
+/// menu strip scrolls sideways, and the tab on show must not sit off screen.
+class _Reveal extends StatefulWidget {
+  const _Reveal({required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  State<_Reveal> createState() => _RevealState();
+}
+
+class _RevealState extends State<_Reveal> {
+  @override
+  void initState() {
+    super.initState();
+    _show();
+  }
+
+  @override
+  void didUpdateWidget(_Reveal old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) _show();
+  }
+
+  void _show() {
+    if (!widget.active) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Scrollable.ensureVisible(context, alignment: .5, duration: const Duration(milliseconds: 200));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

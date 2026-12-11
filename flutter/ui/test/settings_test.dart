@@ -1,12 +1,16 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/app_state.dart';
 import 'package:sx_studio/screens/pair/pair_screen.dart';
+import 'package:sx_studio/screens/rig/control_help.dart';
+import 'package:sx_studio/screens/rig/hover.dart';
 import 'package:sx_studio/screens/settings/settings_screen.dart';
 import 'package:sx_studio/screens/settings/settings_model.dart';
 import 'package:sx_studio/tabs.dart';
@@ -115,7 +119,7 @@ class _Engine {
   }
 }
 
-Future<AppState> _pump(WidgetTester tester, _Engine engine, {double width = 1200}) async {
+Future<AppState> _pump(WidgetTester tester, _Engine engine, {double width = 1200, Widget? probe}) async {
   tester.view.physicalSize = Size(width, 3200);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -126,7 +130,19 @@ Future<AppState> _pump(WidgetTester tester, _Engine engine, {double width = 1200
       state: app,
       child: MaterialApp(
         theme: sxTheme(),
-        home: const Scaffold(body: SettingsScreen()),
+        builder: (context, child) => ValueListenableBuilder(
+          valueListenable: app.showTooltips,
+          builder: (context, show, child) => TooltipVisibility(visible: show, child: child!),
+          child: child,
+        ),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              const SettingsScreen(),
+              if (probe != null) Positioned(top: 0, right: 0, child: probe),
+            ],
+          ),
+        ),
       ),
     ),
   );
@@ -145,6 +161,60 @@ void _test(String name, Future<void> Function(WidgetTester tester) body) => test
 final _apps = <AppState>[];
 
 void main() {
+  _test('Show tooltips controls hover and touch and keeps help and the saved choice', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    const hint = 'A test explanation.';
+    final app = await _pump(
+      t,
+      _Engine(),
+      probe: const Row(
+        children: [
+          HoverTip(message: hint, child: Text('Test control')),
+          ControlHelp('Test help', [ControlTip('Test control', hint)], key: ValueKey('test-help')),
+        ],
+      ),
+    );
+    final probe = find.text('Test control');
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(probe));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text(hint), findsOneWidget);
+
+    await t.tap(find.text('Show tooltips'));
+    await t.pumpAndSettle();
+    expect(app.showTooltips.value, isFalse);
+    expect(find.text(hint), findsNothing);
+    await mouse.moveTo(Offset.zero);
+    await mouse.moveTo(t.getCenter(probe));
+    await t.pump(const Duration(milliseconds: 400));
+    final finger = await t.startGesture(t.getCenter(probe));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text(hint), findsNothing);
+    await finger.up();
+
+    await t.tap(find.byKey(const ValueKey('test-help')));
+    await t.pumpAndSettle();
+    expect(find.text(hint), findsOneWidget);
+    await t.tap(find.text('Got it'));
+    await t.pumpAndSettle();
+
+    final reopened = AppState(_Engine().client());
+    try {
+      await t.pump();
+      expect(reopened.showTooltips.value, isFalse);
+    } finally {
+      reopened.dispose();
+    }
+    await t.tap(find.text('Show tooltips'));
+    await t.pumpAndSettle();
+    final held = await t.startGesture(t.getCenter(probe));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(find.text(hint), findsOneWidget);
+    await held.up();
+  });
+
   _test('the laptop sees every section, a phone only the shared ones', (tester) async {
     await _pump(tester, _Engine());
     for (final t in ['Tabs', 'Google Drive', 'Phone & iPad', 'ShowXpress', 'DMX output', 'Updates']) {

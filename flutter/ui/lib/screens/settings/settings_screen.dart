@@ -5,6 +5,7 @@ import '../../app_state.dart';
 import '../../tabs.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'compare_card.dart';
 import 'config_card.dart';
 import 'dmx_output_card.dart';
@@ -66,7 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 4),
                 Text(
                   m.loaded
-                      ? 'The theme is set on each device. Tabs are saved for each workspace and shared with paired devices.'
+                      ? 'Theme and tooltips are set on each device. Tabs are saved for each workspace and shared with paired devices.'
                       : m.error.isEmpty
                       ? 'Reading the settings.'
                       : '',
@@ -90,6 +91,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   options: const {ThemeMode.dark: 'Dark', ThemeMode.light: 'Light', ThemeMode.system: 'Same as this device'},
                   onChanged: app.setThemeMode,
                 ),
+                const SizedBox(height: 12),
+                ValueListenableBuilder(
+                  valueListenable: app.showTooltips,
+                  builder: (context, show, _) => SxLabeledSwitch('Show tooltips', value: show, onChanged: app.setShowTooltips),
+                ),
+                Text('Show short hints when you hover or hold on supported controls. Help buttons always open.', style: Sx.sub),
               ],
             ),
           ),
@@ -327,6 +334,8 @@ class _SxCard extends StatefulWidget {
   State<_SxCard> createState() => _SxCardState();
 }
 
+const _reopenQueue = ControlTip('Open ShowXpress again', 'Reopens ShowXpress after the queued edits finish applying.');
+
 class _SxCardState extends State<_SxCard> {
   var _show = '';
   var _error = '';
@@ -348,13 +357,16 @@ class _SxCardState extends State<_SxCard> {
         children: [
           const SetTitle('ShowXpress'),
           const SizedBox(height: 10),
-          LinkCheck(
-            'After queued changes are done, open ShowXpress again',
-            value: widget.m.settings.reopen,
-            onChanged: (v) async {
-              final err = await widget.m.save(SettingsChange(reopen: v));
-              if (mounted) setState(() => _error = err);
-            },
+          _reopenQueue.wrap(
+            LinkCheck(
+              'After queued changes are done, open ShowXpress again',
+              value: widget.m.settings.reopen,
+              onChanged: (v) async {
+                final err = await widget.m.save(SettingsChange(reopen: v));
+                if (mounted) setState(() => _error = err);
+              },
+            ),
+            touch: true,
           ),
           const SizedBox(height: 12),
           Wrap(

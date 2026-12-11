@@ -230,7 +230,12 @@ class RigHeader extends StatelessWidget {
         children: [
           text,
           const SizedBox(height: 10),
-          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), ?help, if (onRefresh != null) refresh]),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [if (dirty != null) StateTag(dirty!), ?help, if (onRefresh != null) refresh],
+          ),
         ],
       );
     }

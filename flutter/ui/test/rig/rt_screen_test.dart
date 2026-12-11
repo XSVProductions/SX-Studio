@@ -38,6 +38,21 @@ Future<void> _place(WidgetTester tester, int spot, int num) async {
 }
 
 void main() {
+  testWidgets('the 390 px footer uses a compact label and still reviews the map', (tester) async {
+    final engine = _engine();
+    engine.gets['/api/rt']!['assign'] = {'tl-l': '1'};
+    final app = await pumpScreen(tester, engine, 'rt', RtScreen.new);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    final review = find.widgetWithText(FilledButton, 'Review map');
+    expect(review, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tap(tester, review);
+    expect(find.text('Review map changes'), findsOneWidget);
+    expect(engine.posts, isEmpty);
+    await finish(tester, app);
+  });
+
   testWidgets('Studio shows placement alternatives and skips reading a legacy map', (tester) async {
     final engine = _engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio', path: 'show.sxshow');
     final app = await pumpScreen(tester, engine, 'rt', RtScreen.new);

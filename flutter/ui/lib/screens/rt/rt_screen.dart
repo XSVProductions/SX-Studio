@@ -229,7 +229,8 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 _saveMap.wrap(
                   FilledButton(
                     onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty) ? () => _reviewMap(placed, free) : null,
-                    child: const Text('Review map changes'),
+                    style: sxPhone(context) ? FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)) : null,
+                    child: Text(sxPhone(context) ? 'Review map' : 'Review map changes'),
                   ),
                 ),
               ],

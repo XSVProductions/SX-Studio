@@ -1,6 +1,7 @@
 import 'package:sx_api/sx_api.dart';
 
 import '../../player/player_links.dart';
+import '../../player/sx_show_rig.dart';
 import '../../show/change_history.dart';
 import '../../show/file_edits.dart';
 import '../../show/show_env.dart';
@@ -100,6 +101,8 @@ void registerSceneRoutes(Engine e) {
     if (!_sceneRx.hasMatch(f)) throw ToolError('Unknown scene.');
     return sceneOpen(e.show(), f, backupBase: sceneBackupBase(e.settingsFolder));
   });
+
+  e.api.get('/api/scene/view2d', (req) => sxView2dHeads(e.show()));
 
   e.api.get('/api/scene/backups', (req) {
     final f = req.query['f'] ?? '';

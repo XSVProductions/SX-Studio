@@ -4,7 +4,13 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'settings_bits.dart';
+
+const _playCopy = ControlTip('Play from the show file', 'Plays from the SX Studio copy made from the ShowXpress files.');
+const _masterCopy = ControlTip('Master copy', 'Makes the SX Studio show file the main copy. SX Studio saves edits to both copies.');
+const _keepCopy = ControlTip('Keep the changes', 'Accept the edits made outside SX Studio into the main copy.');
+const _restoreCopy = ControlTip('Put the copy back', 'Review which changed ShowXpress files to replace with the saved copy.');
 
 /// Settings > Show file: lets the SX Player play from SX Studio's own copy
 /// of the show (an .sxshow, read from the ShowXpress files) instead of the
@@ -176,6 +182,9 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
         children: [
           const SxHeader(
             'Show file',
+            actions: [
+              ControlHelp('Show file controls', [_playCopy, _masterCopy, _keepCopy, _restoreCopy]),
+            ],
             sub:
                 "SX Studio keeps its own copy of the show, read from the ShowXpress files, and the SX Player plays from it. "
                 "It is made again by itself when one of them changes, unless it is the master copy.",
@@ -188,7 +197,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
             ),
           if (i != null) ...[
             const SizedBox(height: 10),
-            LinkCheck('Play the SX Player from the show file', value: i.play, onChanged: _busy ? null : (v) => _run((c) => c.showFileSave(v))),
+            _playCopy.wrap(LinkCheck('Play the SX Player from the show file', value: i.play, onChanged: _busy ? null : (v) => _run((c) => c.showFileSave(v)))),
             _line(i.play ? 'On, the default. Turn it off to play from the ShowXpress files instead.' : 'Off. The SX Player plays from the ShowXpress files.'),
             _line(
               i.built.isEmpty
@@ -198,7 +207,7 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
                         '${i.stale && !i.master ? ' A ShowXpress file changed since, so it is made again when the player starts.' : ''}',
             ),
             const SizedBox(height: 10),
-            LinkCheck('Keep the show in the show file (master copy)', value: i.master, onChanged: _busy ? null : _master),
+            _masterCopy.wrap(LinkCheck('Keep the show in the show file (master copy)', value: i.master, onChanged: _busy ? null : _master)),
             _line(
               i.master
                   ? "On. The show file in the show folder is the show. SX Studio's saves go into it and into the ShowXpress files."
@@ -226,8 +235,8 @@ class _ShowFileCardState extends State<ShowFileCard> with ShowWatcher {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        MiniButton('Keep the changes', icon: Icons.check, onPressed: _busy ? null : () => _run((c) => c.showFileKeep())),
-                        MiniButton('Put the copy back', icon: Icons.undo, onPressed: _busy ? null : () => _putBack()),
+                        _keepCopy.wrap(MiniButton('Keep the changes', icon: Icons.check, onPressed: _busy ? null : () => _run((c) => c.showFileKeep()))),
+                        _restoreCopy.wrap(MiniButton('Put the copy back', icon: Icons.undo, onPressed: _busy ? null : () => _putBack())),
                       ],
                     ),
                   ],

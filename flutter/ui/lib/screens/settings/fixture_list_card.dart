@@ -4,8 +4,13 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'fixture_library_picker.dart';
 import 'settings_bits.dart';
+
+const _fixtureAddress = ControlTip('Address', 'Change the starting DMX address for this fixture.');
+const _fixtureRemove = ControlTip('Take out', 'Remove this fixture from the patch.');
+const _fixtureAdd = ControlTip('Add from library', 'Choose a fixture profile and a DMX address to patch it into this show.');
 
 /// Settings > Fixture list: the show's fixtures.ini, kept in SX Studio. Move
 /// a fixture to another address, add one more of a model, or take one out,
@@ -94,6 +99,7 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
               ],
             ),
           ),
+          const ControlHelp('Fixture list controls', [_fixtureAdd, _fixtureAddress, _fixtureRemove]),
           const SizedBox(width: 10),
           MiniButton('Read again', icon: Icons.refresh, onPressed: off ? null : () => m.run((c) => c.fixtureList())),
         ],
@@ -123,7 +129,7 @@ SxListCard fixtureListCard(BuildContext context, FixtureListModel m) {
               ),
             ),
             MiniButton('Add one', icon: Icons.add, onPressed: off || m.model == null ? null : () => _add(context, m, m.model!)),
-            MiniButton('Add from library', icon: Icons.library_add_outlined, onPressed: off ? null : () => _fromLibrary(context, m)),
+            _fixtureAdd.wrap(MiniButton('Add from library', icon: Icons.library_add_outlined, onPressed: off ? null : () => _fromLibrary(context, m))),
           ],
         ),
         const SizedBox(height: 12),
@@ -171,8 +177,8 @@ Widget _row(BuildContext context, FixtureListModel m, FixtureRow f) => Container
       Wrap(
         spacing: 6,
         children: [
-          MiniButton('Address', icon: Icons.tag, onPressed: m.busy ? null : () => _move(context, m, f)),
-          MiniButton('Take out', icon: Icons.delete_outline, onPressed: m.busy ? null : () => _remove(context, m, f)),
+          _fixtureAddress.wrap(MiniButton('Address', icon: Icons.tag, onPressed: m.busy ? null : () => _move(context, m, f))),
+          _fixtureRemove.wrap(MiniButton('Take out', icon: Icons.delete_outline, onPressed: m.busy ? null : () => _remove(context, m, f))),
         ],
       ),
     ],

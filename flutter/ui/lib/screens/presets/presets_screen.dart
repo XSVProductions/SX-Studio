@@ -9,6 +9,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../scene/show_history.dart';
+import '../rig/control_help.dart';
 import 'scene_link_review.dart';
 
 /// Named colour, position and beam presets shared by cues and drop looks.
@@ -18,6 +19,15 @@ class PresetsScreen extends StatefulWidget {
   @override
   State<PresetsScreen> createState() => _PresetsScreenState();
 }
+
+const _presetHistory = ControlTip('Change history', 'See earlier preset changes and restore a saved version.');
+const _starterPresets = ControlTip('Add starter presets', 'Add the starter colours available for this rig to the preset library.');
+const _previewPreset = ControlTip('Live preview', 'Show this preset on the SX Player output while you edit it.');
+const _takePreset = ControlTip('Take from playing', 'Copy the current pan and tilt from the running SX Player for these movers.');
+const _fromScene = ControlTip('From scene', 'Copy the movers\' positions from a saved scene into this preset.');
+const _aimPreset = ControlTip('Aim at a floor point', 'Calculate positions for these movers from a point you pick in the saved venue.');
+const _reaimPreset = ControlTip('Re-aim for this venue', 'Recalculate the mover positions for the saved target in the current venue.');
+const _linkPreset = ControlTip('Link ShowXpress scenes', 'Choose scenes to update when this preset is saved.');
 
 class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsScreen> {
   late final _app = AppScope.read(context);
@@ -313,7 +323,21 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SxHeader('Presets', sub: 'Change a preset once and every cue, hotkey and drop look that uses it follows.'),
+              SxHeader(
+                'Presets',
+                sub: 'Change a preset once and every cue, hotkey and drop look that uses it follows.',
+                actions: [
+                  ControlHelp('Preset controls', [
+                    _presetHistory,
+                    if (book?.starters.isNotEmpty ?? false) _starterPresets,
+                    if (_app.workspace?.mode != WorkspaceMode.showXpress) ...[_previewPreset, _takePreset],
+                    if (!_app.standalone) _linkPreset,
+                    _fromScene,
+                    _aimPreset,
+                    _reaimPreset,
+                  ]),
+                ],
+              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -329,8 +353,8 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
                     },
                   ),
                   MiniButton('Reload', onPressed: _busy ? null : _load),
-                  MiniButton('Change history', onPressed: _busy ? null : _history),
-                  if (book != null && book.starters.isNotEmpty) MiniButton('Add starter presets', onPressed: _busy ? null : _starters),
+                  _presetHistory.wrap(MiniButton('Change history', onPressed: _busy ? null : _history)),
+                  if (book != null && book.starters.isNotEmpty) _starterPresets.wrap(MiniButton('Add starter presets', onPressed: _busy ? null : _starters)),
                 ],
               ),
               ErrorBox(_error),
@@ -508,7 +532,10 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
       children: [
         SxHeader(
           '${presetKinds[draft.kind]} preset',
-          actions: [if (_app.workspace?.mode != WorkspaceMode.showXpress) SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())],
+          actions: [
+            if (_app.workspace?.mode != WorkspaceMode.showXpress)
+              _previewPreset.wrap(SxLabeledSwitch('Live preview', value: _preview, onChanged: (_) => _togglePreview())),
+          ],
         ),
         if (draft.builtIn) ...[
           Text(draft.name, style: Sx.title),
@@ -538,10 +565,11 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
               spacing: 8,
               runSpacing: 6,
               children: [
-                if (_app.workspace?.mode != WorkspaceMode.showXpress) MiniButton('Take from playing', onPressed: _busy ? null : () => _take(draft)),
-                MiniButton('From scene', onPressed: _busy || _editor.scenes.isEmpty ? null : () => setState(() => _pickScene = !_pickScene)),
-                MiniButton('Aim at a floor point', onPressed: _busy ? null : () => _aim(draft)),
-                if (draft.target != null) MiniButton('Re-aim for this venue', onPressed: _busy ? null : () => _aim(draft, again: true)),
+                if (_app.workspace?.mode != WorkspaceMode.showXpress)
+                  _takePreset.wrap(MiniButton('Take from playing', onPressed: _busy ? null : () => _take(draft))),
+                _fromScene.wrap(MiniButton('From scene', onPressed: _busy || _editor.scenes.isEmpty ? null : () => setState(() => _pickScene = !_pickScene))),
+                _aimPreset.wrap(MiniButton('Aim at a floor point', onPressed: _busy ? null : () => _aim(draft))),
+                if (draft.target != null) _reaimPreset.wrap(MiniButton('Re-aim for this venue', onPressed: _busy ? null : () => _aim(draft, again: true))),
               ],
             ),
             if (_pickScene)
@@ -592,7 +620,9 @@ class _PresetsScreenState extends State<PresetsScreen> with ShowWatcher<PresetsS
       children: [
         Align(
           alignment: Alignment.centerLeft,
-          child: MiniButton(_showLinks ? 'Hide scene links' : 'Link ShowXpress scenes', onPressed: () => setState(() => _showLinks = !_showLinks)),
+          child: _linkPreset.wrap(
+            MiniButton(_showLinks ? 'Hide scene links' : 'Link ShowXpress scenes', onPressed: () => setState(() => _showLinks = !_showLinks)),
+          ),
         ),
         if (_showLinks) ...[
           const SizedBox(height: 7),

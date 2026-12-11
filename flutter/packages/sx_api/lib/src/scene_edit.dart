@@ -78,6 +78,39 @@ class SceneHead {
   Json toJson() => {'id': id, 'name': name, 'model': model, 'addr': addr};
 }
 
+/// A fixture as ShowXpress's 2D view places it, for the 2D head picker.
+/// [x] and [y] are the icon's top-left corner in the view, or null when the
+/// head has no icon there or the view hides it (a head not hung tonight).
+class SceneView2dHead {
+  const SceneView2dHead({required this.id, required this.name, required this.model, this.x, this.y});
+
+  factory SceneView2dHead.fromJson(Json j) =>
+      SceneView2dHead(id: j.str('id'), name: j.str('name'), model: j.str('model'), x: j.integerOrNull('x'), y: j.integerOrNull('y'));
+
+  final String id;
+  final String name;
+  final String model;
+  final int? x;
+  final int? y;
+
+  bool get placed => x != null && y != null;
+
+  Json toJson() => {'id': id, 'name': name, 'model': model, 'x': ?x, 'y': ?y};
+}
+
+/// Every fixture of the show with its place in the 2D view. GET `/api/scene/view2d`.
+class SceneView2d {
+  const SceneView2d({required this.heads});
+
+  factory SceneView2d.fromJson(Json j) => SceneView2d(heads: j.list('heads', SceneView2dHead.fromJson));
+
+  final List<SceneView2dHead> heads;
+
+  Json toJson() => {
+    'heads': [for (final h in heads) h.toJson()],
+  };
+}
+
 /// A channel name as ShowXpress wrote it in the show's scenes.
 class SceneChannelName {
   const SceneChannelName({required this.ix, required this.name});
@@ -479,6 +512,9 @@ extension SceneEditApi on SxClient {
   Future<SceneList> scenes() => get('/api/scenes', SceneList.fromJson);
 
   Future<SceneOpen> scene(String file) => get('/api/scene', SceneOpen.fromJson, query: {'f': file});
+
+  /// Where each head sits in ShowXpress's 2D view.
+  Future<SceneView2d> sceneView2d() => get('/api/scene/view2d', SceneView2d.fromJson);
 
   Future<Json> sceneImpact(String file) => get('/api/scene/impact', (json) => json, query: {'f': file});
 

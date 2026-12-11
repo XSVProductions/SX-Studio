@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
 
+import 'page_store.dart';
 import 'tabs.dart';
 import 'theme_store.dart';
 import 'widgets/result_card.dart';
@@ -20,6 +22,7 @@ Future<ThemeMode> loadThemeMode() async => switch (await readThemeChoice()) {
 /// status the app polls from the engine.
 class AppState extends ChangeNotifier {
   AppState(this.client, {String tab = 'home', this.themeMode = ThemeMode.dark}) : tab = knownTab(tab) ? tab : 'home' {
+    unawaited(_loadTooltips());
     _poll();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
   }
@@ -132,6 +135,35 @@ class AppState extends ChangeNotifier {
         ThemeMode.dark => 'dark',
       }),
     );
+  }
+
+  static const _tooltipsKey = 'sxh_tooltips';
+  final _showTooltips = ValueNotifier(true);
+  late final Future<PageStore?> _tooltipStore = _openTooltipStore();
+  var _tooltipsChanged = false;
+
+  /// Whether this device shows hover and touch tooltips.
+  ValueListenable<bool> get showTooltips => _showTooltips;
+
+  Future<PageStore?> _openTooltipStore() async {
+    try {
+      return await openPageStore();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadTooltips() async {
+    final store = await _tooltipStore;
+    if (!_gone && !_tooltipsChanged) _showTooltips.value = store?.get(_tooltipsKey) != 'off';
+  }
+
+  /// Changes tooltip visibility now and saves the choice for this device.
+  void setShowTooltips(bool show) {
+    _tooltipsChanged = true;
+    _showTooltips.value = show;
+    if (!show) Tooltip.dismissAllToolTips();
+    unawaited(_tooltipStore.then((store) => store?.set(_tooltipsKey, show ? 'on' : 'off')));
   }
 
   /// Shows tab [id]. Hides the last save's result, as the old `setTab` did.
@@ -270,6 +302,7 @@ class AppState extends ChangeNotifier {
     _gone = true;
     _timer.cancel();
     polled.dispose();
+    _showTooltips.dispose();
     super.dispose();
   }
 }

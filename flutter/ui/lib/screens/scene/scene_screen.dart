@@ -6,6 +6,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../sx_control.dart';
 import '../../theme.dart';
+import '../../widgets/head_map.dart';
 import '../../widgets/sx_widgets.dart';
 import 'scene_grid.dart';
 import 'scene_impact.dart';
@@ -40,6 +41,11 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   var _selVer = 0;
   var _mo = '';
   var _backups = <SceneBackup>[];
+
+  /// Where each head sits in ShowXpress's 2D view, for the 2D head picker.
+  /// Null until it loads, or when the show has none.
+  SceneView2d? _view2d;
+  var _view2dAsk = 0;
 
   ScenePreview? _pv;
 
@@ -169,6 +175,12 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       _backups = [];
       if (was) {
         _cur = _cur.clamp(0, w.steps.isEmpty ? 0 : w.steps.length - 1);
+        // A head the scene lost (a revert, an edit in ShowXpress) can't stay picked.
+        _sel = {
+          for (final id in _sel)
+            if (w.byId.containsKey(id)) id,
+        };
+        if (!w.heads.any((h) => h.model == _mo)) _mo = _sel.isEmpty && w.heads.isNotEmpty ? w.heads.first.model : _mo;
       } else {
         _cur = 0;
         _sel = {};
@@ -182,6 +194,22 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     });
     _markDirty();
     unawaited(_loadBackups());
+    unawaited(_loadView2d());
+  }
+
+  /// The 2D view's head places. A show without one keeps the list.
+  Future<void> _loadView2d() async {
+    final ask = ++_view2dAsk;
+    SceneView2d? v;
+    try {
+      v = await _app.client.sceneView2d();
+    } on ApiException {
+      v = null;
+    } on FormatException {
+      v = null;
+    }
+    // Only the newest answer counts: an older one may be for another show.
+    if (mounted && ask == _view2dAsk) setState(() => _view2d = v);
   }
 
   Future<void> _loadBackups() async {
@@ -274,6 +302,20 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       _mo = h.model;
     }
     if (!_sel.remove(h.id)) _sel.add(h.id);
+    _selVer++;
+  });
+
+  /// Heads a box went round in the 2D view. Only one model is picked at a
+  /// time, as with a click: the one already picked if the box has some, else
+  /// the first in the box.
+  void _headBox(List<HeadMapHead> hs, bool add) => setState(() {
+    final mo = hs.any((h) => h.model == _mo) ? _mo : hs.first.model;
+    if (mo != _mo || !add) _sel = {};
+    _mo = mo;
+    _sel.addAll([
+      for (final h in hs)
+        if (h.model == mo) h.id,
+    ]);
     _selVer++;
   });
 
@@ -796,24 +838,82 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
         builder: (context, _) => SceneGrid(work: w, cur: _cur, sel: _sel, selVer: _selVer, onPick: _gridPick),
       ),
       const SizedBox(height: 14),
-      if (wide)
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(width: 230, child: _heads(w, 560)),
-            const SizedBox(width: 16),
-            Expanded(child: _channels(w, false)),
-          ],
-        )
-      else ...[
-        _heads(w, 260),
-        const SizedBox(height: 14),
-        _channels(w, true),
-      ],
+      ValueListenableBuilder(
+        valueListenable: HeadPickMode.shared,
+        builder: (context, twoD, _) {
+          final can = HeadMap.usable(_view2d, w.heads.map((h) => h.id));
+          if (twoD && can) {
+            // The map wants the width: it goes over the channels.
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [_headMap(w, wide ? 340 : 240), const SizedBox(height: 14), _channels(w, !wide)],
+            );
+          }
+          if (wide) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: 230, child: _heads(w, 560, can)),
+                const SizedBox(width: 16),
+                Expanded(child: _channels(w, false)),
+              ],
+            );
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_heads(w, 260, can), const SizedBox(height: 14), _channels(w, true)]);
+        },
+      ),
     ];
   }
 
-  Widget _heads(SceneWork w, double maxHeight) => SceneHeads(work: w, step: _cur, sel: _sel, maxHeight: maxHeight, onTap: _headTap, onAll: _all, onNone: _none);
+  Widget _heads(SceneWork w, double maxHeight, bool switcher) =>
+      SceneHeads(work: w, step: _cur, sel: _sel, maxHeight: maxHeight, switcher: switcher, onTap: _headTap, onAll: _all, onNone: _none);
+
+  /// The heads where the 2D view has them, the default way to pick.
+  Widget _headMap(SceneWork w, double maxHeight) {
+    final step = _cur < w.steps.length ? w.steps[_cur] : null;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Sx.panel,
+        border: Border.all(color: Sx.line),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Heads',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: Sx.text),
+                ),
+              ),
+              const HeadPickSwitch(),
+              const SizedBox(width: 8),
+              MiniButton('All', onPressed: _all),
+              const SizedBox(width: 6),
+              MiniButton('None', onPressed: _none),
+            ],
+          ),
+          const SizedBox(height: 8),
+          HeadMap(
+            view: _view2d!,
+            heads: [for (final h in w.heads) HeadMapHead(id: h.id, name: h.name, model: h.model, detail: h.addr != 0 ? 'DMX ${h.addr}' : 'not patched')],
+            selected: _sel,
+            dimmed: {
+              if (step != null)
+                for (final h in w.heads)
+                  if (!w.inStep(step, h.id)) h.id,
+            },
+            maxHeight: maxHeight,
+            onTap: (h) => _headTap(w.byId[h.id]!),
+            onBox: _headBox,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _channels(SceneWork w, bool narrow) {
     final box = BoxDecoration(
@@ -827,7 +927,14 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: kids),
     );
     if (w.steps.isEmpty || _sel.isEmpty) {
-      return wrap([Text('Pick one or more heads on the left or in the grid. Shift-click in the grid picks more.', style: Sx.sub)]);
+      return wrap([
+        Text(
+          HeadPickMode.shared.value && HeadMap.usable(_view2d, w.heads.map((h) => h.id))
+              ? 'Pick one or more heads on the map or in the grid. Shift-click in the grid picks more.'
+              : 'Pick one or more heads on the left or in the grid. Shift-click in the grid picks more.',
+          style: Sx.sub,
+        ),
+      ]);
     }
     final rows = w.rows(_cur, _sel);
     final names = [for (final id in _sel) w.byId[id]!.name];

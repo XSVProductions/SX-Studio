@@ -6,7 +6,9 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import 'lab_board.dart';
+import 'player_help.dart';
 
 /// How a tile looks right now.
 typedef TileState = ({bool on, String text});
@@ -243,7 +245,9 @@ class _TileViewState extends State<TileView> {
         ),
       );
     }
-    if (widget.onDelete == null) return box;
+    if (widget.onDelete == null) {
+      return t.key.isEmpty || widget.arranging ? box : showKeysTip.wrap(box);
+    }
     return Stack(
       children: [
         box,
@@ -450,10 +454,9 @@ class BpmCard extends StatelessWidget {
             ),
             // A beat repaints the dots only, not the card around them.
             RepaintBoundary(child: BeatDots(clock: live.clock)),
-            Listener(
-              onPointerDown: (_) => onTap(),
-              child: Tooltip(
-                message: 'Tap along with the beat',
+            tapTempoTip.wrap(
+              Listener(
+                onPointerDown: (_) => onTap(),
                 child: FilledButton(onPressed: () {}, child: const Text('Tap')),
               ),
             ),
@@ -481,10 +484,7 @@ class BpmCard extends StatelessWidget {
                 IconMini(Icons.add, () => onSet(_bpm() + 1), tip: '1 BPM faster'),
               ],
             ),
-            Tooltip(
-              message: 'Press on the first beat of a bar: BPM chases start again from their first step',
-              child: OutlinedButton(onPressed: onSync, child: const Text('Beat 1 now')),
-            ),
+            beatOneTip.wrap(OutlinedButton(onPressed: onSync, child: const Text('Beat 1 now'))),
           ],
         ),
         const SizedBox(height: 8),
@@ -518,7 +518,7 @@ class IconMini extends StatelessWidget {
       ),
       child: Icon(icon, size: 15),
     );
-    return tip == null ? b : Tooltip(message: tip!, child: b);
+    return tip == null ? b : HoverTip(message: tip!, touch: false, child: b);
   }
 }
 
@@ -557,32 +557,34 @@ class FadersCard extends StatelessWidget {
                 for (final f in fs)
                   SizedBox(
                     width: w,
-                    child: ValueListenableBuilder(
-                      valueListenable: live.fader(f.k),
-                      builder: (context, v, _) => Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            f.caption.isEmpty ? 'Fader ${f.k + 1}' : f.caption,
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Sx.text),
-                          ),
-                          SizedBox(
-                            height: 26,
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                activeTrackColor: Sx.accent,
-                                inactiveTrackColor: Sx.line2,
-                                thumbColor: Sx.accent,
-                                overlayColor: Colors.transparent,
-                                trackHeight: 4,
-                                padding: EdgeInsets.zero,
-                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                              ),
-                              child: Slider(value: v.$1.toDouble(), min: 0, max: 127, divisions: 127, onChanged: (x) => onMove(f.k, x.round())),
+                    child: (f.isSpeed ? speedFadersTip : masterFaderTip).wrap(
+                      ValueListenableBuilder(
+                        valueListenable: live.fader(f.k),
+                        builder: (context, v, _) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              f.caption.isEmpty ? 'Fader ${f.k + 1}' : f.caption,
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Sx.text),
                             ),
-                          ),
-                          Text(f.isSpeed ? v.$2 : '${(v.$1 * 100 / 127).round()}%', style: TextStyle(fontSize: 12, color: Sx.dim)),
-                        ],
+                            SizedBox(
+                              height: 26,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  activeTrackColor: Sx.accent,
+                                  inactiveTrackColor: Sx.line2,
+                                  thumbColor: Sx.accent,
+                                  overlayColor: Colors.transparent,
+                                  trackHeight: 4,
+                                  padding: EdgeInsets.zero,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                                ),
+                                child: Slider(value: v.$1.toDouble(), min: 0, max: 127, divisions: 127, onChanged: (x) => onMove(f.k, x.round())),
+                              ),
+                            ),
+                            Text(f.isSpeed ? v.$2 : '${(v.$1 * 100 / 127).round()}%', style: TextStyle(fontSize: 12, color: Sx.dim)),
+                          ],
+                        ),
                       ),
                     ),
                   ),

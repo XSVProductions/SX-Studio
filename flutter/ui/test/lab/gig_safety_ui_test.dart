@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -20,6 +22,10 @@ class _SafetyFakeEngine {
   bool breakdownHold = false;
   final parkedIds = <String>[];
   final groupDimmers = <String, double>{};
+  var groups = <Json>[
+    {'key': 'movers', 'name': 'Moving heads', 'heads': 2},
+    {'key': 'color', 'name': 'Uplights', 'heads': 4},
+  ];
 
   Json _safetyJson() => {
     'settings': {
@@ -130,10 +136,7 @@ class _SafetyFakeEngine {
       '/api/lab/safety' => {
         'ok': true,
         'safety': _safetyJson(),
-        'groups': [
-          {'key': 'movers', 'name': 'Moving heads', 'heads': 2},
-          {'key': 'color', 'name': 'Uplights', 'heads': 4},
-        ],
+        'groups': groups,
         'heads': [
           {'id': '100', 'name': 'Head Left', 'model': '140SR', 'addr': 1, 'parked': parkedIds.contains('100')},
           {'id': '200', 'name': 'Head Right', 'model': '140SR', 'addr': 20, 'parked': parkedIds.contains('200')},
@@ -308,6 +311,36 @@ void main() {
     expect(find.text('Flash'), findsOneWidget);
     expect(find.text('Blinder'), findsOneWidget);
     expect(find.text('Moving heads'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await end(tester, app);
+  });
+
+  testWidgets('Group dimmers spread over a wide screen with full names, and say what they are on hover', (tester) async {
+    final engine = _SafetyFakeEngine()
+      ..groups = [
+        {'key': 'movers', 'name': 'Moving heads', 'heads': 6},
+        {'key': 'mix', 'name': 'Colour mixing wash lights', 'heads': 4},
+        {'key': 'up', 'name': 'UPLIGHT', 'heads': 8},
+        {'key': 'i1', 'name': 'Intimidator Spot 375Z IRC', 'heads': 2},
+        {'key': 'i2', 'name': 'Intimidator Hybrid 140SR', 'heads': 1},
+      ];
+    final app = await pumpLab(tester, engine, size: const Size(3000, 900));
+    var used = 0.0;
+    for (final g in engine.groups) {
+      final name = g['name']! as String;
+      expect(tester.renderObject<RenderParagraph>(find.text(name)).didExceedMaxLines, isFalse, reason: name);
+      used += tester.getSize(find.byKey(ValueKey('group-dimmer-$name'))).width;
+    }
+    expect(used, greaterThan(3000 * 0.8));
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.descendant(of: find.byKey(const ValueKey('group-dimmer-UPLIGHT')), matching: find.byType(Slider))));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('UPLIGHT, 8 heads. Turns this group down without touching the scene. Now 100%.'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
     expect(tester.takeException(), isNull);
     await end(tester, app);
   });

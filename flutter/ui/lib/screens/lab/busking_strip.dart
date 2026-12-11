@@ -5,6 +5,25 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
+
+/// What each control of the strip does, in a line. The laptop shows it on
+/// hover; the "?" at the end of the strip lists them all, for a phone.
+const buskingHelp = <(String, String)>[
+  (
+    'MC Duck',
+    'For speeches. Fades every light to a warm white wash in 1 s and pauses effects, strobes and drops. Press again to fade back to the show exactly as it was.',
+  ),
+  ('Photo lock', 'For photos and video. Holds clean, steady white light: shutters open, no strobe, no colour jumps. Stays on until you press it again.'),
+  ('Flash', 'Hold for full white on every light. Lets go when you let go (or after 10 s on its own).'),
+  ('Blinder', 'Hold for a warm white hit on every light. Lets go when you let go (or after 10 s on its own).'),
+  ('Speed', 'Speed of the scenes, movements and effects playing: Pause, half, normal or double.'),
+  ('Park', 'Takes a broken or badly aimed head out of the show (dark, shutter closed) and holds the Gig Safety settings. The number is how many are parked.'),
+  ('Auto-hold', 'The music went quiet (a breakdown), so effects are easing to a hold. They pick up again on the next beat.'),
+  ('Group dimmers', 'Turn a group of lights down without touching the scene. Reset dimmers puts them all back to full.'),
+];
+
+String _help(String name) => buskingHelp.firstWhere((h) => h.$1 == name).$2;
 
 /// Always-visible Busking & Gig Safety strip pinned above the SX Player board
 /// on both laptop and phone (390 px).
@@ -65,42 +84,71 @@ class BuskingStrip extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck),
-                _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock),
-                _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
-                _HoldButton(label: 'Blinder', active: safety.flash == 'blinder', warm: true, onDown: () => onFlash('blinder'), onUp: () => onFlash('off')),
-                _SpeedBar(speed: safety.speed, onPick: onSpeed),
-                _AmberToggle(label: parked > 0 ? 'Park ($parked)' : 'Park', active: parked > 0, onPressed: onOpenSafety),
+                _tip('MC Duck', _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck)),
+                _tip('Photo lock', _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock)),
+                _tip(
+                  'Flash',
+                  _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
+                ),
+                _tip(
+                  'Blinder',
+                  _HoldButton(label: 'Blinder', active: safety.flash == 'blinder', warm: true, onDown: () => onFlash('blinder'), onUp: () => onFlash('off')),
+                ),
+                _tip('Speed', _SpeedBar(speed: safety.speed, onPick: onSpeed)),
+                _tip('Park', _AmberToggle(label: parked > 0 ? 'Park ($parked)' : 'Park', active: parked > 0, onPressed: onOpenSafety)),
                 if (safety.breakdownHolding)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: Sx.tint(Sx.amber, radius: 99),
-                    child: Text(
-                      'Auto-hold',
-                      style: TextStyle(color: Sx.amberText, fontSize: 11, fontWeight: FontWeight.w700),
+                  HoverTip(
+                    message: _help('Auto-hold'),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: Sx.tint(Sx.amber, radius: 99),
+                      child: Text(
+                        'Auto-hold',
+                        style: TextStyle(color: Sx.amberText, fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ),
+                const BuskingHelpButton(),
               ],
             ),
             if (groups.isNotEmpty) ...[
               const SizedBox(height: 6),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final g in groups)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: _GroupDimmerSlider(
-                          label: g.name,
-                          level: safety.groupDimmers[g.key] ?? 1.0,
-                          compact: phone,
-                          onChanged: (v) => onGroupDimmer(g.key, v),
-                        ),
-                      ),
-                    if (anyDimmed) MiniButton('Reset dimmers', onPressed: onResetDimmers),
-                  ],
-                ),
+              LayoutBuilder(
+                builder: (context, c) {
+                  Widget slider(SafetyGroupInfo g, bool fill) => _GroupDimmerSlider(
+                    label: g.name,
+                    heads: g.heads,
+                    level: safety.groupDimmers[g.key] ?? 1.0,
+                    compact: phone,
+                    fill: fill,
+                    onChanged: (v) => onGroupDimmer(g.key, v),
+                  );
+                  final reset = anyDimmed ? MiniButton('Reset dimmers', onPressed: onResetDimmers) : null;
+                  // A laptop spreads the dimmers over the whole width, so each
+                  // name shows in full. Too narrow for that (a phone, a small
+                  // window) they keep a fixed width and scroll.
+                  final room = c.maxWidth - (reset == null ? 0 : 120);
+                  if (!phone && room / groups.length >= 180) {
+                    return Row(
+                      children: [
+                        for (final g in groups)
+                          Expanded(
+                            child: Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, true)),
+                          ),
+                        ?reset,
+                      ],
+                    );
+                  }
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false)),
+                        ?reset,
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ],
@@ -108,6 +156,10 @@ class BuskingStrip extends StatelessWidget {
       ),
     );
   }
+
+  /// A control's line of help on hover. Not on a held finger: these act on
+  /// press or release, so a phone gets them from the "?" instead.
+  static Widget _tip(String name, Widget child) => HoverTip(message: _help(name), touch: false, child: child);
 
   /// Prioritizes Movers, Colour mixing / Washes / Uplights, and model groups
   /// ahead of the full-rig 'all' group so the strip shows the most useful faders first.
@@ -230,60 +282,74 @@ class _SpeedBar extends StatelessWidget {
   );
 }
 
+/// One group dimmer: the group's name, a slider and the level. With [fill]
+/// it takes the width it is given and the name gets all of it but what the
+/// slider (90 px at least) and the level need.
 class _GroupDimmerSlider extends StatelessWidget {
-  const _GroupDimmerSlider({required this.label, required this.level, required this.compact, required this.onChanged});
+  const _GroupDimmerSlider({required this.label, required this.heads, required this.level, required this.compact, required this.fill, required this.onChanged});
 
   final String label;
+  final int heads;
   final double level;
-  final bool compact;
+  final bool compact, fill;
   final ValueChanged<double> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final pct = (level * 100).round();
+    final tip = '$label, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
     return Container(
-      width: compact ? 168 : 196,
+      key: ValueKey('group-dimmer-$label'),
+      width: fill ? null : (compact ? 168 : 196),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: Sx.well,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: pct < 100 ? Sx.amber : Sx.line),
       ),
-      child: Row(
-        children: [
-          Flexible(
-            flex: 0,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: compact ? 64 : 78),
+      child: LayoutBuilder(
+        builder: (context, c) => Row(
+          children: [
+            // The name answers a finger held on it. The slider's tip is for
+            // the mouse only, since a finger there moves the level.
+            HoverTip(
+              message: tip,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: fill ? (c.maxWidth - 34 - 90).clamp(64.0, double.infinity) : (compact ? 64 : 78)),
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Sx.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            Expanded(
+              child: HoverTip(
+                message: tip,
+                touch: false,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                    activeTrackColor: pct < 100 ? Sx.amber : Sx.accent,
+                    inactiveTrackColor: Sx.line,
+                    thumbColor: pct < 100 ? Sx.amber : Sx.accent,
+                  ),
+                  child: Slider(value: level.clamp(0.0, 1.0), onChanged: onChanged),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 34,
               child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: Sx.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+                '$pct%',
+                textAlign: TextAlign.right,
+                style: TextStyle(color: pct < 100 ? Sx.amberText : Sx.dim, fontSize: 11),
               ),
             ),
-          ),
-          Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                activeTrackColor: pct < 100 ? Sx.amber : Sx.accent,
-                inactiveTrackColor: Sx.line,
-                thumbColor: pct < 100 ? Sx.amber : Sx.accent,
-              ),
-              child: Slider(value: level.clamp(0.0, 1.0), onChanged: onChanged),
-            ),
-          ),
-          SizedBox(
-            width: 34,
-            child: Text(
-              '$pct%',
-              textAlign: TextAlign.right,
-              style: TextStyle(color: pct < 100 ? Sx.amberText : Sx.dim, fontSize: 11),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -459,4 +525,62 @@ class _GigSafetyDialogState extends State<GigSafetyDialog> {
       actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))],
     );
   }
+}
+
+/// The "?" at the end of the strip: what every control does, as a list that
+/// works the same with a finger as with a mouse.
+class BuskingHelpButton extends StatelessWidget {
+  const BuskingHelpButton({super.key});
+
+  @override
+  Widget build(BuildContext context) => HoverTip(
+    message: 'What these buttons do',
+    touch: false,
+    child: IconButton(
+      key: const ValueKey('busking-help'),
+      onPressed: () => showDialog<void>(context: context, builder: (_) => const _BuskingHelp()),
+      icon: Icon(Icons.help_outline, size: 18, color: Sx.dim),
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+    ),
+  );
+}
+
+class _BuskingHelp extends StatelessWidget {
+  const _BuskingHelp();
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Sx.card,
+    title: Text('Busking and Gig Safety', style: Sx.title),
+    content: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 460),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (name, text) in buskingHelp)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Sx.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(text, style: TextStyle(fontSize: 13, color: Sx.dim, height: 1.35)),
+                  ],
+                ),
+              ),
+            Text('On a laptop, rest the mouse on a button to see its line.', style: TextStyle(fontSize: 12, color: Sx.mute)),
+          ],
+        ),
+      ),
+    ),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Got it'))],
+  );
 }

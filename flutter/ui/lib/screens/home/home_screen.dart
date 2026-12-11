@@ -9,6 +9,7 @@ import '../../app_state.dart';
 import '../../tabs.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import '../settings/settings_model.dart';
 import '../settings/update_card.dart';
 
@@ -259,12 +260,17 @@ class _Hero extends StatelessWidget {
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                                decoration: Sx.tint(brand, radius: 999),
-                                child: Text(
-                                  modeName,
-                                  style: TextStyle(fontFamily: Sx.display, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: .8, color: brand),
+                              HoverTip(
+                                message: studio
+                                    ? 'SX Studio controls the lights directly from this project.'
+                                    : 'This workspace uses a ShowXpress show. The SX Player can play it while ShowXpress is closed.',
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                  decoration: Sx.tint(brand, radius: 999),
+                                  child: Text(
+                                    modeName,
+                                    style: TextStyle(fontFamily: Sx.display, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: .8, color: brand),
+                                  ),
                                 ),
                               ),
                               if (showLabel.isNotEmpty)
@@ -417,7 +423,7 @@ class _TileState extends State<_Tile> {
   Widget build(BuildContext context) {
     final def = widget.def;
     final name = def.id == 'settings' ? 'Settings' : SettingsModel.of(AppScope.read(context)).nameOf(tabs.firstWhere((t) => t.id == def.id));
-    return InkWell(
+    final tile = InkWell(
       onTap: () => AppScope.read(context).go(def.id),
       onHover: (h) => setState(() => _hover = h),
       hoverColor: Colors.transparent,
@@ -453,6 +459,9 @@ class _TileState extends State<_Tile> {
         ),
       ),
     );
+    return def.id == 'auto'
+        ? HoverTip(message: 'Cycles through looks on the SX Player, or through the ShowXpress remote while ShowXpress is running.', touch: false, child: tile)
+        : tile;
   }
 }
 

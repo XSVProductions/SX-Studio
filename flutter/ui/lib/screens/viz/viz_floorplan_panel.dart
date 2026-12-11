@@ -1,5 +1,8 @@
 part of 'viz_screen.dart';
 
+const _planScale = ControlTip('Calibrate scale', 'Pick two points on the plan and enter the real distance between them.');
+const _planPresent = ControlTip('Show in Presentation', 'Keep the floor plan visible when you present the venue.');
+
 /// Floor-plan underlay and package tier controls for the 3D View Setup panel
 /// and Presentation mode bar.
 extension _VizFloorPlanPanel on _VizScreenState {
@@ -77,6 +80,7 @@ extension _VizFloorPlanPanel on _VizScreenState {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text('FLOOR PLAN', style: Sx.label),
+          if (fp != null) const ControlHelp('Floor plan controls', [_planScale, _planPresent]),
           MiniButton(
             _importingFloorPlan ? 'Importing plan' : (fp == null ? 'Import floor plan' : 'Replace plan'),
             icon: Icons.map_outlined,
@@ -99,10 +103,12 @@ extension _VizFloorPlanPanel on _VizScreenState {
               on: fp.visible,
               onPressed: () => _editFloorPlan((p) => p.copyWith(visible: !p.visible)),
             ),
-            MiniButton(
-              'Show in Presentation',
-              on: fp.showInPresentation,
-              onPressed: () => _editFloorPlan((p) => p.copyWith(showInPresentation: !p.showInPresentation)),
+            _planPresent.wrap(
+              MiniButton(
+                'Show in Presentation',
+                on: fp.showInPresentation,
+                onPressed: () => _editFloorPlan((p) => p.copyWith(showInPresentation: !p.showInPresentation)),
+              ),
             ),
             MiniButton('Remove plan', danger: true, onPressed: _removeFloorPlan),
           ],
@@ -112,10 +118,12 @@ extension _VizFloorPlanPanel on _VizScreenState {
           spacing: 6,
           runSpacing: 6,
           children: [
-            MiniButton(
-              _calibratingFloorPlan ? 'Cancel calibrate' : 'Calibrate scale',
-              on: _calibratingFloorPlan,
-              onPressed: () => _setCalibrateFloorPlan(!_calibratingFloorPlan),
+            _planScale.wrap(
+              MiniButton(
+                _calibratingFloorPlan ? 'Cancel calibrate' : 'Calibrate scale',
+                on: _calibratingFloorPlan,
+                onPressed: () => _setCalibrateFloorPlan(!_calibratingFloorPlan),
+              ),
             ),
           ],
         ),

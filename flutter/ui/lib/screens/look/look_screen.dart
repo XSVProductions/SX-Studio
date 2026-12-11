@@ -11,8 +11,13 @@ import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../color/on_the_lights.dart';
 import '../lab/lab_board.dart' show nextButtonId, nextPageId;
+import '../rig/control_help.dart';
 import 'look_play.dart';
 import 'movement_screen.dart';
+
+const _lookPreview = ControlTip('Show on the lights', 'Preview this draft on the rig before making the scene file.');
+const _backForth = ControlTip('Back and forth', 'Play the colours forward and then backward through the list.');
+const _spreadLook = ControlTip('Spread over the heads', 'Offset the colour sequence on each head so the colours chase across the rig.');
 
 /// Where the Looks settings are kept between runs (the old page's localStorage key).
 const lookPrefsKey = 'sxh_looks';
@@ -261,6 +266,7 @@ class _LookScreenState extends State<LookScreen> {
                     "Make a new scene from a template and see it on the lights first. It's always a new scene file: no scene you have is changed, "
                     "and ShowXpress's live board isn't touched. Put the look on a button in ShowXpress, or on one of the SX Player's own pages.",
                 actions: [
+                  const ControlHelp('Look controls', [_lookPreview, _backForth, _spreadLook]),
                   OutlinedButton(onPressed: _load, child: const Text('Reload')),
                   MiniButton('Movement presets', onPressed: _lights.on ? null : () => setState(() => _movement = true)),
                 ],
@@ -458,8 +464,8 @@ class _LookScreenState extends State<LookScreen> {
                 ),
               ],
             ),
-            _check('Back and forth (the colour wheel never jumps far)', o.pingPong, (v) => _changed(() => o.pingPong = v)),
-            _check('Spread over the heads (a rainbow that moves)', o.spread, (v) => _changed(() => o.spread = v)),
+            _backForth.wrap(_check('Back and forth (the colour wheel never jumps far)', o.pingPong, (v) => _changed(() => o.pingPong = v))),
+            _spreadLook.wrap(_check('Spread over the heads (a rainbow that moves)', o.spread, (v) => _changed(() => o.spread = v))),
             _field('Each colour', _seconds('chase', o.chaseHold, (v) => _changed(() => o.chaseHold = v))),
             _check('Fade between colours (LED lights)', o.chaseFade, (v) => _changed(() => o.chaseFade = v)),
           ],
@@ -658,7 +664,7 @@ class _LookScreenState extends State<LookScreen> {
               onPressed: l.busy.isEmpty ? () => l.stop(reopen: l.reopen, context: context) : null,
             )
           else
-            MiniButton('Show on the lights', onPressed: l.busy.isEmpty ? _lightsOn : null),
+            _lookPreview.wrap(MiniButton('Show on the lights', onPressed: l.busy.isEmpty ? _lightsOn : null)),
         ],
       ),
     );

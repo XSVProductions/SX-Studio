@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
+import '../../widgets/head_map.dart';
 import '../../widgets/sx_widgets.dart';
 import '../rig/hover.dart';
 import 'scene_work.dart';
@@ -389,6 +390,10 @@ class SceneChannelRow extends StatelessWidget {
             hint: 'named...',
             onChanged: (i) => onValue(jsRound((rs[i].lo + rs[i].hi) / 2)),
           );
+    // A color wheel: the channel is called color, or two or more of its
+    // ranges name colors (a shutter's "open" alone is not a wheel).
+    final wheel = RegExp('colou?r', caseSensitive: false).hasMatch(n) || rs.where((r) => colorSlotHex(r.n) != null).length > 1;
+    final swatch = rs.isNotEmpty && wheel ? SceneColorSwatch(range: picked < 0 ? null : rs[picked], mixed: mix) : null;
     final fade = HoverTip(
       message: "Glide from the step before over this step's time",
       child: HoverTap(
@@ -443,6 +448,7 @@ class SceneChannelRow extends StatelessWidget {
                 const SizedBox(height: 4),
                 Row(
                   children: [
+                    if (swatch != null) ...[swatch, const SizedBox(width: 8)],
                     Expanded(child: select),
                     const SizedBox(width: 8),
                     fade,
@@ -460,6 +466,7 @@ class SceneChannelRow extends StatelessWidget {
                 const SizedBox(width: 8),
                 number,
                 const SizedBox(width: 8),
+                if (swatch != null) ...[swatch, const SizedBox(width: 8)],
                 SizedBox(width: 160, child: select),
                 const SizedBox(width: 8),
                 SizedBox(width: 64, child: fade),
@@ -467,6 +474,51 @@ class SceneChannelRow extends StatelessWidget {
                 x,
               ],
             ),
+    );
+  }
+}
+
+/// A small box in the color of a color-wheel channel's value: the named
+/// range the value is in ("red", "pastel sky blue"). A rainbow while the
+/// wheel spins, an empty box for a range that isn't a color (index, stop) or
+/// a value between ranges. Its tooltip names the range.
+class SceneColorSwatch extends StatelessWidget {
+  const SceneColorSwatch({super.key, required this.range, this.mixed = false});
+
+  final SceneRange? range;
+
+  /// The picked heads have different values. The box shows the first.
+  final bool mixed;
+
+  /// A light's own color, from the fixture profile's slot name: data, not a theme color.
+  static Color _hexColor(String hex) => Color(0xff000000 | int.parse(hex, radix: 16));
+
+  static bool _spins(String n) => RegExp('rotat|rainbow|scroll|spin', caseSensitive: false).hasMatch(n);
+
+  @override
+  Widget build(BuildContext context) {
+    final r = range, hex = r == null ? null : colorSlotHex(r.n);
+    final spin = r != null && hex == null && _spins(r.n);
+    final name = r == null ? 'no named color' : r.n.replaceAll('_', ' ');
+    return HoverTip(
+      message: mixed ? '$name (first of the picked heads; they differ)' : name,
+      child: Container(
+        key: const ValueKey('scene-color-swatch'),
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(
+          color: hex == null ? null : _hexColor(hex),
+          gradient: spin
+              ? SweepGradient(
+                  colors: [
+                    for (final c in ['red', 'yellow', 'green', 'cyan', 'blue', 'magenta', 'red']) _hexColor(colorSlotHex(c)!),
+                  ],
+                )
+              : null,
+          border: Border.all(color: hex == null && !spin ? Sx.line : Sx.text.withValues(alpha: .35)),
+          borderRadius: BorderRadius.circular(6),
+        ),
+      ),
     );
   }
 }
@@ -483,7 +535,11 @@ class SceneHeads extends StatelessWidget {
     required this.onTap,
     required this.onAll,
     required this.onNone,
+    this.switcher = false,
   });
+
+  /// Shows the List / 2D switch: the show's 2D view has places for these heads.
+  final bool switcher;
 
   final SceneWork work;
   final int step;
@@ -524,6 +580,11 @@ class SceneHeads extends StatelessWidget {
                 MiniButton('None', onPressed: onNone),
               ],
             ),
+            if (switcher)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Align(alignment: Alignment.centerLeft, child: HeadPickSwitch()),
+              ),
             for (final g in groups.entries) ...[
               SceneGroupHead(g.key, top: 10, bottom: 4),
               for (final h in g.value) _headRow(h, w != null && !work.inStep(w, h.id)),

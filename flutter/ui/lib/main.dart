@@ -221,6 +221,11 @@ class _SxStudioState extends State<SxStudio> with WidgetsBindingObserver {
           title: 'SX Studio',
           debugShowCheckedModeBanner: false,
           theme: sxTheme(touch: _touch),
+          builder: (context, child) => ValueListenableBuilder(
+            valueListenable: page.showTooltips,
+            builder: (context, show, child) => TooltipVisibility(visible: show, child: child!),
+            child: child,
+          ),
           home: const Shell(),
         ),
       ),

@@ -49,17 +49,22 @@ class _HoverTapState extends State<HoverTap> {
 /// This is a `MouseRegion`, and the box exists only while it shows, one at a
 /// time for the whole app.
 class HoverTip extends StatefulWidget {
-  const HoverTip({super.key, required String this.message, required this.child}) : messageAt = null;
+  const HoverTip({super.key, required String this.message, required this.child, this.touch = true}) : messageAt = null;
 
   /// A tip that depends on where the pointer is, for one painted widget with
   /// many parts (a scene's row of steps). [messageAt] gets the pointer in the
   /// child's coordinates and returns null where there is nothing to say.
   /// The box shows under the pointer.
-  const HoverTip.at({super.key, required String? Function(Offset local) this.messageAt, required this.child}) : message = null;
+  const HoverTip.at({super.key, required String? Function(Offset local) this.messageAt, required this.child, this.touch = true}) : message = null;
 
   final String? message;
   final String? Function(Offset local)? messageAt;
   final Widget child;
+
+  /// Whether a finger held still shows the tip too. Off for a button that
+  /// acts on a long hold (hold-to-fire, or a toggle that would flip on
+  /// release): there the tip is for the mouse only.
+  final bool touch;
 
   @override
   State<HoverTip> createState() => _HoverTipState();
@@ -72,6 +77,7 @@ class _HoverTipState extends State<HoverTip> {
   static _HoverTipState? _showing;
 
   Timer? _timer;
+  var _visible = true;
   OverlayEntry? _entry;
   var _text = '';
 
@@ -99,7 +105,7 @@ class _HoverTipState extends State<HoverTip> {
 
   void _down(PointerDownEvent e) {
     _hide();
-    if (e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.trackpad) return;
+    if (!_visible || !widget.touch || e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.trackpad) return;
     _touchAt = e.localPosition;
     _timer = Timer(const Duration(milliseconds: 500), () {
       final a = _touchAt == null || !mounted ? null : _aim(_touchAt!);
@@ -127,6 +133,7 @@ class _HoverTipState extends State<HoverTip> {
   }
 
   void _hover(PointerHoverEvent e) {
+    if (!_visible) return;
     final a = _aim(e.localPosition);
     if (a == null) return _hide();
     final (:text, :anchor, :overlay) = a;
@@ -146,7 +153,7 @@ class _HoverTipState extends State<HoverTip> {
   }
 
   void _show(OverlayState overlay) {
-    if (!mounted) return;
+    if (!mounted || !_visible) return;
     _showing?._hide();
     _showing = this;
     final e = OverlayEntry(
@@ -182,6 +189,16 @@ class _HoverTipState extends State<HoverTip> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TooltipVisibility.of(context);
+    if (!_visible) {
+      _touchAt = null;
+      _hide();
+    }
+  }
+
+  @override
   void dispose() {
     _hide();
     super.dispose();
@@ -195,7 +212,7 @@ class _HoverTipState extends State<HoverTip> {
       onExit: (_) => _hide(),
       child: Listener(onPointerDown: _down, onPointerMove: _move, onPointerUp: _up, onPointerCancel: _up, child: widget.child),
     );
-    return m == null ? child : Semantics(tooltip: m, child: child);
+    return m == null ? child : Semantics(tooltip: _visible ? m : null, child: child);
   }
 }
 

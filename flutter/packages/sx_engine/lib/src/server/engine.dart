@@ -542,7 +542,9 @@ bool _legacyAction(String path) =>
 
 bool _sharedAction(String path) => const ['/api/workspace/', '/api/phone/', '/api/update/'].any(path.startsWith);
 
-bool _studioAction(String path) => const ['/api/lab', '/api/effects', '/api/cues', '/api/presets/preview', '/api/presets/capture-playing'].any(path.startsWith);
+// The SX Player (`/api/lab`) is in both workspaces: in ShowXpress mode it
+// stands in for ShowXpress and hands back to it.
+bool _studioAction(String path) => const ['/api/effects', '/api/cues', '/api/presets/preview', '/api/presets/capture-playing'].any(path.startsWith);
 
 /// Runs a route's handler and turns whatever happens into a JSON object.
 Future<Json> runRoute(ApiRoute route, ApiRequest req) async {

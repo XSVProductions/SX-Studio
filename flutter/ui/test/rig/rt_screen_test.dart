@@ -37,6 +37,17 @@ Future<void> _place(WidgetTester tester, int spot, int num) async {
 }
 
 void main() {
+  testWidgets('Rig Test help explains RIG ID without playing it', (tester) async {
+    final e = _engine();
+    final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
+    await tap(tester, find.byTooltip('Rig Test controls'));
+    expect(find.textContaining('Gives each 140 mover a distinct look'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(e.posts, isEmpty);
+    await tap(tester, find.text('Got it'));
+    await finish(tester, app);
+  });
+
   testWidgets('placing heads and saving sends the spots', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);

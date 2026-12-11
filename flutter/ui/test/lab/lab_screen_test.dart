@@ -4,6 +4,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_api/sx_api.dart';
+import 'package:sx_studio/screens/cues/cues_screen.dart' show NightRail;
+import 'package:sx_studio/screens/cues/hotkeys.dart';
 import 'package:sx_studio/screens/lab/hand_later.dart';
 import 'package:sx_studio/screens/lab/lab_grid.dart';
 import 'package:sx_studio/screens/lab/lab_live.dart';
@@ -39,6 +42,21 @@ void main() {
     await t.tap(find.text('Pre-show check'));
     await t.pump();
     expect(h.app.tab, 'pre');
+    await h.end();
+  });
+
+  testWidgets('outside a Studio project the player offers hand-over and leaves out the Cues cards', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    expect(h.app.standalone, isFalse);
+    await t.tap(find.text('RED'));
+    await t.pump();
+    await t.pump();
+    expect(find.text('Hand over to ShowXpress'), findsOneWidget);
+    expect(find.text('Hand over later'), findsOneWidget);
+    expect(find.byType(HotkeysCard), findsNothing, reason: 'hotkeys use /api/cues, which only Studio mode answers');
+    expect(find.byType(NightRail), findsNothing);
+    expect(s.gets.where((p) => p.startsWith('/api/cues')), isEmpty);
     await h.end();
   });
 
@@ -209,6 +227,21 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.keyA);
     await t.pump();
     await t.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await t.pump();
+    expect(s.cmds, [
+      {'cmd': 'key', 'key': 'a'},
+    ]);
+    await h.end();
+  });
+
+  testWidgets('outside Studio mode a show key plays its button even if a Studio hotkey used it', (t) async {
+    hotkeysInUse.add('a');
+    addTearDown(hotkeysInUse.clear);
+    final s = Script()
+      ..running = true
+      ..status = playerStatus();
+    final h = await pumpLab(t, s);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyA);
     await t.pump();
     expect(s.cmds, [
       {'cmd': 'key', 'key': 'a'},
@@ -470,6 +503,72 @@ void main() {
     expect(h.app.takeFile('move'), 'CIRCLE.gpj');
     await h.end();
   });
+
+  testWidgets('in a Studio project Edit movement says the Movement Editor is in ShowXpress mode', (t) async {
+    final h = await pumpLab(t, Script());
+    h.app.useWorkspace(const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio'));
+    await t.pump();
+    await t.tap(find.text('CIRCLE'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(find.text('Edit movement (in ShowXpress mode)'), findsOneWidget);
+    await t.tap(find.text('Edit movement (in ShowXpress mode)'), warnIfMissed: false);
+    await t.pumpAndSettle();
+    expect(h.app.tab, 'lab');
+    expect(h.app.takeFile('move'), isNull);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    // Scenes edit in both modes.
+    await t.tap(find.text('RED'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Edit scene'));
+    await t.pumpAndSettle();
+    expect(h.app.tab, 'scene');
+    await h.end();
+  });
+
+  testWidgets('the busking strip explains its buttons: on hover, and all of them behind the ?', (t) async {
+    final h = await pumpLab(t, Script());
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(find.text('MC Duck')));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('For speeches.'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+
+    await t.tap(find.byKey(const ValueKey('busking-help')));
+    await t.pumpAndSettle();
+    for (final name in ['MC Duck', 'Photo lock', 'Flash', 'Blinder', 'Park']) {
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.text(name)), findsOneWidget);
+    }
+    expect(find.textContaining('For photos and video.'), findsOneWidget);
+    await t.tap(find.text('Got it'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await h.end();
+  });
+
+  for (final studio in [true, false]) {
+    testWidgets('phone player help shows the controls for ${studio ? 'Studio' : 'ShowXpress'} mode', (t) async {
+      final s = Script();
+      final h = await pumpLab(t, s, width: 390, height: 844, studio: studio);
+      final help = find.byKey(const ValueKey('player-help'));
+      await t.scrollUntilVisible(help, 140, scrollable: find.byType(Scrollable).first);
+      await t.tap(help);
+      await t.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      Finder entry(String label) => find.descendant(of: dialog, matching: find.text(label));
+      expect(entry('Edit layout'), findsOneWidget);
+      expect(entry('Blackout'), findsOneWidget);
+      expect(entry('Hand over later'), studio ? findsNothing : findsOneWidget);
+      expect(entry('Run the night'), studio ? findsOneWidget : findsNothing);
+      expect(s.posts, isEmpty);
+      await t.tap(find.text('Got it'));
+      await t.pumpAndSettle();
+      await h.end();
+    });
+  }
 
   testWidgets('a missing file can not be edited', (t) async {
     final h = await pumpLab(t, Script());
@@ -744,6 +843,63 @@ void main() {
       await h.end();
     });
   }
+
+  testWidgets('resizing a page shows the new size while dragging and keeps every button, scaled', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final handle = find.byTooltip('Resize COLORS');
+    await t.ensureVisible(handle);
+    await t.pumpAndSettle();
+    final cell = find.byKey(const ValueKey('cell-1-0-0'));
+    final before = t.getSize(cell);
+    final drag = await t.startGesture(t.getCenter(handle), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 10; i++) {
+      await drag.moveBy(const Offset(-50, 0));
+      await t.pump();
+    }
+    final during = t.getSize(cell);
+    expect(during.width, lessThan(before.width * .7), reason: 'the page follows the whole drag before it ends');
+    expect(find.text('Undo'), findsOneWidget);
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.getSize(cell).width, during.width);
+    for (final title in ['RED', 'RAINBOW CHASE']) {
+      expect(find.text(title), findsWidgets, reason: '$title stays on its page');
+    }
+    await t.tap(find.text('Save layout'));
+    await t.pumpAndSettle();
+    final colors = ((s.layout['desktop']! as Map)['sections']! as List).singleWhere((page) => page['id'] == '1') as Map;
+    expect(colors['tray'] ?? const [], isEmpty, reason: 'nothing goes to the overflow tray');
+    expect((colors['cells'] as Map).keys, containsAll(['page1_button1', 'page1_button2']));
+    await h.end();
+  });
+
+  testWidgets('growing a page moves the pages below it while dragging, as release will', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final handle = find.byTooltip('Resize COLORS');
+    await t.ensureVisible(handle);
+    await t.pumpAndSettle();
+    final below = find.byKey(const ValueKey('cell-2-0-0'));
+    final top = t.getTopLeft(below).dy;
+    final drag = await t.startGesture(t.getCenter(handle), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 4; i++) {
+      await drag.moveBy(const Offset(0, 50));
+      await t.pump();
+    }
+    final during = t.getTopLeft(below).dy;
+    expect(during, greaterThan(top), reason: 'MOVEMENTS makes room for the bigger COLORS page');
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(below).dy, during, reason: 'release lands where the preview showed');
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    await h.end();
+  });
 
   testWidgets('SX Player never renders Compare or polls /api/compare', (t) async {
     final s = Script();

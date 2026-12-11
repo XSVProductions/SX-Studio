@@ -8,12 +8,21 @@ import '../../theme.dart';
 import '../../sx_control.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
+import '../rig/control_help.dart';
 import 'aim_point_editor.dart';
 import 'aim_scope_dialog.dart';
 import 'aim_widgets.dart';
 import 'live_aim_screen.dart';
 
 /// The Floor and Room words of the old page's `AIMTXT`.
+const _floorAdjust = ControlTip('DF AIM (ADJUST)', 'Plays the setup scene where you aim each mover at the dance floor.');
+const _floorCheck = ControlTip('DF CHECK 140 + 251', 'Plays both test patterns so you can check how the movers cover the dance floor.');
+const _roomAdjust = ControlTip('ROOM AIM (ADJUST)', 'Plays the setup scene where you aim the movers for the room sweep.');
+const _roomCheck = ControlTip('ROOM CHECK', 'Plays the test sweep so you can check where the room pattern reaches.');
+const _aim3d = ControlTip('Aim from 3D', 'Pick a point in the saved 3D venue to calculate the fixture aims.');
+const _sameSize = ControlTip('Same both ways', 'Link width and depth so they scale together.');
+const _resetAim = ControlTip('Reset to normal', 'Review and restore the normal aim and size for the selected pattern.');
+
 class _Words {
   const _Words({required this.title, required this.how, required this.depth, required this.size, required this.svg});
 
@@ -65,12 +74,12 @@ const _studioThen = {
 /// first one goes on by itself when the tab opens.
 const _remoteSets = {
   AimMode.floor: [
-    RemoteSet('DF AIM (ADJUST)', ['DF AIM (ADJUST)']),
-    RemoteSet('DF CHECK 140 + 251', ['DF CHECK 140', 'DF CHECK 251']),
+    RemoteSet('DF AIM (ADJUST)', ['DF AIM (ADJUST)'], tip: _floorAdjust),
+    RemoteSet('DF CHECK 140 + 251', ['DF CHECK 140', 'DF CHECK 251'], tip: _floorCheck),
   ],
   AimMode.room: [
-    RemoteSet('ROOM AIM (ADJUST)', ['ROOM AIM (ADJUST)']),
-    RemoteSet('ROOM CHECK', ['ROOM CHECK']),
+    RemoteSet('ROOM AIM (ADJUST)', ['ROOM AIM (ADJUST)'], tip: _roomAdjust),
+    RemoteSet('ROOM CHECK', ['ROOM CHECK'], tip: _roomCheck),
   ],
 };
 
@@ -469,7 +478,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       bar: SaveBar(
         hint: hint,
         actions: [
-          OutlinedButton(onPressed: ok ? _home : null, child: Text(phone ? 'Reset' : 'Reset to normal')),
+          _resetAim.wrap(OutlinedButton(onPressed: ok ? _home : null, child: Text(phone ? 'Reset' : 'Reset to normal'))),
           FilledButton(onPressed: ok ? _apply : null, child: Text(phone ? 'Apply' : 'Apply to show')),
         ],
       ),
@@ -534,7 +543,17 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(words.title, style: Sx.title),
+          SxHeader(
+            words.title,
+            actions: [
+              ControlHelp('Aim controls', [
+                if (_mode == AimMode.floor) ...[_floorAdjust, _floorCheck] else ...[_roomAdjust, _roomCheck],
+                _aim3d,
+                _sameSize,
+                _resetAim,
+              ]),
+            ],
+          ),
           const SizedBox(height: 4),
           boldText('Read from the scene *${_mode.aimTitle}* in ${AppScope.of(context).standalone ? 'this project' : 'ShowXpress'}.', style: Sx.sub),
           const SizedBox(height: 14),
@@ -555,9 +574,11 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
           _liveCall(phone),
           Align(
             alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              onPressed: p == null || _error.isNotEmpty || AppScope.of(context).vizPoppedOut ? null : _aimFrom3D,
-              child: const Text('Aim from 3D'),
+            child: _aim3d.wrap(
+              OutlinedButton(
+                onPressed: p == null || _error.isNotEmpty || AppScope.of(context).vizPoppedOut ? null : _aimFrom3D,
+                child: const Text('Aim from 3D'),
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -745,14 +766,16 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            CheckRow(
-              'Same both ways',
-              value: _linked,
-              onChanged: (v) {
-                _linked = v;
-                if (v) _setW(_w);
-                setState(() {});
-              },
+            _sameSize.wrap(
+              CheckRow(
+                'Same both ways',
+                value: _linked,
+                onChanged: (v) {
+                  _linked = v;
+                  if (v) _setW(_w);
+                  setState(() {});
+                },
+              ),
             ),
             Wrap(
               spacing: 6,

@@ -186,7 +186,7 @@ class StateTag extends StatelessWidget {
 /// A card's top row as the rig tabs have it: title and explanation, then the
 /// saved/unsaved pill and Refresh. On a phone the pill goes under the text.
 class RigHeader extends StatelessWidget {
-  const RigHeader(this.title, {super.key, this.sub, this.subText, this.dirty, required this.onRefresh});
+  const RigHeader(this.title, {super.key, this.sub, this.subText, this.dirty, required this.onRefresh, this.help});
 
   final String title;
   final String? sub;
@@ -197,6 +197,7 @@ class RigHeader extends StatelessWidget {
   /// Null hides the pill (while loading or after an error).
   final bool? dirty;
   final VoidCallback onRefresh;
+  final Widget? help;
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +217,7 @@ class RigHeader extends StatelessWidget {
         children: [
           text,
           const SizedBox(height: 10),
-          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), refresh]),
+          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), ?help, refresh]),
         ],
       );
     }
@@ -224,6 +225,7 @@ class RigHeader extends StatelessWidget {
       children: [
         Expanded(child: text),
         if (dirty != null) Padding(padding: const EdgeInsets.only(left: 10), child: StateTag(dirty!)),
+        ?help,
         Padding(padding: const EdgeInsets.only(left: 10), child: refresh),
       ],
     );

@@ -8,6 +8,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
 import 'settings_bits.dart';
 
 /// The Phone & iPad card (`#phcard`): phone access on or off, the addresses
@@ -95,7 +96,10 @@ class _PhoneCardState extends State<PhoneCard> {
                   ],
                 ),
               ),
-              LinkCheck('Let my phone and iPad connect', value: p?.on ?? false, onChanged: p == null || _busy ? null : _turn),
+              HoverTip(
+                message: 'Lets paired phones and tablets connect over the local network.',
+                child: LinkCheck('Let my phone and iPad connect', value: p?.on ?? false, onChanged: p == null || _busy ? null : _turn),
+              ),
             ],
           ),
           ErrorBox(_error),

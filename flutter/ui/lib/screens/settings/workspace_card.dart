@@ -8,6 +8,7 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../../workspace_switch.dart';
+import '../rig/hover.dart';
 
 /// The current project's identity and the laptop-only document picker.
 class WorkspaceCard extends StatelessWidget {
@@ -31,7 +32,12 @@ class WorkspaceCard extends StatelessWidget {
             runSpacing: 6,
             children: [
               MiniButton(studio ? 'Open standalone show' : 'Choose ShowXpress folder', onPressed: () => _pick(context, workspace)),
-              if (studio && workspace.path.isNotEmpty) MiniButton('Copy my ShowXpress setup', onPressed: () => _copySetup(context)),
+              if (studio && workspace.path.isNotEmpty)
+                HoverTip(
+                  message: 'Replace this project\'s control and layout settings with your ShowXpress setup. The current settings are backed up.',
+                  touch: false,
+                  child: MiniButton('Copy my ShowXpress setup', onPressed: () => _copySetup(context)),
+                ),
             ],
           ),
           if (studio && workspace.path.isNotEmpty) ...[

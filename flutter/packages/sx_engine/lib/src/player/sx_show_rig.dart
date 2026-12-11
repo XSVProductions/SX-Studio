@@ -439,3 +439,21 @@ Iterable<String> sxRigProfileFiles(SxRig rig) => {
   for (final f in rig.fixtures)
     if (f.model.isNotEmpty) sxProfileFile(f.model),
 };
+
+/// Every fixture of fixtures.ini with where it sits in ShowXpress's 2D view,
+/// for the Scene and Movement editors' 2D head picker. Lighter than
+/// [importSxRig]: no profiles, groups or 3D view. A head with no icon in the
+/// 2D view, or one hidden there, comes back without x and y.
+SceneView2d sxView2dHeads(ShowEnv env) {
+  final view2d = _view2d(env);
+  return SceneView2d(
+    heads: [
+      for (final (section, k) in _sections(env.file('fixtures.ini')))
+        if (RegExp(r'^Fixture\d+$', caseSensitive: false).hasMatch(section) && (k['id'] ?? '').isNotEmpty)
+          switch (view2d[k['name'] ?? '']) {
+            final SxView2d v when !v.hidden => SceneView2dHead(id: k['id']!, name: k['name'] ?? '', model: k['model'] ?? '', x: v.x, y: v.y),
+            _ => SceneView2dHead(id: k['id']!, name: k['name'] ?? '', model: k['model'] ?? ''),
+          },
+    ],
+  );
+}

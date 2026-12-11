@@ -1,5 +1,10 @@
 part of 'cues_screen.dart';
 
+const _momentNext = ControlTip('Next', 'Ends the current moment and starts the next one in the list.');
+const _momentBack = ControlTip('Back', 'Ends the current moment and starts the one before it.');
+const _momentEnd = ControlTip('End the moment', 'Releases the current moment without starting another.');
+const _momentCapture = ControlTip('Capture this moment', 'Make a new moment from the show buttons, presets and effects playing now.');
+
 // RUN THE NIGHT: the moments of the event on a rail with one big Next, on
 // the SX Player tab and the Cues tab. The laptop edits the moments, captures
 // one from what plays now, and hands out the kiosk link. New in SX Studio.
@@ -105,6 +110,9 @@ class _NightRailState extends State<NightRail> {
         children: [
           SxHeader(
             'Run the night',
+            actions: [
+              ControlHelp('Run the night controls', [_momentNext, _momentBack, _momentEnd, if (laptop) _momentCapture]),
+            ],
             sub: n == null
                 ? null
                 : cur == null
@@ -117,7 +125,7 @@ class _NightRailState extends State<NightRail> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                MiniButton('Capture this moment', icon: Icons.add_a_photo_outlined, onPressed: _capture),
+                _momentCapture.wrap(MiniButton('Capture this moment', icon: Icons.add_a_photo_outlined, onPressed: _capture)),
                 MiniButton('Edit moments', icon: Icons.edit, onPressed: _edit),
               ],
             ),
@@ -146,14 +154,16 @@ class _NightRailState extends State<NightRail> {
               children: [
                 SizedBox(
                   height: 52,
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.skip_next),
-                    label: Text(next == null ? 'Last moment' : 'Next: ${next.name}', style: const TextStyle(fontSize: 16)),
-                    onPressed: _busy || next == null ? null : () => _do((c) => c.nightNext()),
+                  child: _momentNext.wrap(
+                    FilledButton.icon(
+                      icon: const Icon(Icons.skip_next),
+                      label: Text(next == null ? 'Last moment' : 'Next: ${next.name}', style: const TextStyle(fontSize: 16)),
+                      onPressed: _busy || next == null ? null : () => _do((c) => c.nightNext()),
+                    ),
                   ),
                 ),
-                OutlinedButton(onPressed: _busy || n.at <= 0 ? null : () => _do((c) => c.nightBack()), child: const Text('Back')),
-                if (cur != null) OutlinedButton(onPressed: _busy ? null : () => _do((c) => c.nightEnd()), child: const Text('End the moment')),
+                _momentBack.wrap(OutlinedButton(onPressed: _busy || n.at <= 0 ? null : () => _do((c) => c.nightBack()), child: const Text('Back'))),
+                if (cur != null) _momentEnd.wrap(OutlinedButton(onPressed: _busy ? null : () => _do((c) => c.nightEnd()), child: const Text('End the moment'))),
               ],
             ),
           ],
@@ -531,6 +541,7 @@ class _StepEditor extends StatelessWidget {
             children: [
               _field(
                 'Fade',
+                tip: _snapTip,
                 SxMenu<double>(
                   items: fadeItems(a.fade),
                   value: a.fade,
@@ -540,6 +551,7 @@ class _StepEditor extends StatelessWidget {
               ),
               _field(
                 'Other buttons',
+                tip: _otherButtonsTip,
                 Seg<bool>(
                   value: a.only,
                   options: const {false: 'Leave on', true: 'Turn off'},

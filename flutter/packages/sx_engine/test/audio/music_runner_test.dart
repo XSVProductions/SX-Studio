@@ -32,18 +32,21 @@ void main() {
   late Directory tmp;
   late MusicRunner runner;
   late File settings;
+  late List<double> lightLevels;
 
   setUp(() {
     tmp = Directory.systemTemp.createTempSync('sx_music_runner');
     writeSilence(p.join(tmp.path, 'first.wav'));
     writeSilence(p.join(tmp.path, 'second.wav'));
     settings = File(p.join(tmp.path, 'music.json'));
+    lightLevels = [];
     // nothing listens on this port: the link stays off, which this test doesn't need
     runner = MusicRunner(
       settingsFile: () => settings,
       os2lPort: () => 47399,
       playerRunning: () => false,
       recordingsFolder: () => p.join(tmp.path, 'recordings'),
+      onLevel: lightLevels.add,
     );
   });
 
@@ -58,6 +61,20 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     return runner.status().device;
   }
+
+  test('audio-only listening reads levels without sending them to the lights', () async {
+    writeMusicSettings(settings, withInput('first.wav'));
+    await runner.start(audioOnly: true);
+    expect(await device(), contains('first.wav'));
+    expect(runner.running, isTrue);
+    expect(lightLevels, isEmpty);
+
+    final next = withInput('second.wav');
+    writeMusicSettings(settings, next);
+    await runner.update(next);
+    expect(await device(), contains('second.wav'));
+    expect(lightLevels, isEmpty, reason: 'changing inputs keeps the test audio-only');
+  });
 
   test('saving a new input while listening switches to it', () async {
     writeMusicSettings(settings, withInput('first.wav'));

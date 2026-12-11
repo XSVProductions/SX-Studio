@@ -107,7 +107,6 @@ class _LabScreenState extends State<LabScreen> {
   PlayerGrid? _gridDraft;
   final _gridUndo = <PlayerGrid>[], _gridRedo = <PlayerGrid>[];
   final _gridCanvasKey = GlobalKey();
-  var _gigHelp = false;
   static const _dockPreference = 'sxh_live_show_3d';
   PageStore? _pageStore;
   var _show3d = false;
@@ -1193,7 +1192,7 @@ class _LabScreenState extends State<LabScreen> {
     return custom == null ? null : MiniButton('Delete page', danger: true, onPressed: () => _deletePage(custom));
   }
 
-  Widget _phonePlayback() {
+  Widget _pinnedPlayback() {
     final master = _board?.faders.where((fader) => fader.type == '0').firstOrNull;
     return Material(
       color: Sx.panel,
@@ -1204,7 +1203,7 @@ class _LabScreenState extends State<LabScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (master != null)
+              if (master != null && sxPhone(context))
                 ValueListenableBuilder(
                   valueListenable: _live.fader(master.k),
                   builder: (context, value, _) => Row(
@@ -1341,17 +1340,12 @@ class _LabScreenState extends State<LabScreen> {
                       onResetDimmers: () => unawaited(_resetGroupDimmers()),
                       onOpenSafety: () => unawaited(_openSafetyDialog()),
                     ),
-                  if (sxPhone(context) && _running) _phonePlayback(),
+                  if (_running && (!_arranging || sxPhone(context))) _pinnedPlayback(),
                 ],
               ),
               children: [
-                if (!_arranging && sxPhone(context)) const DropCard(),
+                // Live first: the player controls, then the show buttons, then the extras.
                 if (!_arranging || !sxPhone(context)) _top(),
-                if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
-                if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
-                // Run the night and hotkeys use Cues, which only the SX Studio workspace has.
-                if (!_arranging && boardData != null && app.standalone) const NightRail(tab: 'lab'),
-                if (!useGrid && boardData != null && app.standalone) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
                 if (grid != null && boardData != null)
                   LabGridCanvas(
@@ -1395,6 +1389,11 @@ class _LabScreenState extends State<LabScreen> {
                   board,
                   ?dock,
                 ],
+                if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
+                // Run the night and hotkeys use Cues, which only the SX Studio workspace has.
+                if (!_arranging && boardData != null && app.standalone) const NightRail(tab: 'lab'),
+                if (!useGrid && boardData != null && app.standalone) const HotkeysCard(tab: 'lab'),
+                if (!_arranging && (sxPhone(context) || (!useGrid && boardData != null))) const DropCard(),
               ],
             );
             if (!_arranging) return body;
@@ -1433,6 +1432,8 @@ class _LabScreenState extends State<LabScreen> {
           'SX Player',
           actions: [
             ControlHelp('SX Player controls', [
+              playerAboutTip,
+              _app.standalone ? atGigStudioTip : atGigSxTip,
               blackoutTip,
               releaseAllTip,
               if (!_app.standalone) ...[handOverTip, handLaterTip, handAtTip],
@@ -1448,6 +1449,7 @@ class _LabScreenState extends State<LabScreen> {
               editLayoutTip,
               if (!_app.standalone) ...[startWithSxTip, if (!_phone) reopenTip],
             ], key: const ValueKey('player-help')),
+            if (!sxPhone(context)) _show3dButton(),
             editLayoutTip.wrap(
               MiniButton(
                 _arranging ? 'Editing layout' : 'Edit layout',
@@ -1458,50 +1460,17 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          "Plays your show's scenes and movements straight to the DMX interface. "
-          'Tap a button to start it, tap again to stop. On a MOVEMENTS page one replaces the other. '
-          "A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
-          'The APC mini, keyboard, tempo and Auto Show all work while it plays.',
-          style: Sx.sub,
-        ),
-        const SizedBox(height: 8),
-        InkWell(
-          onTap: () => setState(() => _gigHelp = !_gigHelp),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(_gigHelp ? Icons.arrow_drop_down : Icons.arrow_right, size: 18, color: Sx.dim),
-              Text('At a gig', style: TextStyle(fontSize: 13, color: Sx.dim)),
-            ],
-          ),
-        ),
-        if (_gigHelp)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              _app.standalone
-                  ? "If a USB DMX interface is unplugged, the player waits and resumes when it's plugged back in. The laptop stays awake while the player runs."
-                  : 'Hand over to ShowXpress stops the player and opens ShowXpress straight away, and ShowXpress carries on with what was playing '
-                        '(starting the player does the same the other way round). If the DMX interface gets unplugged the player waits and carries on '
-                        "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
-                        "The laptop doesn't sleep while the player runs. Scenes, chases and movements were checked against ShowXpress's own DMX output; "
-                        "which button wins when two use the same light isn't measured yet.",
-              style: Sx.sub,
-            ),
-          ),
-        const SizedBox(height: 14),
-        if (_app.vizPoppedOut && !_phone)
-          dock3dTip.wrap(MiniButton('Dock 3D', onPressed: _returnDock))
-        else
-          show3dTip.wrap(MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock)),
-        const SizedBox(height: 12),
+        if (sxPhone(context)) Align(alignment: Alignment.centerLeft, child: _show3dButton()),
+        const SizedBox(height: 6),
         _controls(),
         _messages(),
       ],
     ),
   );
+
+  Widget _show3dButton() => _app.vizPoppedOut && !_phone
+      ? dock3dTip.wrap(MiniButton('Dock 3D', onPressed: _returnDock))
+      : show3dTip.wrap(MiniButton('Show 3D', icon: Icons.view_in_ar, on: _show3d, onPressed: _toggleDock));
 
   Widget _startTip(Widget button) => _app.standalone ? button : startWithSxTip.wrap(button);
 
@@ -1566,14 +1535,6 @@ class _LabScreenState extends State<LabScreen> {
                 ],
               ),
             ),
-            if (!sxPhone(context)) ...[
-              releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
-              ValueListenableBuilder(
-                valueListenable: _live.bo,
-                builder: (context, bo, _) =>
-                    blackoutTip.wrap(MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout)),
-              ),
-            ],
           ],
         ),
         Wrap(

@@ -124,6 +124,24 @@ class _DropCardState extends State<DropCard> {
         final expanded = _expanded ?? (!widget.compact && info.settings.on && (!phone || info.playing));
         final transport = _transport(info, hero: wide && expanded);
         final settingsButton = MiniButton(expanded ? 'Hide drop settings' : 'Drop settings', onPressed: () => _showSettings(!expanded));
+        // Off and not being set up: one line, so it doesn't push the show down.
+        if (!info.settings.on && !expanded) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SxHeader(
+                'Drop engine',
+                actions: [
+                  const ControlHelp('Drop controls', [_dropOn, _armDrop, _fireDrop, _autoDrop, _holdColour, _buildDepth, _holdDrop]),
+                  settingsButton,
+                  _dropOn.wrap(SxLabeledSwitch('On', value: false, onChanged: _busy ? null : (on) => _patch({'on': on}))),
+                ],
+              ),
+              Text('Off. Turn it on to arm and fire drops.', key: const ValueKey('drop-off-line'), style: Sx.sub),
+              ErrorBox(_error),
+            ],
+          );
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

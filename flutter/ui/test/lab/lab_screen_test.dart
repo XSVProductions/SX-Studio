@@ -650,7 +650,8 @@ void main() {
         ],
       );
     final h = await pumpLab(t, s);
-    await t.tap(find.text('COLORS').last);
+    // The board comes first now; a second COLORS further down is in a card below it.
+    await t.tap(find.text('COLORS').first);
     await t.pump();
     await t.pump();
     expect(find.text('RED'), findsNothing);

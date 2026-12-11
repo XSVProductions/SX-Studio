@@ -57,6 +57,8 @@ void main() {
       ],
     });
     final (_, end) = await pumpScreen(t, c, HealthScreen.new);
+    await t.tap(find.text('Applied fixes (1)'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Revert'));
     await t.pumpAndSettle();
     await pressInDialog(t, 'Revert');
@@ -72,7 +74,7 @@ void main() {
     await t.tap(find.text('Full details'));
     await t.pumpAndSettle();
     expect(find.text('Put back live.ini.'), findsOneWidget);
-    expect(find.text('Fixes you applied (1)'), findsNothing);
+    expect(find.text('Applied fixes (1)'), findsNothing);
     await end();
   });
 
@@ -86,12 +88,14 @@ void main() {
       },
     });
     final (_, end) = await pumpScreen(t, c, HealthScreen.new);
+    await t.tap(find.text('Applied fixes (1)'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Revert'));
     await t.pumpAndSettle();
     await pressInDialog(t, 'Revert');
     await pressInDialog(t, 'Cancel');
     expect(c.posts, hasLength(1));
-    expect(find.text('Fixes you applied (1)'), findsOneWidget);
+    expect(find.text('Applied fixes (1)'), findsOneWidget);
     await end();
   });
 

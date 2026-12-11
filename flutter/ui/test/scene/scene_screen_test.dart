@@ -249,7 +249,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('after the queue saved, the list and the open scene are read again', (tester) async {
+  testWidgets('queue updates the index and keeps a draft when the open scene changed', (tester) async {
     await pumpScreen(tester);
     await openScene(tester);
     await tester.tap(find.text('Copy step'));
@@ -264,13 +264,25 @@ void main() {
     await tester.pumpAndSettle();
     expect((listReads, sceneReads), (1, 1));
 
-    // the queue ran: its saves are in the show, the edits on screen are gone, no question asked
+    sceneEdit = (scene) => scene['sha'] = 'changed-on-disk';
     queueDone = '2026-11-25T01:30:00';
     await app.refresh();
     await tester.pumpAndSettle();
     expect((listReads, sceneReads), (2, 2));
     expect(find.text('Leave this scene?'), findsNothing);
     expect(find.text('TEST SCENE'), findsOneWidget);
+    expect(find.text('Scene changed on disk'), findsOneWidget);
+    expect(app.dirtyTabs, {'scene'});
+    await tester.tap(find.text('Compare'));
+    await tester.pumpAndSettle();
+    expect(find.text('Compare scene versions'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reload saved scene'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reload').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Scene changed on disk'), findsNothing);
     expect(app.dirtyTabs, isEmpty);
     await finish(tester);
   });

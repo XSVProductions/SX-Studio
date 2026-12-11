@@ -4,6 +4,7 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../app_state.dart';
 import '../../theme.dart';
+import '../health/issue_row.dart' show askConfirm;
 import '../../widgets/sx_widgets.dart';
 import '../aim/aim_scope_dialog.dart';
 import '../viz/viz_fields.dart';
@@ -31,6 +32,7 @@ const _tidy = ControlTip('Tidy up', 'Arrange crowded and unplaced heads into row
 class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   RigPreview? _data;
   var _error = '';
+  var _editVersion = 0;
 
   /// Heads ticked as hung, saved or not.
   final _hung = <String>{};
@@ -58,7 +60,9 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   }
 
   @override
-  Future<void> load() async {
+  Future<void> load({bool replaceDraft = false}) async {
+    if (dirty && !replaceDraft) return;
+    final version = _editVersion;
     final app = AppScope.read(context);
     try {
       final d = await app.client.rig();
@@ -78,7 +82,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
       } on ApiException catch (e) {
         placesError = e.message;
       }
-      if (!mounted) return;
+      if (!mounted || version != _editVersion) return;
       setState(() {
         _data = d;
         _places = places;
@@ -91,11 +95,24 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _data = null;
         _error = e.message;
       });
+      return;
     }
     app.setDirty(tabId, false);
+  }
+
+  Future<void> _refresh() async {
+    if (dirty &&
+        !await askConfirm(
+          context,
+          "Refresh Tonight's Rig?",
+          const Text('Refreshing replaces your unsaved fixture changes with the saved rig.'),
+          'Discard and refresh',
+        )) {
+      return;
+    }
+    if (mounted) await load(replaceDraft: true);
   }
 
   void _reset(RigPreview d) {
@@ -126,6 +143,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
   bool get dirty => _hungDirty || _flipDirty || _moved.isNotEmpty;
 
   void _edit(VoidCallback f) {
+    _editVersion++;
     setState(f);
     AppScope.read(context).setDirty(tabId, dirty);
   }
@@ -168,7 +186,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
         what: 'rig',
         busy: "Saving tonight's rig.",
         after: () async {
-          await load();
+          await load(replaceDraft: true);
           if (mounted) AppScope.read(context).showEdited();
         },
       );
@@ -219,7 +237,7 @@ class _RigScreenState extends State<RigScreen> with ShowWatcher, RigReloads {
               sub:
                   'Tap the movers that are hung tonight. Chase scenes (CHASE, SKIP AROUND, SKIP FLASH...) drop the steps that would be dark without them, so nothing stutters. The BEAT scenes keep their style but are made again from where the hung heads are in the 2D view. Heads not hung are hidden in the 2D and 3D views, and the 3D view puts the hung heads where the 2D view has them. Tick them all again to put every scene back.',
               dirty: d == null ? null : dirty,
-              onRefresh: load,
+              onRefresh: _refresh,
             ),
             ErrorBox(_error),
             if (d == null && _error.isEmpty)

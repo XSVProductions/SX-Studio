@@ -186,7 +186,17 @@ void main() {
   testWidgets('reads the show again when ShowXpress closes or the queue saves', (tester) async {
     final e = _engine()..sxOpen = true;
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
-    await checkReloads(tester, e, app, 'rig', '/api/rig', () => tap(tester, find.text('#3').first));
+    await tap(tester, find.text('#3').first);
+    e.queueRan = '2026-12-11T01:00:00';
+    await poll(tester, app);
+    expect(app.dirtyTabs, {'rig'});
+    await tap(tester, find.text('Refresh').first);
+    expect(find.text("Refresh Tonight's Rig?"), findsOneWidget);
+    await tap(tester, find.text('Cancel').last);
+    expect(app.dirtyTabs, {'rig'});
+    await tap(tester, find.text('Refresh').first);
+    await tap(tester, find.text('Discard and refresh'));
+    expect(app.dirtyTabs, isEmpty);
     expect(find.text('2 of 3 hung'), findsOneWidget);
     await finish(tester, app);
   });

@@ -113,23 +113,42 @@ class BuskingStrip extends StatelessWidget {
             ),
             if (groups.isNotEmpty) ...[
               const SizedBox(height: 6),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final g in groups)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: _GroupDimmerSlider(
-                          label: g.name,
-                          level: safety.groupDimmers[g.key] ?? 1.0,
-                          compact: phone,
-                          onChanged: (v) => onGroupDimmer(g.key, v),
-                        ),
-                      ),
-                    if (anyDimmed) MiniButton('Reset dimmers', onPressed: onResetDimmers),
-                  ],
-                ),
+              LayoutBuilder(
+                builder: (context, c) {
+                  Widget slider(SafetyGroupInfo g, bool fill) => _GroupDimmerSlider(
+                    label: g.name,
+                    heads: g.heads,
+                    level: safety.groupDimmers[g.key] ?? 1.0,
+                    compact: phone,
+                    fill: fill,
+                    onChanged: (v) => onGroupDimmer(g.key, v),
+                  );
+                  final reset = anyDimmed ? MiniButton('Reset dimmers', onPressed: onResetDimmers) : null;
+                  // A laptop spreads the dimmers over the whole width, so each
+                  // name shows in full. Too narrow for that (a phone, a small
+                  // window) they keep a fixed width and scroll.
+                  final room = c.maxWidth - (reset == null ? 0 : 120);
+                  if (!phone && room / groups.length >= 180) {
+                    return Row(
+                      children: [
+                        for (final g in groups)
+                          Expanded(
+                            child: Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, true)),
+                          ),
+                        ?reset,
+                      ],
+                    );
+                  }
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false)),
+                        ?reset,
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ],
@@ -263,60 +282,74 @@ class _SpeedBar extends StatelessWidget {
   );
 }
 
+/// One group dimmer: the group's name, a slider and the level. With [fill]
+/// it takes the width it is given and the name gets all of it but what the
+/// slider (90 px at least) and the level need.
 class _GroupDimmerSlider extends StatelessWidget {
-  const _GroupDimmerSlider({required this.label, required this.level, required this.compact, required this.onChanged});
+  const _GroupDimmerSlider({required this.label, required this.heads, required this.level, required this.compact, required this.fill, required this.onChanged});
 
   final String label;
+  final int heads;
   final double level;
-  final bool compact;
+  final bool compact, fill;
   final ValueChanged<double> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final pct = (level * 100).round();
+    final tip = '$label, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
     return Container(
-      width: compact ? 168 : 196,
+      key: ValueKey('group-dimmer-$label'),
+      width: fill ? null : (compact ? 168 : 196),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: Sx.well,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: pct < 100 ? Sx.amber : Sx.line),
       ),
-      child: Row(
-        children: [
-          Flexible(
-            flex: 0,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: compact ? 64 : 78),
+      child: LayoutBuilder(
+        builder: (context, c) => Row(
+          children: [
+            // The name answers a finger held on it. The slider's tip is for
+            // the mouse only, since a finger there moves the level.
+            HoverTip(
+              message: tip,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: fill ? (c.maxWidth - 34 - 90).clamp(64.0, double.infinity) : (compact ? 64 : 78)),
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Sx.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            Expanded(
+              child: HoverTip(
+                message: tip,
+                touch: false,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                    activeTrackColor: pct < 100 ? Sx.amber : Sx.accent,
+                    inactiveTrackColor: Sx.line,
+                    thumbColor: pct < 100 ? Sx.amber : Sx.accent,
+                  ),
+                  child: Slider(value: level.clamp(0.0, 1.0), onChanged: onChanged),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 34,
               child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: Sx.text, fontSize: 11.5, fontWeight: FontWeight.w600),
+                '$pct%',
+                textAlign: TextAlign.right,
+                style: TextStyle(color: pct < 100 ? Sx.amberText : Sx.dim, fontSize: 11),
               ),
             ),
-          ),
-          Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                activeTrackColor: pct < 100 ? Sx.amber : Sx.accent,
-                inactiveTrackColor: Sx.line,
-                thumbColor: pct < 100 ? Sx.amber : Sx.accent,
-              ),
-              child: Slider(value: level.clamp(0.0, 1.0), onChanged: onChanged),
-            ),
-          ),
-          SizedBox(
-            width: 34,
-            child: Text(
-              '$pct%',
-              textAlign: TextAlign.right,
-              style: TextStyle(color: pct < 100 ? Sx.amberText : Sx.dim, fontSize: 11),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

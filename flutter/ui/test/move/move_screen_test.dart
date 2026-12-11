@@ -372,7 +372,7 @@ void main() {
     final e = Engine();
     final app = await pumpMove(t, e);
     await open(t);
-    await t.tap(find.text('Show on the lights'));
+    await t.tap(find.text('Preview on rig'));
     for (var i = 0; i < 4; i++) {
       await t.pump();
     }
@@ -396,7 +396,7 @@ void main() {
     final e = Engine()..sxOpen = true;
     final app = await pumpMove(t, e);
     await open(t);
-    await t.tap(find.text('Show on the lights'));
+    await t.tap(find.text('Preview on rig'));
     await t.pump();
     await t.pump();
     expect(find.text('Close ShowXpress to see the movement on the lights?'), findsOneWidget);

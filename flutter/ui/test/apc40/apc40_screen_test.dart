@@ -78,6 +78,8 @@ void main() {
     await t.tap(_pad('BLUE'));
     await t.pump();
     expect(find.text('Pad: row 1, column 2'), findsOneWidget);
+    await t.tap(find.text('Auto-advance to next empty pad'));
+    await t.pump();
     await t.tap(find.text('SPIN'));
     await t.pump();
     expect(find.text('Pad: row 1, column 3'), findsOneWidget);
@@ -87,7 +89,7 @@ void main() {
     await t.tap(find.text('Save APC40 pages'));
     await t.pumpAndSettle();
     expect(_savedPads(c, 0), {'32': 'RED', '33': 'SPIN'});
-    expect(find.text('Saved. The APC40 uses it straight away.'), findsOneWidget);
+    expect(find.text('APC40 layout saved on this device.'), findsOneWidget);
     await end();
   });
 

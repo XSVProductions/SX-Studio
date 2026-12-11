@@ -22,6 +22,12 @@ const _widgetNotes = {
 };
 const _liveWidgetHeights = {'widget_tempo': 3, 'widget_faders': 3, 'widget_hotkeys': 2};
 
+/// The size a section is being dragged to, shown live before the drag ends.
+/// Kept per canvas so the draft (and its undo list) changes once, on release.
+typedef _Resizing = ({String id, int w, int h});
+final _resizing = Expando<ValueNotifier<_Resizing?>>();
+ValueNotifier<_Resizing?> _resizeOf(Object canvas) => _resizing[canvas] ??= ValueNotifier(null);
+
 /// Turns the old order into evenly spaced full-width sections on first edit.
 /// A first phone layout inherits section order, with its own smaller grid.
 PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, required double width}) {
@@ -205,24 +211,38 @@ class LabGridCanvas extends StatelessWidget {
         key: canvasKey,
         width: width,
         height: (bottom + (editing ? 2 : 0)) * _rowHeight,
-        child: Stack(
-          children: [
-            if (candidates.isNotEmpty)
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(border: Border.all(color: Sx.accent)),
+        child: ValueListenableBuilder<_Resizing?>(
+          valueListenable: _resizeOf(canvasKey),
+          builder: (context, resizing, _) => Stack(
+            children: [
+              if (candidates.isNotEmpty)
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(border: Border.all(color: Sx.accent)),
+                  ),
                 ),
-              ),
-            for (final section in visible)
-              Positioned(
-                key: ValueKey(section.id),
-                left: section.x * _column,
-                top: section.y * _rowHeight,
-                width: section.w * _column - _gap,
-                height: (section.collapsed && !editing ? 1 : section.h) * _rowHeight - _gap,
-                child: _section(section),
-              ),
-          ],
+              for (final saved in visible)
+                if (resizing != null && resizing.id == saved.id ? saved.copyWith(w: resizing.w, h: resizing.h) : saved case final section)
+                  Positioned(
+                    key: ValueKey(section.id),
+                    left: section.x * _column,
+                    top: section.y * _rowHeight,
+                    width: section.w * _column - _gap,
+                    height: (section.collapsed && !editing ? 1 : section.h) * _rowHeight - _gap,
+                    // Always the same widgets, so the resize handle keeps its drag.
+                    child: DecoratedBox(
+                      position: DecorationPosition.foreground,
+                      decoration: identical(section, saved)
+                          ? const BoxDecoration()
+                          : BoxDecoration(
+                              border: Border.all(color: Sx.accent, width: 2),
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                      child: _section(section),
+                    ),
+                  ),
+            ],
+          ),
         ),
       ),
     );
@@ -255,14 +275,15 @@ class LabGridCanvas extends StatelessWidget {
                 onTap: () => onEdit(grid.replace(saved.copyWith(collapsed: !saved.collapsed))),
                 child: sectionTitle,
               ),
-            if (!section.collapsed || editing)
+            if ((!section.collapsed || editing) && page != null)
+              Expanded(child: LayoutBuilder(builder: (context, box) => _buttons(section, page.tiles, box.maxHeight)))
+            else if (!section.collapsed || editing)
               Expanded(
                 child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (_widgetNotes[section.id] case final note? when editing) Text(note, style: Sx.sub.copyWith(fontSize: 12, height: 1.25)),
-                      if (page != null) _buttons(section, page.tiles),
                       if (!editing && body != null) body,
                     ],
                   ),
@@ -309,7 +330,22 @@ class LabGridCanvas extends StatelessWidget {
           ),
         ),
         if ((page == null ? null : deletePageAction(page)) case final delete?) ...[const SizedBox(width: 5), delete],
-        _ResizeHandle(title: title, apply: (delta) => _resize(section, delta)),
+        _ResizeHandle(
+          title: title,
+          // Measured from the saved size: [section] may be the preview.
+          preview: (delta) {
+            if (delta == null) {
+              _resizeOf(canvasKey).value = null;
+              return;
+            }
+            final (w, h) = _sizeFor(_saved(section), delta);
+            _resizeOf(canvasKey).value = (id: section.id, w: w, h: h);
+          },
+          apply: (delta) {
+            _resizeOf(canvasKey).value = null;
+            _resize(_saved(section), delta);
+          },
+        ),
       ],
     ),
   );
@@ -320,79 +356,116 @@ class LabGridCanvas extends StatelessWidget {
     onEdit(grid.replace(next, reposition: next.h > section.h));
   }
 
-  void _resize(PlayerGridSection section, Offset delta) {
+  PlayerGridSection _saved(PlayerGridSection section) => grid.sections.firstWhere((item) => item.id == section.id);
+
+  /// The grid size a drag by [delta] gives [section].
+  (int, int) _sizeFor(PlayerGridSection section, Offset delta) {
     final w = (section.w + (delta.dx / _column).round()).clamp(math.min(grid.gridCols, 2), grid.gridCols - section.x).toInt();
     final minHeight = section.id == 'widget_3d'
         ? 3
         : pages.containsKey(section.id)
         ? 2
         : 1;
-    final h = (section.h + (delta.dy / _rowHeight).round()).clamp(minHeight, playerGridMaxRows + 3);
-    if (w == section.w && h == section.h) return;
-    final cols = w >= section.w ? section.cols : (section.cols * w / section.w).floor().clamp(1, section.cols);
-    final rows = h >= section.h ? section.rows : math.min(section.rows, math.max(1, h - 1));
-    final resized = section.resizeCells(cols, rows).copyWith(w: w, h: h);
-    onEdit(grid.replace(resized, reposition: true));
+    final h = (section.h + (delta.dy / _rowHeight).round()).clamp(minHeight, playerGridMaxRows + 3).toInt();
+    return (w, h);
   }
 
-  Widget _buttons(PlayerGridSection section, List<LabTile> tiles) {
+  /// Keeps the page's rows, columns and buttons: they scale to the new size.
+  /// Fewer/More columns and rows are what change the cells.
+  void _resize(PlayerGridSection section, Offset delta) {
+    final (w, h) = _sizeFor(section, delta);
+    if (w == section.w && h == section.h) return;
+    onEdit(grid.replace(section.copyWith(w: w, h: h), reposition: true));
+  }
+
+  /// The page's cells share the section's space, so the buttons grow and
+  /// shrink with it (up to twice their usual height). Only when even small
+  /// buttons don't fit does the page scroll.
+  Widget _buttons(PlayerGridSection section, List<LabTile> tiles, double height) {
     final byId = {for (final tile in tiles) tile.sec: tile};
     final placed = {for (final entry in section.cells.entries) entry.value: byId[entry.key]};
     return LayoutBuilder(
       builder: (context, box) {
         final gap = math.min(6.0, box.maxWidth / section.cols / 4);
         final w = math.max(1.0, (box.maxWidth - gap * (section.cols - 1)) / section.cols);
-        return Column(
+        final space = height - 4;
+        final rowGap = math.min(_gap, space / section.rows / 6);
+        final fit = (space - rowGap * (section.rows - 1)) / section.rows;
+        final h = fit.clamp(_minCellHeight, _cellHeight * 2).toDouble();
+        final grid = Column(
           children: [
             for (var row = 0; row < section.rows; row++)
               Padding(
-                padding: EdgeInsets.only(top: row == 0 ? 4 : _gap),
+                padding: EdgeInsets.only(top: row == 0 ? 4 : rowGap),
                 child: Row(
                   children: [
                     for (var col = 0; col < section.cols; col++) ...[
                       if (col > 0) SizedBox(width: gap),
-                      _cell(section, (row: row, col: col), placed[(row: row, col: col)], w),
+                      _cell(section, (row: row, col: col), placed[(row: row, col: col)], w, h),
                     ],
                   ],
                 ),
               ),
           ],
         );
+        return fit < _minCellHeight ? SingleChildScrollView(child: grid) : grid;
       },
     );
   }
 
-  Widget _cell(PlayerGridSection section, PlayerCell cell, LabTile? button, double width) {
-    if (!editing) return button == null ? SizedBox(width: width, height: _cellHeight) : liveTile(button, width);
+  Widget _cell(PlayerGridSection section, PlayerCell cell, LabTile? button, double width, double height) {
+    if (!editing) return button == null ? SizedBox(width: width, height: height) : _scaled(width, height, (w) => liveTile(button, w));
     return DragTarget<_ButtonDrag>(
       onWillAcceptWithDetails: (details) => details.data.section == section.id,
       onAcceptWithDetails: (details) => onEdit(grid.replace(section.placeButton(details.data.id, cell))),
       builder: (context, hovered, _) => Container(
         key: ValueKey('cell-${section.id}-${cell.row}-${cell.col}'),
         width: width,
-        height: _cellHeight,
+        height: height,
         decoration: BoxDecoration(
           border: Border.all(color: hovered.isEmpty ? Sx.line2 : Sx.accent),
           borderRadius: BorderRadius.circular(5),
         ),
         child: button == null
             ? null
-            : Row(
-                children: [
-                  Expanded(child: _dragButton(section.id, button.sec, button.title, tile: button)),
-                  if (button.custom && width >= 64)
-                    IconButton(
-                      tooltip: 'Remove ${button.title}',
-                      onPressed: () => removeButton(section.id, button.sec),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(width: 28, height: 36),
-                      icon: Icon(Icons.close, size: 15, color: Sx.redText),
-                    ),
-                ],
+            : _scaled(
+                width - 2,
+                height - 2,
+                (w) => Row(
+                  children: [
+                    Expanded(child: _dragButton(section.id, button.sec, button.title, tile: button)),
+                    if (button.custom && w >= 64)
+                      IconButton(
+                        tooltip: 'Remove ${button.title}',
+                        onPressed: () => removeButton(section.id, button.sec),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(width: 28, height: 36),
+                        icon: Icon(Icons.close, size: 15, color: Sx.redText),
+                      ),
+                  ],
+                ),
               ),
       ),
     );
   }
+}
+
+const _minCellHeight = 18.0;
+
+/// Draws [child] at its usual size (or bigger) and scales it down evenly to
+/// [width] x [height] when the cell is smaller, so a small page keeps every
+/// button, just smaller. [child] gets the width it is drawn at.
+Widget _scaled(double width, double height, Widget Function(double width) child) {
+  final width0 = math.max(1.0, width), height0 = math.max(1.0, height);
+  final s = math.min(1.0, math.min(height0 / _cellHeight, width0 / 90));
+  return SizedBox(
+    width: width0,
+    height: height0,
+    child: FittedBox(
+      fit: BoxFit.fill,
+      child: SizedBox(width: width0 / s, height: height0 / s, child: child(width0 / s)),
+    ),
+  );
 }
 
 Widget _dragButton(String section, String id, String title, {LabTile? tile}) {
@@ -443,8 +516,12 @@ class _GridDrag<T extends Object> extends Draggable<T> {
 }
 
 class _ResizeHandle extends StatefulWidget {
-  const _ResizeHandle({required this.title, required this.apply});
+  const _ResizeHandle({required this.title, required this.preview, required this.apply});
   final String title;
+
+  /// While dragging: the size so far, drawn but not saved. Null when the
+  /// drag is cancelled.
+  final ValueChanged<Offset?> preview;
   final ValueChanged<Offset> apply;
   @override
   State<_ResizeHandle> createState() => _ResizeHandleState();
@@ -461,8 +538,9 @@ class _ResizeHandleState extends State<_ResizeHandle> {
         cursor: SystemMouseCursors.resizeUpRight,
         child: GestureDetector(
           onPanStart: (_) => _delta = Offset.zero,
-          onPanUpdate: (details) => _delta += details.delta,
+          onPanUpdate: (details) => widget.preview(_delta += details.delta),
           onPanEnd: (_) => widget.apply(_delta),
+          onPanCancel: () => widget.preview(null),
           child: Padding(
             padding: const EdgeInsets.all(5),
             child: Icon(Icons.open_in_full, size: 16, color: Sx.dim),

@@ -762,6 +762,38 @@ void main() {
     });
   }
 
+  testWidgets('resizing a page shows the new size while dragging and keeps every button, scaled', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final handle = find.byTooltip('Resize COLORS');
+    await t.ensureVisible(handle);
+    await t.pumpAndSettle();
+    final cell = find.byKey(const ValueKey('cell-1-0-0'));
+    final before = t.getSize(cell);
+    final drag = await t.startGesture(t.getCenter(handle), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 10; i++) {
+      await drag.moveBy(const Offset(-50, 0));
+      await t.pump();
+    }
+    final during = t.getSize(cell);
+    expect(during.width, lessThan(before.width * .7), reason: 'the page follows the whole drag before it ends');
+    expect(find.text('Undo'), findsOneWidget);
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.getSize(cell).width, during.width);
+    for (final title in ['RED', 'RAINBOW CHASE']) {
+      expect(find.text(title), findsWidgets, reason: '$title stays on its page');
+    }
+    await t.tap(find.text('Save layout'));
+    await t.pumpAndSettle();
+    final colors = ((s.layout['desktop']! as Map)['sections']! as List).singleWhere((page) => page['id'] == '1') as Map;
+    expect(colors['tray'] ?? const [], isEmpty, reason: 'nothing goes to the overflow tray');
+    expect((colors['cells'] as Map).keys, containsAll(['page1_button1', 'page1_button2']));
+    await h.end();
+  });
+
   testWidgets('SX Player never renders Compare or polls /api/compare', (t) async {
     final s = Script();
     final h = await pumpLab(t, s);

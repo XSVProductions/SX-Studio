@@ -148,6 +148,47 @@ class _Header extends StatelessWidget {
         ),
       ),
     );
+    // Who drives the lights right now, one tap from the player. ShowXpress mode
+    // already shows ShowXpress open/closed, so there only a running player
+    // or live aim needs saying.
+    Widget? output({bool compact = false}) {
+      final s = app.status;
+      if (s == null) return null;
+      final on = s.play || s.live;
+      if (!on && !app.standalone) return null;
+      final text = s.play
+          ? (compact ? 'Player live' : 'SX Player: live DMX')
+          : s.live
+          ? (compact ? 'Aim live' : 'Live aim: sending DMX')
+          : (compact ? 'Player off' : 'SX Player stopped');
+      final tone = on ? Sx.green : Sx.dim;
+      return Tooltip(
+        message: on ? 'These lights are being driven by SX Studio now. Tap to open SX Player.' : 'Nothing is sending light. Tap to open SX Player.',
+        child: InkWell(
+          key: const ValueKey('output-status'),
+          borderRadius: BorderRadius.circular(99),
+          onTap: () => app.go('lab'),
+          child: Container(
+            height: compact ? 32 : null,
+            padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: compact ? 0 : 6),
+            decoration: Sx.tint(tone, radius: 99),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 5,
+              children: [
+                Icon(on ? Icons.circle : Icons.circle_outlined, size: compact ? 9 : 10, color: tone),
+                Text(
+                  text,
+                  style: TextStyle(color: tone, fontSize: compact ? 10.5 : 12.5, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     Widget settings() => Tooltip(
       message: 'Settings',
       child: InkWell(
@@ -179,7 +220,7 @@ class _Header extends StatelessWidget {
               spacing: 5,
               children: [
                 Expanded(child: WorkspaceSwitch(app.workspace!)),
-                if (photoLock) photoBadge(compact: true),
+                if (photoLock) photoBadge(compact: true) else ?output(compact: true),
                 if (!app.standalone)
                   Tooltip(
                     message: open ? 'Close ShowXpress' : 'Launch ShowXpress',
@@ -242,6 +283,7 @@ class _Header extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    ?output(compact: phone),
                     if (photoLock) photoBadge(compact: phone),
                     if (auto != null && auto.running)
                       Tooltip(

@@ -381,7 +381,10 @@ class _TabBar extends StatelessWidget {
                 onTap: () => app.go(inGroup.single.id),
                 padding: pad,
                 amberIndicator: amber,
-                child: Text(m.nameOf(inGroup.single)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [Text(m.nameOf(inGroup.single)), if (app.dirtyTabs.contains(inGroup.single.id)) const _UnsavedDot()],
+                ),
               )
             else
               MenuAnchor(
@@ -398,7 +401,7 @@ class _TabBar extends StatelessWidget {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         textStyle: const TextStyle(fontFamily: Sx.body, fontSize: 13.5, fontWeight: FontWeight.w600, letterSpacing: .3),
                       ),
-                      child: Text(m.nameOf(t)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [Text(m.nameOf(t)), if (app.dirtyTabs.contains(t.id)) const _UnsavedDot()]),
                     ),
                 ],
                 builder: (context, menu, _) {
@@ -415,6 +418,7 @@ class _TabBar extends StatelessWidget {
                         if (current == null || !phone) Text(g.title, style: current == null ? null : TextStyle(color: Sx.dim)),
                         if (current != null && !phone) Text('  ·  ', style: TextStyle(color: Sx.mute)),
                         if (current != null) Text(m.nameOf(current)),
+                        if (inGroup.any((t) => app.dirtyTabs.contains(t.id))) const _UnsavedDot(),
                         Icon(Icons.arrow_drop_down, size: 16, color: Sx.mute),
                       ],
                     ),
@@ -424,4 +428,21 @@ class _TabBar extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// The amber dot on a menu, or a menu item, whose tab holds unsaved edits.
+class _UnsavedDot extends StatelessWidget {
+  const _UnsavedDot();
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Unsaved changes',
+    child: Container(
+      key: const ValueKey('unsaved-dot'),
+      margin: const EdgeInsets.only(left: 6),
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(color: Sx.amber, shape: BoxShape.circle),
+    ),
+  );
 }

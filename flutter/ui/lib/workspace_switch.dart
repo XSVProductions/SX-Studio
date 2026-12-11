@@ -30,7 +30,7 @@ Future<void> chooseWorkspace(BuildContext context, WorkspaceMode mode, {String? 
   app.setBusy('Opening workspace.');
   try {
     final next = await app.client.switchWorkspace(mode, path: path, stop: output.isEmpty ? null : output);
-    if (!app.disposed) app.useWorkspace(next);
+    if (!app.disposed) app.useWorkspace(next, confirmed: true);
   } on ApiException catch (error) {
     if (!app.disposed) app.showResult(failedResult('sx', error.message));
   } finally {

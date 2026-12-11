@@ -86,7 +86,6 @@ class SettingsModel extends ChangeNotifier {
 
   /// The default tab label in this workspace.
   String defaultNameOf(TabDef t) => switch ((mode, t.id)) {
-    (WorkspaceMode.studio, 'scene') => 'Scenes',
     (WorkspaceMode.showXpress, 'presets') => 'Preset scene links',
     _ => t.name,
   };

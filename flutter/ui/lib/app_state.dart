@@ -46,16 +46,34 @@ class AppState extends ChangeNotifier {
   bool allowsTab(String id) => workspaceTab(id, workspace?.mode);
 
   /// Rebinds data and navigation after the laptop switches its document.
-  void useWorkspace(WorkspaceInfo next) {
+  /// [confirmed] is true when this device asked the user first; a switch
+  /// made elsewhere (the laptop, while a phone holds edits) says what was lost
+  /// instead of dropping it silently. Those edits belong to the old document,
+  /// whose saves the engine now refuses, so they can't be kept.
+  void useWorkspace(WorkspaceInfo next, {bool confirmed = false}) {
     final previous = workspace;
     workspace = next;
     client.workspaceRevision = next.revision;
     if (previous?.revision != next.revision) {
       if (previous != null || !allowsTab(tab)) tab = 'home';
+      final lost = confirmed || previous == null
+          ? const <String>[]
+          : [
+              for (final id in dirtyTabs)
+                for (final t in tabs)
+                  if (t.id == id) t.name,
+            ];
       dirtyTabs.clear();
       _fileRequests.clear();
       madeScenes.clear();
-      result = null;
+      result = lost.isEmpty
+          ? null
+          : SaveResult(
+              ResultTone.warn,
+              'The show was changed on another device',
+              lead: 'Now open: ${next.name.trim().isEmpty ? next.mode.label : next.name.trim()}.',
+              text: ['Unsaved edits in ${lost.join(', ')} were for the show that was open before, so they could not be kept.'],
+            );
       vizScene = (venueId: null, rigId: null);
       vizPoppedOut = false;
     }

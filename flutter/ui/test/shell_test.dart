@@ -13,6 +13,7 @@ import 'package:sx_studio/theme.dart';
 class _Engine {
   var sxOpen = false;
   var playing = false;
+  WorkspaceInfo? workspace;
   final posts = <String>[];
   var speedReads = 0;
   final settings = const SxSettings(tabHidden: ['apc'], tabNames: {'speed': 'Tempo'}).toJson();
@@ -31,6 +32,7 @@ class _Engine {
         'ok': true,
         'open': sxOpen,
         'play': playing,
+        if (workspace != null) 'workspace': workspace!.toJson(),
         'q': {'items': <Object>[], 'reopen': true},
       },
       '/api/settings' => {'ok': true, 'settings': settings, 'ver': '2.0.0', 'phone': true},
@@ -139,6 +141,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.posts, contains('/api/lab/handoff'));
     expect(engine.posts, isNot(contains('/api/sx/launch')));
+    await end(tester, app);
+  });
+
+  testWidgets('menus mark unsaved tabs, and a switch made elsewhere says which edits were lost', (tester) async {
+    final engine = _Engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'r1', name: 'Wedding', path: 'C:/P/Wedding.sxshow');
+    final app = await pump(tester, engine);
+    expect(find.byKey(const ValueKey('unsaved-dot')), findsNothing);
+    app.setDirty('scene', true);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('unsaved-dot')), findsOneWidget);
+    engine.workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'r2', name: 'Party', path: 'C:/P/Party.sxshow');
+    await app.refresh();
+    await tester.pump();
+    expect(app.result?.title, 'The show was changed on another device');
+    expect(app.result?.text.single, contains('Scene Editor'));
+    expect(app.dirtyTabs, isEmpty);
     await end(tester, app);
   });
 }

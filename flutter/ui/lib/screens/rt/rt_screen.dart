@@ -35,6 +35,7 @@ const _syncRig = ControlTip('Also update the rig and strobe', 'Use the placed he
 class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   RtPreview? _data;
   var _error = '';
+  final _walkTransport = ValueNotifier<({bool active, VoidCallback? end})>((active: false, end: null));
 
   /// Slot key to head id, saved or not.
   final _assign = <String, String>{};
@@ -56,6 +57,12 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   void initState() {
     super.initState();
     load();
+  }
+
+  @override
+  void dispose() {
+    _walkTransport.dispose();
+    super.dispose();
   }
 
   @override
@@ -199,11 +206,15 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     final free = Map<String, RtPlace>.of(_free);
     final b = TextStyle(color: Sx.text, fontWeight: FontWeight.w700);
     return ScreenBody(
-      bar: app.standalone
-          ? null
-          : SaveBar(
-              hint: _hint(app, d),
-              actions: [
+      bar: ValueListenableBuilder(
+        valueListenable: _walkTransport,
+        builder: (context, walk, _) {
+          if (app.standalone && !walk.active) return const SizedBox.shrink();
+          return SaveBar(
+            hint: walk.active ? 'Load-in walk is active.' : _hint(app, d),
+            actions: [
+              if (walk.active) OutlinedButton(style: sxDangerStyle(), onPressed: walk.end, child: const Text('End walk')),
+              if (!app.standalone) ...[
                 OutlinedButton(
                   onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
                       ? () => _edit(() {
@@ -222,9 +233,12 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                   ),
                 ),
               ],
-            ),
+            ],
+          );
+        },
+      ),
       children: [
-        const LoadInCard(),
+        LoadInCard(transport: _walkTransport),
         SxCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -234,6 +248,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 help: const ControlHelp('Rig Test controls', [_rigId, _spotPick, _extraTowers, _unhung, _saveMap, _syncRig]),
                 dirty: d == null ? null : dirty,
                 onRefresh: app.standalone ? null : load,
+                refreshTip: 'Read the saved 2D placements and RIG ID setup',
                 sub: app.standalone
                     ? "Spot picking needs a 2D fixture map. Use Tonight's Rig to choose which fixtures are hung, or 3D View to place them."
                     : 'Play RIG ID, then match each mover to its spot on the 2D fixture map.',

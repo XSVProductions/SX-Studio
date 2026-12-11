@@ -36,50 +36,50 @@ const _words = {
     title: "Dance floor: tonight's aims",
     how: [
       (
-        'STEP 1 · CENTER',
+        'Aim the centre',
         "Aim every head at the center of tonight's dancefloor, or just *one head per T-bar*: the head next to it gets the same aim (unless you aim that one too).",
       ),
-      ('STEP 2 · CORNER', 'Optional: aim a head at the same corner (front-left from the DJ) to set its size. A copied head gets this too.'),
+      ('Aim the corner', 'Optional: aim a head at the same corner (front-left from the DJ) to set its size. A copied head gets this too.'),
       (
-        'FOUR CORNERS',
+        'Four corners',
         'Optional, for heads that warn: in Aim live, turn on Four corners and aim the other three. The patterns then fit the floor even from a corner tower.',
       ),
       ('THEN', 'Save, close ShowXpress, press Refresh below, check the heads and Apply. *DF CHECK* comes on by itself when ShowXpress opens again.'),
     ],
     depth: 'Depth',
     size: '100% = patterns reach the corners you aimed. Lower keeps them a bit inside the floor.',
-    svg: 'dashed = dancefloor · amber = patterns',
+    svg: 'dashed = dancefloor, amber = patterns',
   ),
   AimMode.room: _Words(
     title: 'Room: AROUND ROOM for tonight',
     how: [
-      ('STEP 1 · CENTER', 'Aim every head at the middle of where AROUND ROOM should sweep (the walls around the room).'),
-      ('STEP 2 · CORNER', 'Optional: aim a head at the front-left edge of that sweep (from the DJ) to set its size.'),
+      ('Aim the centre', 'Aim every head at the middle of where AROUND ROOM should sweep (the walls around the room).'),
+      ('Aim the corner', 'Optional: aim a head at the front-left edge of that sweep (from the DJ) to set its size.'),
       ('THEN', 'Save, close ShowXpress, press Refresh below and Apply. *ROOM CHECK* comes on by itself when ShowXpress opens again.'),
     ],
     depth: 'Height',
     size: '100% = AROUND ROOM reaches the edge you aimed. Width = across the room, Height = up and down the walls.',
-    svg: 'dashed = what you aimed · amber = AROUND ROOM',
+    svg: 'dashed = what you aimed, amber = AROUND ROOM',
   ),
 };
 
 /// The last how-to step in an SX Studio project, where there is no ShowXpress
 /// to close or reopen.
 const _studioThen = {
-  AimMode.floor: 'Save, press Refresh below, check the heads and Apply. Then press *Play DF CHECK 140 + 251* to check, on the lights or in the 3D View.',
-  AimMode.room: 'Save, press Refresh below and Apply. Then press *Play ROOM CHECK* to check, on the lights or in the 3D View.',
+  AimMode.floor: 'Save, press Refresh below, check the heads and Apply. Then press Check dance floor aim to check, on the lights or in the 3D View.',
+  AimMode.room: 'Save, press Refresh below and Apply. Then press Check room aim to check, on the lights or in the 3D View.',
 };
 
 /// The buttons the remote row turns on, per mode (the old `remSets`). The
 /// first one goes on by itself when the tab opens.
 const _remoteSets = {
   AimMode.floor: [
-    RemoteSet('DF AIM (ADJUST)', ['DF AIM (ADJUST)'], tip: _floorAdjust),
-    RemoteSet('DF CHECK 140 + 251', ['DF CHECK 140', 'DF CHECK 251'], tip: _floorCheck),
+    RemoteSet('DF AIM (ADJUST)', ['DF AIM (ADJUST)'], tip: _floorAdjust, action: 'Show centre aim'),
+    RemoteSet('DF CHECK 140 + 251', ['DF CHECK 140', 'DF CHECK 251'], tip: _floorCheck, action: 'Check dance floor aim'),
   ],
   AimMode.room: [
-    RemoteSet('ROOM AIM (ADJUST)', ['ROOM AIM (ADJUST)'], tip: _roomAdjust),
-    RemoteSet('ROOM CHECK', ['ROOM CHECK'], tip: _roomCheck),
+    RemoteSet('ROOM AIM (ADJUST)', ['ROOM AIM (ADJUST)'], tip: _roomAdjust, action: 'Show centre aim'),
+    RemoteSet('ROOM CHECK', ['ROOM CHECK'], tip: _roomCheck, action: 'Check room aim'),
   ],
 };
 
@@ -105,8 +105,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   var _error = '';
   var _loading = true;
 
-  /// Modes whose sizes were taken from the show (the old `LD`).
-  final _sized = <AimMode>{};
+  final _sizes = <AimMode, ({int width, int depth, bool linked})>{};
   var _w = 100, _d = 100;
   var _linked = true;
 
@@ -121,13 +120,8 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     _load();
   }
 
-  // The old poll: `reloadAll` takes the sizes from the show again for both
-  // modes, and a ShowXpress close reads the show but keeps the typed sizes.
   @override
-  void onQueueRan() {
-    _sized.clear();
-    _load();
-  }
+  void onQueueRan() => _load();
 
   @override
   void onSxClosed() => _load();
@@ -149,11 +143,7 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       _error = err;
       if (p == null) return;
       _cache[m] = p;
-      if (_sized.add(m)) {
-        _linked = p.lastW == p.lastD;
-        _w = _clamp(p.lastW);
-        _d = _clamp(p.lastD);
-      }
+      _restoreSize(m, p);
     });
   }
 
@@ -164,17 +154,38 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       _p = _cache[m];
       _error = '';
       AppScope.read(context).hideResult();
-      _sized.remove(m);
+      _restoreSize(m, _p);
     });
     _load();
   }
 
-  void _setW(num v) => setState(() {
+  void _restoreSize(AimMode mode, AimPreview? preview) {
+    final width = _clamp(preview?.lastW ?? 100), depth = _clamp(preview?.lastD ?? 100);
+    final size = _sizes[mode] ?? (width: width, depth: depth, linked: width == depth);
+    _w = size.width;
+    _d = size.depth;
+    _linked = size.linked;
+  }
+
+  void _sizeChanged(VoidCallback update) {
+    setState(() {
+      update();
+      final preview = _cache[_mode];
+      if (_w == _clamp(preview?.lastW ?? 100) && _d == _clamp(preview?.lastD ?? 100)) {
+        _sizes.remove(_mode);
+      } else {
+        _sizes[_mode] = (width: _w, depth: _d, linked: _linked);
+      }
+    });
+    AppScope.read(context).setDirty('aim', _sizes.isNotEmpty);
+  }
+
+  void _setW(num v) => _sizeChanged(() {
     _w = _clamp(v);
     if (_linked) _d = _w;
   });
 
-  void _setD(num v) => setState(() {
+  void _setD(num v) => _sizeChanged(() {
     _d = _clamp(v);
     if (_linked) _w = _d;
   });
@@ -280,7 +291,11 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     await _save(
       'Applying to the show...',
       () => _client.aimApply(mode, w: w, d: d, force: force, review: scope.revision, scenes: scope.scenes, extra: scope.extra),
-      (r) => _applied(r, home: false),
+      (r) {
+        _sizes.remove(mode);
+        AppScope.read(context).setDirty('aim', _sizes.isNotEmpty);
+        return _applied(r, home: false);
+      },
     );
   }
 
@@ -309,13 +324,13 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
     final scope = await _review(mode, w: 100, d: 100, force: false, home: true);
     if (scope == null || !mounted) return;
     await _save('Resetting...', () => _client.aimHome(mode, review: scope.revision, scenes: scope.scenes, extra: scope.extra), (r) {
-      _sized.remove(mode);
+      _sizes.remove(mode);
+      AppScope.read(context).setDirty('aim', _sizes.isNotEmpty);
       return _applied(r, home: true);
     });
   }
 
   Future<void> _install() => _save('Adding the ROOM buttons...', _client.aimInstall, (r) {
-    _sized.remove(AimMode.room);
     return _installed(r);
   }, failed: 'Not saved');
 
@@ -472,14 +487,13 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         : app.sxBlocks
         ? "ShowXpress is open. This is queued and done as soon as you save and close ShowXpress."
         : '${_mode == AimMode.room ? 'Writes to ${p.targets.where((t) => !t.contains('CHECK')).join(', ').ifEmpty('AROUND ROOM')}' : 'Writes to all dancefloor movement scenes'}'
-              ' + CENTER SPOT (step 1 aims). Nothing is changed until you press Apply.';
-    final phone = sxPhone(context);
+              ' + CENTER SPOT (step 1 aims). Review the scene changes before saving.';
     final body = ScreenBody(
       bar: SaveBar(
         hint: hint,
         actions: [
-          _resetAim.wrap(OutlinedButton(onPressed: ok ? _home : null, child: Text(phone ? 'Reset' : 'Reset to normal'))),
-          FilledButton(onPressed: ok ? _apply : null, child: Text(phone ? 'Apply' : 'Apply to show')),
+          _resetAim.wrap(OutlinedButton(onPressed: ok ? _home : null, child: const Text('Review reset'))),
+          FilledButton(onPressed: ok ? _apply : null, child: const Text('Review scene updates')),
         ],
       ),
       children: [
@@ -516,37 +530,17 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
   }
 
   Widget _aimsCard(_Words words, AimPreview? p) {
-    final phone = sxPhone(context);
-    final how = [
-      for (final (head, text) in words.how.map((step) => AppScope.of(context).standalone && step.$1 == 'THEN' ? (step.$1, _studioThen[_mode]!) : step))
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: Sx.panel,
-            border: Border.all(color: Sx.line),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                head,
-                style: TextStyle(color: Sx.accent, fontSize: 12, letterSpacing: .6, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 2),
-              boldText(text, style: TextStyle(color: Sx.text2, fontSize: 13)),
-            ],
-          ),
-        ),
-    ];
+    final studio = AppScope.of(context).standalone;
     return SxCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SxHeader(
             words.title,
+            sub: 'Choose how to aim tonight, then review the scene updates.',
             actions: [
               ControlHelp('Aim controls', [
+                for (final (title, text) in words.how) ControlTip(title, studio && title == 'THEN' ? _studioThen[_mode]! : text.replaceAll('*', '')),
                 if (_mode == AimMode.floor) ...[_floorAdjust, _floorCheck] else ...[_roomAdjust, _roomCheck],
                 _aim3d,
                 _sameSize,
@@ -554,85 +548,38 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
               ]),
             ],
           ),
-          const SizedBox(height: 4),
-          boldText('Read from the scene *${_mode.aimTitle}* in ${AppScope.of(context).standalone ? 'this project' : 'ShowXpress'}.', style: Sx.sub),
-          const SizedBox(height: 14),
-          if (phone)
-            for (final h in how) Padding(padding: const EdgeInsets.only(bottom: 10), child: h)
-          else
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final (i, h) in how.indexed) ...[if (i > 0) const SizedBox(width: 10), Expanded(child: h)],
-                ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Tooltip(
+                message: studio ? 'Aim fixtures on the rig. Stop SX Player first.' : 'Aim fixtures on the rig. ShowXpress closes during live aim.',
+                child: OutlinedButton(onPressed: p == null || _error.isNotEmpty ? null : _goLive, child: const Text('Aim live')),
               ),
-            ),
-          if (!phone) const SizedBox(height: 14),
-          // the old `#aimrem`: SX Studio presses the ADJUST scene or the CHECK buttons
-          RemoteRow(tab: 'aim', sets: _remoteSets[_mode]!),
-          _liveCall(phone),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: _aim3d.wrap(
-              OutlinedButton(
-                onPressed: p == null || _error.isNotEmpty || AppScope.of(context).vizPoppedOut ? null : _aimFrom3D,
-                child: const Text('Aim from 3D'),
+              _aim3d.wrap(
+                OutlinedButton(
+                  onPressed: p == null || _error.isNotEmpty || AppScope.of(context).vizPoppedOut ? null : _aimFrom3D,
+                  child: const Text('Aim from 3D'),
+                ),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          RemoteRow(tab: 'aim', sets: _remoteSets[_mode]!),
           Row(
             children: [
               Expanded(child: _summary(p)),
-              OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+              Tooltip(
+                message: 'Read the saved scene aims again',
+                child: OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+              ),
             ],
           ),
           if (p != null && _error.isEmpty) ..._heads(p),
           if (p != null && _error.isEmpty) ..._boxes(p),
         ],
       ),
-    );
-  }
-
-  Widget _liveCall(bool phone) {
-    final text = Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: 'Aim live. ',
-            style: TextStyle(color: Sx.text, fontWeight: FontWeight.w600),
-          ),
-          TextSpan(
-            text: AppScope.of(context).standalone
-                ? 'Aim from here: slow, fine mouse control, and the real head follows as you drag. Stop the SX Player first, only one program can use the DMX interface.'
-                : 'Aim from here instead of ShowXpress: slow, fine mouse control, and the real head follows as you drag. ShowXpress closes while you aim and opens again when you finish.',
-          ),
-        ],
-      ),
-      style: TextStyle(color: Sx.text2, fontSize: 13),
-    );
-    final button = FilledButton.icon(
-      onPressed: _p == null || _error.isNotEmpty ? null : _goLive,
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
-        textStyle: const TextStyle(fontFamily: Sx.body, fontSize: 14, fontWeight: FontWeight.w700),
-      ),
-      icon: const Icon(Icons.gps_fixed, size: 16),
-      label: const Text('Aim live'),
-    );
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: Sx.tint(Sx.blue, radius: 12).copyWith(color: Sx.blue.withValues(alpha: .07)),
-      child: phone
-          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [text, const SizedBox(height: 10), button])
-          : Row(
-              children: [
-                Expanded(child: text),
-                const SizedBox(width: 14),
-                button,
-              ],
-            ),
     );
   }
 
@@ -695,8 +642,9 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
         ),
       ],
     );
-    final a = p.heads.where((h) => h.is140).toList(), b = p.heads.where((h) => !h.is140).toList();
-    return [group('140SR', a), if (b.isNotEmpty) group('251SR', b)];
+    final changed = p.heads.where((h) => h.op != 0 || h.ot != 0 || h.sized || h.warn.isNotEmpty);
+    final a = changed.where((h) => h.is140).toList(), b = changed.where((h) => !h.is140).toList();
+    return [if (a.isNotEmpty) group('140SR', a), if (b.isNotEmpty) group('251SR', b)];
   }
 
   List<Widget> _boxes(AimPreview p) {
@@ -770,11 +718,10 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
               CheckRow(
                 'Same both ways',
                 value: _linked,
-                onChanged: (v) {
+                onChanged: (v) => _sizeChanged(() {
                   _linked = v;
-                  if (v) _setW(_w);
-                  setState(() {});
-                },
+                  if (v) _d = _w;
+                }),
               ),
             ),
             Wrap(
@@ -812,7 +759,8 @@ class _AimScreenState extends State<AimScreen> with ShowWatcher {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Overall pattern size', style: Sx.title),
+          Text(_mode == AimMode.floor ? 'Dance Floor pattern size' : 'Room pattern size', style: Sx.title),
+          if (_sizes.containsKey(_mode)) Text('Unsaved', style: Sx.sub),
           const SizedBox(height: 4),
           Text(words.size, style: Sx.sub),
           const SizedBox(height: 4),

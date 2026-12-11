@@ -159,7 +159,7 @@ void main() {
     expect(find.widgetWithText(TextField, '120'), findsOneWidget);
     expect(find.widgetWithText(TextField, '90'), findsOneWidget);
 
-    await tester.tap(find.text('Apply to show'));
+    await tester.tap(find.text('Review scene updates'));
     await tester.pumpAndSettle();
     expect(posts['/api/apply'], isNull);
     await tester.tap(find.text(_aimTargets.last));
@@ -187,7 +187,7 @@ void main() {
   testWidgets('a head that looks wrong asks first, then applies with force', (tester) async {
     final (posts, app) = await _mount(tester, warn: 'corner very close/far - size limited, check this head');
     expect(find.textContaining('1 look wrong'), findsOneWidget);
-    await tester.tap(find.text('Apply to show'));
+    await tester.tap(find.text('Review scene updates'));
     await tester.pumpAndSettle();
     expect(find.text('1 head(s) look wrong'), findsOneWidget);
     expect(posts, isEmpty);
@@ -203,7 +203,7 @@ void main() {
 
   testWidgets('a movement can be added to the aim list, and taken off again', (tester) async {
     final (posts, app) = await _mount(tester);
-    await tester.tap(find.text('Apply to show'));
+    await tester.tap(find.text('Review scene updates'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add a movement'));
     await tester.pumpAndSettle();
@@ -251,39 +251,45 @@ void main() {
       ['DF AIM (ADJUST)'],
     ]);
     expect(find.textContaining('DF AIM (ADJUST) is on in ShowXpress.', findRichText: true), findsOneWidget);
-    expect(find.text('DF CHECK 140 + 251'), findsOneWidget);
+    expect(find.text('Check dance floor aim'), findsOneWidget);
 
     await tester.tap(find.text('Room'));
     await tester.pumpAndSettle();
     expect(presses.last, ['ROOM AIM (ADJUST)']);
-    await tester.tap(find.text('ROOM CHECK').first);
+    await tester.tap(find.text('Check room aim'));
     await tester.pumpAndSettle();
     expect(presses.last, ['ROOM CHECK']);
     app.dispose();
   });
 
-  testWidgets('a ShowXpress close reads the show and keeps the typed size, a queue run takes the size from the show again', (tester) async {
+  testWidgets('mode switches, a ShowXpress close and a queue run retain the typed size', (tester) async {
     final show = _Show()..sxOpen = true;
     final (_, app) = await _mount(tester, show: show);
-    final reads = show.reads;
     await tester.enterText(find.widgetWithText(TextField, '120'), '200');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '200'), findsOneWidget);
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dance Floor'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, '200'), findsOneWidget);
+    final modeReads = show.reads;
 
     show
       ..sxOpen = false
       ..lastW = 150;
     await app.refresh();
     await tester.pumpAndSettle();
-    expect(show.reads, reads + 1);
+    expect(show.reads, modeReads + 1);
     expect(find.widgetWithText(TextField, '200'), findsOneWidget, reason: 'the old `load()` keeps the sizes once taken');
 
     show.queueDone = '2026-11-25T01:00:00';
     await app.refresh();
     await tester.pumpAndSettle();
-    expect(show.reads, reads + 2);
-    expect(find.widgetWithText(TextField, '150'), findsOneWidget, reason: '`reloadAll` clears `LD`');
+    expect(show.reads, modeReads + 2);
+    expect(find.widgetWithText(TextField, '200'), findsOneWidget);
+    expect(app.dirtyTabs, {'aim'});
     app.dispose();
   });
 

@@ -60,7 +60,7 @@ FakeEngine _engine() =>
             };
 
 Future<void> _reviewAndSave(WidgetTester tester) async {
-  await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+  await tap(tester, find.widgetWithText(FilledButton, 'Review rig changes'));
   await tap(tester, find.text('Review selected'));
   await tap(tester, find.text('Save selected'));
 }
@@ -94,11 +94,11 @@ void main() {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
     expect(app.dirtyTabs, isEmpty);
-    expect(barButton<FilledButton>(tester, 'Save').onPressed, isNull);
+    expect(barButton<FilledButton>(tester, 'Review rig changes').onPressed, isNull);
     // #3 is not hung, so the chase loses its second step
     expect(find.text('1 of 2 steps', findRichText: true), findsOneWidget);
 
-    await tap(tester, find.text('#3').first);
+    await tap(tester, find.textContaining('#3', findRichText: true).first);
     expect(app.dirtyTabs, {'rig'});
     expect(find.text('all 2 steps', findRichText: true), findsOneWidget);
 
@@ -173,10 +173,10 @@ void main() {
     await tap(tester, find.widgetWithText(MiniButton, 'None').first);
     await tap(tester, find.widgetWithText(MiniButton, 'None').last);
     expect(find.text('0 of 3 hung'), findsOneWidget);
-    expect(barButton<FilledButton>(tester, 'Save').onPressed, isNull);
+    expect(barButton<FilledButton>(tester, 'Review rig changes').onPressed, isNull);
     expect(find.text('Tick at least one head.'), findsOneWidget);
 
-    await tap(tester, find.widgetWithText(TextButton, 'Undo'));
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Undo'));
     expect(find.text('2 of 3 hung'), findsOneWidget);
     expect(app.dirtyTabs, isEmpty);
     expect(e.posts, isEmpty);
@@ -186,7 +186,7 @@ void main() {
   testWidgets('reads the show again when ShowXpress closes or the queue saves', (tester) async {
     final e = _engine()..sxOpen = true;
     final app = await pumpScreen(tester, e, 'rig', RigScreen.new);
-    await tap(tester, find.text('#3').first);
+    await tap(tester, find.textContaining('#3', findRichText: true).first);
     e.queueRan = '2026-12-11T01:00:00';
     await poll(tester, app);
     expect(app.dirtyTabs, {'rig'});
@@ -253,7 +253,7 @@ void main() {
     expect(find.text('Arranged 2 heads in rows. Drag them to where they really hang, then Save.'), findsOneWidget);
 
     // Undo discards the tidy changes and clears the note
-    await tap(tester, find.widgetWithText(TextButton, 'Undo'));
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Undo'));
     expect(app.dirtyTabs, isEmpty);
     expect(find.textContaining('Arranged'), findsNothing);
 

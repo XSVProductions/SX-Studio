@@ -44,11 +44,12 @@ Future<void> enableRemote(BuildContext context, {Future<void> Function()? after}
 
 /// Buttons that go on together, under one name ("DF CHECK 140 + 251").
 class RemoteSet {
-  const RemoteSet(this.label, this.titles, {this.tip});
+  const RemoteSet(this.label, this.titles, {this.tip, this.action});
 
   final String label;
   final List<String> titles;
   final ControlTip? tip;
+  final String? action;
 }
 
 bool _isSetup(String page) => RegExp(r'^\s*setup\s*$', caseSensitive: false).hasMatch(page);
@@ -302,7 +303,7 @@ class _RemoteRowState extends State<RemoteRow> {
         final miss = s.titles.any((x) => !have.contains(x));
         final b = widget.large
             ? FilledButton(onPressed: miss ? null : () => _set(s), child: Text('Play ${s.label}'))
-            : MiniButton(s.label, on: identical(cur, s), onPressed: miss ? null : () => _set(s));
+            : MiniButton(s.action ?? s.label, on: identical(cur, s), onPressed: miss ? null : () => _set(s));
         actions.add(miss ? Tooltip(message: 'Not in the show yet', child: b) : s.tip?.wrap(b) ?? b);
       }
       if (widget.large) {
@@ -423,7 +424,8 @@ class _PlayerSetsState extends State<PlayerSets> {
   Future<String> _stop(SxClient client) async {
     for (final set in widget.sets) {
       for (final t in set.titles) {
-        await client.labTitle(t, on: false);
+        final result = await client.labTitle(t, on: false);
+        if (!result.ok) throw _Refused(result.error.isNotEmpty ? result.error : 'Could not stop $t.');
       }
     }
     return 'Stopped.';
@@ -432,8 +434,8 @@ class _PlayerSetsState extends State<PlayerSets> {
   Widget _playButton(RemoteSet set) {
     final press = _busy ? null : () => _run((c) => _play(c, set));
     final button = widget.large
-        ? FilledButton.icon(onPressed: press, icon: const Icon(Icons.play_arrow_rounded), label: Text('Play ${set.label}'))
-        : MiniButton('Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: press);
+        ? FilledButton.icon(onPressed: press, icon: const Icon(Icons.play_arrow_rounded), label: Text(set.action ?? 'Play ${set.label}'))
+        : MiniButton(set.action ?? 'Play ${set.label}', icon: Icons.play_arrow_rounded, onPressed: press);
     return set.tip?.wrap(button) ?? button;
   }
 

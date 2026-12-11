@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
@@ -112,7 +113,45 @@ class HeadMap extends StatefulWidget {
 }
 
 class _HeadMapState extends State<HeadMap> {
-  Offset? _from, _to;
+  Offset? _from, _to, _down;
+
+  /// Moves the pickable dots apart until none covers another, so every head
+  /// can be clicked on a dense truss (ShowXpress puts icons 13 px apart).
+  /// Each dot stays as near its place as it can; faint dots stay put.
+  static List<({SceneView2dHead v, Offset c})> _spread(List<({SceneView2dHead v, Offset c})> spots, Set<String> pickable, double dot, Size size) {
+    final ix = [
+      for (final (i, s) in spots.indexed)
+        if (pickable.contains(s.v.id)) i,
+    ];
+    final at = [for (final s in spots) s.c];
+    final gap = dot + 2;
+    for (var round = 0; round < 40; round++) {
+      var moved = false;
+      for (var a = 0; a < ix.length; a++) {
+        for (var b = a + 1; b < ix.length; b++) {
+          final i = ix[a], j = ix[b];
+          var d = at[j] - at[i];
+          var dist = d.distance;
+          if (dist >= gap) continue;
+          // Same spot: part them along a direction of their own.
+          if (dist < .01) {
+            final angle = b * 2.399963;
+            d = Offset(math.cos(angle), math.sin(angle));
+            dist = 1;
+          }
+          final push = d / dist * ((gap - dist) / 2 + .01);
+          at[i] -= push;
+          at[j] += push;
+          moved = true;
+        }
+      }
+      for (final i in ix) {
+        at[i] = Offset(at[i].dx.clamp(dot / 2, math.max(dot / 2, size.width - dot / 2)), at[i].dy.clamp(dot / 2, math.max(dot / 2, size.height - dot / 2)));
+      }
+      if (!moved) break;
+    }
+    return [for (final (i, s) in spots.indexed) (v: s.v, c: at[i])];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -147,10 +186,19 @@ class _HeadMapState extends State<HeadMap> {
             // Centred across the width when the view is taller than wide.
             final left = (w - ew * scale) / 2;
             Offset at(SceneView2dHead v) => Offset(left + (v.x! - x0 + _icon / 2) * scale, pad + (v.y! - y0 + _icon / 2) * scale);
-            final spots = [for (final v in placed) (v: v, c: at(v))];
+            final spots = _spread([for (final v in placed) (v: v, c: at(v))], byId.keys.toSet(), dot, Size(w, h));
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onPanStart: widget.onBox == null ? null : (d) => setState(() => _from = _to = d.localPosition),
+              // A box is for the mouse. On a touch screen a drag over the map
+              // scrolls the page, and heads are picked one tap at a time.
+              supportedDevices: const {PointerDeviceKind.mouse},
+              onPanDown: (d) => _down = d.localPosition,
+              onPanStart: widget.onBox == null
+                  ? null
+                  : (d) => setState(() {
+                      _from = _down ?? d.localPosition;
+                      _to = d.localPosition;
+                    }),
               onPanUpdate: widget.onBox == null ? null : (d) => setState(() => _to = d.localPosition),
               onPanCancel: () => setState(() => _from = _to = null),
               onPanEnd: widget.onBox == null

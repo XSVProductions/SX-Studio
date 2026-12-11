@@ -45,6 +45,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
   /// Where each head sits in ShowXpress's 2D view, for the 2D head picker.
   /// Null until it loads, or when the show has none.
   SceneView2d? _view2d;
+  var _view2dAsk = 0;
 
   ScenePreview? _pv;
 
@@ -174,6 +175,12 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
       _backups = [];
       if (was) {
         _cur = _cur.clamp(0, w.steps.isEmpty ? 0 : w.steps.length - 1);
+        // A head the scene lost (a revert, an edit in ShowXpress) can't stay picked.
+        _sel = {
+          for (final id in _sel)
+            if (w.byId.containsKey(id)) id,
+        };
+        if (!w.heads.any((h) => h.model == _mo)) _mo = _sel.isEmpty && w.heads.isNotEmpty ? w.heads.first.model : _mo;
       } else {
         _cur = 0;
         _sel = {};
@@ -192,6 +199,7 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
 
   /// The 2D view's head places. A show without one keeps the list.
   Future<void> _loadView2d() async {
+    final ask = ++_view2dAsk;
     SceneView2d? v;
     try {
       v = await _app.client.sceneView2d();
@@ -200,7 +208,8 @@ class _SceneScreenState extends State<SceneScreen> with ShowWatcher {
     } on FormatException {
       v = null;
     }
-    if (mounted) setState(() => _view2d = v);
+    // Only the newest answer counts: an older one may be for another show.
+    if (mounted && ask == _view2dAsk) setState(() => _view2d = v);
   }
 
   Future<void> _loadBackups() async {

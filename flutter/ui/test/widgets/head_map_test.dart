@@ -54,4 +54,54 @@ void main() {
     expect(HeadMap.usable(view, ['c']), isFalse);
     expect(HeadMap.usable(view, ['c', 'b']), isTrue);
   });
+
+  testWidgets('heads hung close together are pulled apart so each can be clicked', (t) async {
+    // ShowXpress's 2D view has some heads 13 px apart, and two on one spot.
+    const dense = SceneView2d(
+      heads: [
+        SceneView2dHead(id: 'a', name: 'Mover', model: 'M', x: 463, y: 246),
+        SceneView2dHead(id: 'b', name: 'Mover #2', model: 'M', x: 463, y: 259),
+        SceneView2dHead(id: 'c', name: 'Mover #3', model: 'M', x: 463, y: 259),
+        SceneView2dHead(id: 'd', name: 'Mover #4', model: 'M', x: 80, y: 16),
+        SceneView2dHead(id: 'e', name: 'Mover #5', model: 'M', x: 824, y: 560),
+      ],
+    );
+    final ids = ['a', 'b', 'c', 'd', 'e'];
+    final tapped = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        theme: sxTheme(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 700,
+            child: HeadMap(
+              view: dense,
+              heads: [for (final id in ids) HeadMapHead(id: id, name: id, model: 'M')],
+              selected: const {},
+              onTap: (h) => tapped.add(h.id),
+            ),
+          ),
+        ),
+      ),
+    );
+    final rects = [for (final id in ids) t.getRect(find.byKey(ValueKey('head-map-$id')))];
+    for (var i = 0; i < rects.length; i++) {
+      for (var j = i + 1; j < rects.length; j++) {
+        expect((rects[i].center - rects[j].center).distance, greaterThanOrEqualTo(rects[i].width), reason: '${ids[i]} and ${ids[j]}');
+      }
+    }
+    for (final id in ids) {
+      await t.tap(find.byKey(ValueKey('head-map-$id')));
+    }
+    expect(tapped, ids);
+  });
+
+  test('color wheel slot names find their color', () {
+    expect(colorSlotHex('Pastel sky blue'), '80d0ff');
+    expect(colorSlotHex('deep_red'), 'ff0000');
+    expect(colorSlotHex('open'), 'ffffff');
+    expect(colorSlotHex('red_yellow'), 'ff0000');
+    expect(colorSlotHex('right_rotate'), isNull);
+    expect(colorSlotHex('index'), isNull);
+  });
 }

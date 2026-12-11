@@ -351,9 +351,33 @@ const _slotHex = {
 };
 
 /// About how a color-wheel slot called [name] looks ("pastel sky blue",
-/// "CTO"), as hex without #, or null when the name isn't a color (index,
-/// rotate, open...).
-String? colorSlotHex(String name) => _slotHex[name.trim().toLowerCase().replaceAll(RegExp(r'[\s-]+'), '_')];
+/// "CTO", "deep red", "open"), as hex without #, or null when the name
+/// isn't a color (index, rotate, stop...).
+String? colorSlotHex(String name) {
+  final k = name.trim().toLowerCase().replaceAll(RegExp(r'[\s-]+'), '_');
+  final exact = _slotHex[k] ?? _slotAlias[k];
+  if (exact != null) return exact;
+  // "deep_red", "red_yellow" (a split slot), "congo_blue": the first color word in it.
+  for (final w in k.split('_')) {
+    final hex = _slotHex[w] ?? _slotAlias[w];
+    if (hex != null) return hex;
+  }
+  return null;
+}
+
+/// Other names fixture profiles give color-wheel slots.
+const _slotAlias = {
+  'open': 'ffffff',
+  'ctb': 'e6f2ff',
+  'congo': '2a00c0',
+  'violet': '8a2be2',
+  'rose': 'ff6fae',
+  'lime': 'b0ff40',
+  'turquoise': '00d0c0',
+  'teal': '00b0a0',
+  'gold': 'ffc800',
+  'indigo': '3010c0',
+};
 
 /// How a prism lit by the prism fan is drawn.
 const prismHex = 'e8ecff';

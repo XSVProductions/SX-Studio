@@ -390,7 +390,10 @@ class SceneChannelRow extends StatelessWidget {
             hint: 'named...',
             onChanged: (i) => onValue(jsRound((rs[i].lo + rs[i].hi) / 2)),
           );
-    final swatch = rs.any((r) => colorSlotHex(r.n) != null) ? SceneColorSwatch(range: picked < 0 ? null : rs[picked], mixed: mix) : null;
+    // A color wheel: the channel is called color, or two or more of its
+    // ranges name colors (a shutter's "open" alone is not a wheel).
+    final wheel = RegExp('colou?r', caseSensitive: false).hasMatch(n) || rs.where((r) => colorSlotHex(r.n) != null).length > 1;
+    final swatch = rs.isNotEmpty && wheel ? SceneColorSwatch(range: picked < 0 ? null : rs[picked], mixed: mix) : null;
     final fade = HoverTip(
       message: "Glide from the step before over this step's time",
       child: HoverTap(

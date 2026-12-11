@@ -46,6 +46,7 @@ class BuskingStrip extends StatelessWidget {
     required this.onGroupDimmer,
     required this.onResetDimmers,
     required this.onOpenSafety,
+    this.pending = const {},
   });
 
   final GigSafetySnapshot snapshot;
@@ -56,6 +57,10 @@ class BuskingStrip extends StatelessWidget {
   final void Function(String group, double level) onGroupDimmer;
   final VoidCallback onResetDimmers;
   final VoidCallback onOpenSafety;
+
+  /// Toggles sent to the engine and not confirmed yet ('mcDuck', 'photoLock').
+  /// They show as waiting, not as on, until the engine answers.
+  final Set<String> pending;
 
   static const _speeds = <(double, String)>[(0.0, 'Pause'), (0.5, '1/2x'), (1.0, '1x'), (2.0, '2x')];
 
@@ -84,8 +89,18 @@ class BuskingStrip extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _tip('MC Duck', _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck)),
-                _tip('Photo lock', _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock)),
+                _tip(
+                  'MC Duck',
+                  pending.contains('mcDuck')
+                      ? const _AmberToggle(label: 'MC Duck...', active: false, onPressed: null)
+                      : _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck),
+                ),
+                _tip(
+                  'Photo lock',
+                  pending.contains('photoLock')
+                      ? const _AmberToggle(label: 'Photo lock...', active: false, onPressed: null)
+                      : _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock),
+                ),
                 _tip(
                   'Flash',
                   _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
@@ -182,11 +197,13 @@ class _AmberToggle extends StatelessWidget {
 
   final String label;
   final bool active;
-  final VoidCallback onPressed;
+
+  /// Null while the engine hasn't confirmed the last press.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    if (!active) return MiniButton(label, onPressed: onPressed);
+    if (!active || onPressed == null) return MiniButton(label, onPressed: onPressed);
     return InkWell(
       onTap: onPressed,
       borderRadius: BorderRadius.circular(8),

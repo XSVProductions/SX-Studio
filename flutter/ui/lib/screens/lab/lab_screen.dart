@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sx_api/sx_api.dart';
@@ -128,6 +129,7 @@ class _LabScreenState extends State<LabScreen> {
   final _fdWant = <int, int>{};
   final _fdTimer = <int, Timer>{};
   GigSafetySnapshot _safety = const GigSafetySnapshot();
+  final _pendingSafety = <String>{};
   final _grpDimTimer = <String, Timer>{};
   final _grpDimTouched = <String, DateTime>{};
 
@@ -283,47 +285,52 @@ class _LabScreenState extends State<LabScreen> {
     });
   }
 
-  Future<void> _toggleMcDuck() async {
-    final target = !_safety.safety.mcDuck;
-    _updateSafetyState(_safety.safety.copyWith(mcDuck: target));
+  /// MC Duck and Photo lock change what the room sees, so the button only
+  /// shows ON once the engine says it is; until then it reads as waiting.
+  Future<void> _confirmToggle(String key, Future<GigSafetyState> Function() send) async {
+    if (_pendingSafety.contains(key)) return;
+    setState(() => _pendingSafety.add(key));
     try {
-      final next = await _client.setMcDuck(on: target);
+      final next = await send();
       if (mounted) _updateSafetyState(next);
       unawaited(_app.refresh());
     } on ApiException catch (e) {
       if (mounted) _toast(_amber(e.message));
+    } finally {
+      if (mounted) setState(() => _pendingSafety.remove(key));
     }
   }
 
-  Future<void> _togglePhotoLock() async {
-    final target = !_safety.safety.photoLock;
-    _updateSafetyState(_safety.safety.copyWith(photoLock: target));
-    try {
-      final next = await _client.setPhotoLock(on: target);
-      if (mounted) _updateSafetyState(next);
-      unawaited(_app.refresh());
-    } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
-    }
-  }
+  Future<void> _toggleMcDuck() => _confirmToggle('mcDuck', () => _client.setMcDuck(on: !_safety.safety.mcDuck));
 
+  Future<void> _togglePhotoLock() => _confirmToggle('photoLock', () => _client.setPhotoLock(on: !_safety.safety.photoLock));
+
+  /// Flash mode and speed show at once, and go back if the engine refuses.
   Future<void> _setFlashMode(String mode) async {
-    _updateSafetyState(_safety.safety.copyWith(flash: mode));
+    final before = _safety.safety;
+    _updateSafetyState(before.copyWith(flash: mode));
     try {
       final next = await _client.setFlash(mode);
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (mounted) {
+        _updateSafetyState(_safety.safety.copyWith(flash: before.flash));
+        _toast(_amber(e.message));
+      }
     }
   }
 
   Future<void> _setSpeedMaster(double speed) async {
-    _updateSafetyState(_safety.safety.copyWith(speed: speed));
+    final before = _safety.safety;
+    _updateSafetyState(before.copyWith(speed: speed));
     try {
       final next = await _client.setSpeedMaster(speed);
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (mounted) {
+        _updateSafetyState(_safety.safety.copyWith(speed: before.speed));
+        _toast(_amber(e.message));
+      }
     }
   }
 
@@ -342,7 +349,11 @@ class _LabScreenState extends State<LabScreen> {
         final next = await _client.setGroupDimmer(group, level);
         if (mounted) _updateSafetyState(next);
       } on ApiException catch (e) {
-        if (mounted) _toast(_amber(e.message));
+        if (!mounted) return;
+        // Show what the engine really has, not the slider position it refused.
+        _grpDimTouched.remove(group);
+        _toast(_amber(e.message));
+        unawaited(_loadSafety());
       }
     });
   }
@@ -358,7 +369,9 @@ class _LabScreenState extends State<LabScreen> {
       final next = await _client.resetGroupDimmers();
       if (mounted) _updateSafetyState(next);
     } on ApiException catch (e) {
-      if (mounted) _toast(_amber(e.message));
+      if (!mounted) return;
+      _toast(_amber(e.message));
+      unawaited(_loadSafety());
     }
   }
 
@@ -429,7 +442,8 @@ class _LabScreenState extends State<LabScreen> {
             synced.flash != _safety.safety.flash ||
             synced.speed != _safety.safety.speed ||
             synced.breakdownHolding != _safety.safety.breakdownHolding ||
-            synced.parkedIds.length != _safety.safety.parkedIds.length) {
+            synced.parkedIds.length != _safety.safety.parkedIds.length ||
+            !mapEquals(synced.groupDimmers, _safety.safety.groupDimmers)) {
           _updateSafetyState(synced);
         }
       }
@@ -750,7 +764,7 @@ class _LabScreenState extends State<LabScreen> {
       await showFailure(context, r.error, out: r.out);
       return no;
     }
-    _setBusy('Waiting for ShowXpress to close… (save it if it asks)');
+    _setBusy('Waiting for ShowXpress to closeâ€¦ (save it if it asks)');
     final t0 = DateTime.now();
     var open = true;
     while (DateTime.now().difference(t0).inSeconds < 120) {
@@ -773,7 +787,7 @@ class _LabScreenState extends State<LabScreen> {
       if (mounted) await showFailure(context, 'ShowXpress is still open. Close it (save if it asks), then press Start the player again.');
       return no;
     }
-    _setBusy('ShowXpress closed. Waiting for it to let go of the interface…');
+    _setBusy('ShowXpress closed. Waiting for it to let go of the interfaceâ€¦');
     await Future<void>.delayed(const Duration(milliseconds: 2500));
     return (go: true, reo: true);
   }
@@ -812,7 +826,7 @@ class _LabScreenState extends State<LabScreen> {
     if (!mounted) return;
     final c = await _closeSx(carry);
     if (!c.go || !mounted) return;
-    _setBusy('Connecting to the DMX interface…');
+    _setBusy('Connecting to the DMX interfaceâ€¦');
     var r = await _start();
     _setBusy(null);
     if (!mounted) return;
@@ -824,7 +838,7 @@ class _LabScreenState extends State<LabScreen> {
           'The NovaStar LED-screen software (NovaLCT) has a USB scanner that grabs the DMX interface. Pause it while the player runs? NovaLCT starts it again by itself. Your LED screens are not touched.',
           'Pause it and continue',
         )) {
-      _setBusy('Pausing NovaStar and connecting…');
+      _setBusy('Pausing NovaStar and connectingâ€¦');
       r = await _start(stopNova: true);
       _setBusy(null);
     }
@@ -941,7 +955,7 @@ class _LabScreenState extends State<LabScreen> {
       if (!ok) return;
     }
     _gen++;
-    _setBusy('Stopping the player…');
+    _setBusy('Stopping the playerâ€¦');
     try {
       await _client.labStop();
     } on ApiException {
@@ -972,7 +986,7 @@ class _LabScreenState extends State<LabScreen> {
     if (!ok) return;
     _gen++;
     _evSeen = false;
-    _setBusy('Handing over to ShowXpress…');
+    _setBusy('Handing over to ShowXpressâ€¦');
     LabHandoff r;
     try {
       r = await _client.labHandoff();
@@ -1332,6 +1346,7 @@ class _LabScreenState extends State<LabScreen> {
                   if (!_arranging)
                     BuskingStrip(
                       snapshot: _safety,
+                      pending: _pendingSafety,
                       onMcDuck: () => unawaited(_toggleMcDuck()),
                       onPhotoLock: () => unawaited(_togglePhotoLock()),
                       onFlash: (m) => unawaited(_setFlashMode(m)),
@@ -1682,7 +1697,7 @@ class _LabScreenState extends State<LabScreen> {
     if (b == null) {
       return SxCard(
         child: Text(
-          !_loaded ? 'Loading…' : (_boardError.isEmpty ? 'Could not read the show.' : _boardError),
+          !_loaded ? 'Loadingâ€¦' : (_boardError.isEmpty ? 'Could not read the show.' : _boardError),
           style: TextStyle(fontSize: 13, color: _loaded ? Sx.red : Sx.dim),
         ),
       );

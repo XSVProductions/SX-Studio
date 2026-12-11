@@ -4,6 +4,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_studio/screens/cues/cues_screen.dart' show NightRail;
+import 'package:sx_studio/screens/cues/hotkeys.dart';
 import 'package:sx_studio/screens/lab/hand_later.dart';
 import 'package:sx_studio/screens/lab/lab_grid.dart';
 import 'package:sx_studio/screens/lab/lab_live.dart';
@@ -39,6 +41,21 @@ void main() {
     await t.tap(find.text('Pre-show check'));
     await t.pump();
     expect(h.app.tab, 'pre');
+    await h.end();
+  });
+
+  testWidgets('outside a Studio project the player offers hand-over and leaves out the Cues cards', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    expect(h.app.standalone, isFalse);
+    await t.tap(find.text('RED'));
+    await t.pump();
+    await t.pump();
+    expect(find.text('Hand over to ShowXpress'), findsOneWidget);
+    expect(find.text('Hand over later'), findsOneWidget);
+    expect(find.byType(HotkeysCard), findsNothing, reason: 'hotkeys use /api/cues, which only Studio mode answers');
+    expect(find.byType(NightRail), findsNothing);
+    expect(s.gets.where((p) => p.startsWith('/api/cues')), isEmpty);
     await h.end();
   });
 

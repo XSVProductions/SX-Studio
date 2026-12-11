@@ -1338,8 +1338,9 @@ class _LabScreenState extends State<LabScreen> {
                 if (!_arranging || !sxPhone(context)) _top(),
                 if (!_arranging && !useGrid && !sxPhone(context) && boardData != null) const DropCard(),
                 if (!useGrid && _running && faders != null) ...[SxCard(child: tempo), SxCard(child: faders)],
-                if (!_arranging && boardData != null) const NightRail(tab: 'lab'),
-                if (!useGrid && boardData != null) const HotkeysCard(tab: 'lab'),
+                // Run the night and hotkeys use Cues, which only the SX Studio workspace has.
+                if (!_arranging && boardData != null && app.standalone) const NightRail(tab: 'lab'),
+                if (!useGrid && boardData != null && app.standalone) const HotkeysCard(tab: 'lab'),
                 if (_arranging) _arrangeBar(),
                 if (grid != null && boardData != null)
                   LabGridCanvas(
@@ -1356,7 +1357,7 @@ class _LabScreenState extends State<LabScreen> {
                     widgets: {
                       if (_running) 'widget_tempo': tempo,
                       if (_running && faders != null) 'widget_faders': faders,
-                      'widget_hotkeys': const HotkeysCard(tab: 'lab'),
+                      if (app.standalone) 'widget_hotkeys': const HotkeysCard(tab: 'lab'),
                       if (!sxPhone(context)) 'widget_drop': const DropCard(compact: true),
                       if (docked && !_arranging)
                         'widget_3d': LiveVizDock(

@@ -112,19 +112,29 @@ class NightControl {
     return info();
   }
 
-  void _run(NightStep s, bool on, List<String> errs) {
+  bool _run(NightStep s, bool on, List<String> errs) {
+    var refused = false;
     void tryRun(Hotkey k) {
       try {
         cues.run(k, on: on, stackKey: '$nightStackPrefix${s.id}');
       } on ToolError catch (e) {
+        refused |= e.message == cuesNeedPlayer || e.message == cuesPlayerRefused;
         errs.add('${s.name}: ${e.message}');
       }
     }
 
-    if (!s.empty) tryRun(s.action);
+    if (!s.empty) {
+      if (s.action.does == 'looks') {
+        for (final title in cues.missingButtons(s.action.looks)) {
+          errs.add('${s.name}: There is no show button called $title.');
+        }
+      }
+      tryRun(s.action);
+    }
     for (final id in s.effects) {
       tryRun(Hotkey(key: '', does: 'effect', effectId: id));
     }
+    return refused;
   }
 
   /// Makes moment [i] current after the running engine accepts its actions.
@@ -135,14 +145,11 @@ class NightControl {
     final previous = _at == i ? null : _stepAt(_at);
     final errors = <String>[];
     if (previous != null) _run(previous, false, errors);
-    if (errors.isEmpty) {
-      _run(next, true, errors);
-      if (errors.isNotEmpty) _run(next, false, errors);
-    }
-    if (errors.isEmpty) {
+    if (_run(next, true, errors)) {
+      _run(next, false, errors);
+      if (previous != null) _run(previous, true, errors);
+    } else {
       _at = i;
-    } else if (previous != null) {
-      _run(previous, true, errors);
     }
     _error = errors.join(' ');
     return info();

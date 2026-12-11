@@ -9,10 +9,17 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'hotkeys.dart';
 import 'preset_chips.dart';
 
 part 'night_rail.dart';
+
+const _snapTip = ControlTip('Snap', 'Apply the look immediately, with no fade.');
+const _nextCueTip = ControlTip('Next cue', 'Pick a wait to advance automatically, or choose GO to advance by hand.');
+const _otherButtonsTip = ControlTip('Other buttons', 'Choose whether to leave the other playing buttons on or turn them off when this look starts.');
+const _cueGoTip = ControlTip('GO', 'Runs the next cue in the list.');
+const _cueReleaseTip = ControlTip('Release', 'Ends this cue list and releases its active look.');
 
 /// Cues: lists of looks stepped through with GO, each fading in over its
 /// own time, for the formalities (entrance, speeches, cake, first dance).
@@ -260,14 +267,14 @@ class _CuesScreenState extends State<CuesScreen> {
             children: [
               SxHeader(
                 'Cues',
-                sub:
-                    'Cue lists step through looks with GO, each fading in over its own time: made for the entrance, speeches, cake and first dance. '
-                    'A cue can also go on by itself after a wait.',
                 actions: [
+                  const ControlHelp('Cue controls', [_cueGoTip, _cueReleaseTip, _snapTip, _nextCueTip, _otherButtonsTip]),
                   if (i != null && !_editing) MiniButton('Edit', icon: Icons.edit, onPressed: _edit),
                   if (_editing) MiniButton('New cue list', icon: Icons.add, onPressed: _addList),
                 ],
               ),
+              const SizedBox(height: 4),
+              Text('Use GO to step through looks for the entrance, speeches, cake or first dance. You can give each cue a fade or a wait.', style: Sx.sub),
               const SizedBox(height: 12),
               if (i == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
               if (i != null) _PlayerLine(playing: i.playing),
@@ -443,11 +450,15 @@ class _RunCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 flex: 2,
-                child: _BigButton('GO', icon: Icons.play_arrow, primary: true, onPressed: can && next != null ? () => run((c) => c.cueGo(list.id)) : null),
+                child: _cueGoTip.wrap(
+                  _BigButton('GO', icon: Icons.play_arrow, primary: true, onPressed: can && next != null ? () => run((c) => c.cueGo(list.id)) : null),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: _BigButton(narrow ? '' : 'Release', icon: Icons.stop, onPressed: now != null ? () => run((c) => c.cueRelease()) : null),
+                child: _cueReleaseTip.wrap(
+                  _BigButton(narrow ? '' : 'Release', icon: Icons.stop, onPressed: now != null ? () => run((c) => c.cueRelease()) : null),
+                ),
               ),
             ],
           ),
@@ -550,7 +561,7 @@ class _CueRow extends StatelessWidget {
 }
 
 /// A labelled field in the editors.
-Widget _field(String label, Widget child, {double? width}) => SizedBox(
+Widget _field(String label, Widget child, {double? width, ControlTip? tip}) => SizedBox(
   width: width,
   child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -558,7 +569,7 @@ Widget _field(String label, Widget child, {double? width}) => SizedBox(
     children: [
       Text(label, style: TextStyle(color: Sx.text2, fontSize: 12.5)),
       const SizedBox(height: 4),
-      child,
+      tip?.wrap(child) ?? child,
     ],
   ),
 );
@@ -788,6 +799,7 @@ class _CueEditor extends StatelessWidget {
               children: [
                 _field(
                   'Fade in',
+                  tip: _snapTip,
                   SxMenu<double>(
                     items: fadeItems(cue.fade),
                     value: cue.fade,
@@ -797,6 +809,7 @@ class _CueEditor extends StatelessWidget {
                 ),
                 _field(
                   'Next cue',
+                  tip: _nextCueTip,
                   SxMenu<double>(
                     items: waitItems(cue.wait),
                     value: cue.wait,
@@ -806,6 +819,7 @@ class _CueEditor extends StatelessWidget {
                 ),
                 _field(
                   'Other buttons',
+                  tip: _otherButtonsTip,
                   Seg<bool>(
                     value: cue.only,
                     options: const {true: 'Turn off', false: 'Leave on'},
@@ -981,6 +995,7 @@ class _KeyEditor extends StatelessWidget {
             children: [
               _field(
                 'Fade',
+                tip: _snapTip,
                 SxMenu<double>(
                   items: fadeItems(h.fade),
                   value: h.fade,
@@ -990,6 +1005,7 @@ class _KeyEditor extends StatelessWidget {
               ),
               _field(
                 'Other buttons',
+                tip: _otherButtonsTip,
                 Seg<bool>(
                   value: h.only,
                   options: const {false: 'Leave on', true: 'Turn off'},

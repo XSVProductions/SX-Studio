@@ -13,6 +13,7 @@ import '../../widgets/sx_widgets.dart';
 import '../cues/cues_screen.dart' show NightRail;
 import '../cues/hotkeys.dart';
 import '../drop/drop_card.dart';
+import '../rig/control_help.dart';
 import '../viz/live_viz_dock.dart';
 import 'busking_strip.dart';
 import 'hand_later.dart';
@@ -20,6 +21,7 @@ import 'lab_board.dart';
 import 'lab_dialogs.dart';
 import 'lab_grid.dart';
 import 'lab_live.dart';
+import 'player_help.dart';
 
 /// Debug only: a board and status the screen draws instead of asking the
 /// engine, for looking at the screen before the player routes exist. See
@@ -895,30 +897,32 @@ class _LabScreenState extends State<LabScreen> {
   /// Hand over later, or once one is set, its time and Cancel.
   Widget _later() {
     final at = DateTime.tryParse(_handAt)?.toLocal();
-    if (at == null) return MiniButton('Hand over later', icon: Icons.schedule, onPressed: _setLater);
+    if (at == null) return handLaterTip.wrap(MiniButton('Hand over later', icon: Icons.schedule, onPressed: _setLater));
     // a Wrap, so on a phone Cancel goes under the time instead of off the edge
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: Sx.tint(Sx.amber, radius: 99),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.schedule, size: 15, color: Sx.amber),
-              const SizedBox(width: 6),
-              Text(
-                'Hands over at ${clockOf(at)}',
-                style: TextStyle(color: Sx.amber, fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-            ],
+    return handAtTip.wrap(
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: Sx.tint(Sx.amber, radius: 99),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.schedule, size: 15, color: Sx.amber),
+                const SizedBox(width: 6),
+                Text(
+                  'Hands over at ${clockOf(at)}',
+                  style: TextStyle(color: Sx.amber, fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
           ),
-        ),
-        MiniButton('Cancel', onPressed: _cancelLater),
-      ],
+          MiniButton('Cancel', onPressed: _cancelLater),
+        ],
+      ),
     );
   }
 
@@ -1207,13 +1211,15 @@ class _LabScreenState extends State<LabScreen> {
                     children: [
                       Text('Master', style: Sx.sub),
                       Expanded(
-                        child: Slider(
-                          label: 'Master',
-                          value: value.$1.toDouble().clamp(0, 127),
-                          min: 0,
-                          max: 127,
-                          divisions: 127,
-                          onChanged: (position) => _moveFader(master.k, position.round()),
+                        child: masterFaderTip.wrap(
+                          Slider(
+                            label: 'Master',
+                            value: value.$1.toDouble().clamp(0, 127),
+                            min: 0,
+                            max: 127,
+                            divisions: 127,
+                            onChanged: (position) => _moveFader(master.k, position.round()),
+                          ),
                         ),
                       ),
                     ],
@@ -1226,10 +1232,11 @@ class _LabScreenState extends State<LabScreen> {
                 children: [
                   ValueListenableBuilder(
                     valueListenable: _live.bo,
-                    builder: (context, blackout, _) => MiniButton(blackout ? 'Blackout is ON' : 'Blackout', danger: true, on: blackout, onPressed: _blackout),
+                    builder: (context, blackout, _) =>
+                        blackoutTip.wrap(MiniButton(blackout ? 'Blackout is ON' : 'Blackout', danger: true, on: blackout, onPressed: _blackout)),
                   ),
-                  MiniButton('Release all', onPressed: _releaseAll),
-                  MiniButton('Tap tempo', onPressed: _tap),
+                  releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
+                  tapTempoTip.wrap(MiniButton('Tap tempo', onPressed: _tap)),
                 ],
               ),
             ],
@@ -1424,15 +1431,25 @@ class _LabScreenState extends State<LabScreen> {
       children: [
         SxHeader(
           'SX Player',
-          sub:
-              "Plays your show's scenes and movements straight to the DMX interface. "
-              'Tap a button to start it, tap again to stop. On a MOVEMENTS page one replaces the other. '
-              "A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
-              'While it plays, the APC mini pads and speed faders, the keyboard keys, BPM (tap, type or VirtualDJ) and the Auto Show all work.',
           actions: [
-            Tooltip(
-              message: 'Order, hide and add pages and buttons',
-              child: MiniButton(
+            ControlHelp('SX Player controls', [
+              blackoutTip,
+              releaseAllTip,
+              if (!_app.standalone) ...[handOverTip, handLaterTip, handAtTip],
+              if (_app.standalone) nightRailTip,
+              autoShowTip,
+              showKeysTip,
+              tapTempoTip,
+              beatOneTip,
+              speedFadersTip,
+              masterFaderTip,
+              show3dTip,
+              if (_app.vizPoppedOut && !_phone) dock3dTip,
+              editLayoutTip,
+              if (!_app.standalone) ...[startWithSxTip, if (!_phone) reopenTip],
+            ], key: const ValueKey('player-help')),
+            editLayoutTip.wrap(
+              MiniButton(
                 _arranging ? 'Editing layout' : 'Edit layout',
                 icon: _arranging ? Icons.check : Icons.swap_vert,
                 on: _arranging,
@@ -1440,6 +1457,14 @@ class _LabScreenState extends State<LabScreen> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          "Plays your show's scenes and movements straight to the DMX interface. "
+          'Tap a button to start it, tap again to stop. On a MOVEMENTS page one replaces the other. '
+          "A movement only moves what it's set to (usually pan/tilt), so tap a colour scene as well. "
+          'The APC mini, keyboard, tempo and Auto Show all work while it plays.',
+          style: Sx.sub,
         ),
         const SizedBox(height: 8),
         InkWell(
@@ -1467,13 +1492,18 @@ class _LabScreenState extends State<LabScreen> {
             ),
           ),
         const SizedBox(height: 14),
-        if (_app.vizPoppedOut && !_phone) MiniButton('Dock 3D', onPressed: _returnDock) else MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock),
+        if (_app.vizPoppedOut && !_phone)
+          dock3dTip.wrap(MiniButton('Dock 3D', onPressed: _returnDock))
+        else
+          show3dTip.wrap(MiniButton('Show 3D', on: _show3d, onPressed: _toggleDock)),
         const SizedBox(height: 12),
         _controls(),
         _messages(),
       ],
     ),
   );
+
+  Widget _startTip(Widget button) => _app.standalone ? button : startWithSxTip.wrap(button);
 
   Widget _controls() {
     final busy = _busy != null;
@@ -1489,10 +1519,12 @@ class _LabScreenState extends State<LabScreen> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              FilledButton.icon(
-                onPressed: _board == null || busy ? null : () => _go(),
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: const Text('Start the player'),
+              _startTip(
+                FilledButton.icon(
+                  onPressed: _board == null || busy ? null : () => _go(),
+                  icon: const Icon(Icons.play_arrow, size: 18),
+                  label: const Text('Start the player'),
+                ),
               ),
               Text('Or tap a scene below to start the player and play it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
             ],
@@ -1535,11 +1567,11 @@ class _LabScreenState extends State<LabScreen> {
               ),
             ),
             if (!sxPhone(context)) ...[
-              MiniButton('Release all', onPressed: _releaseAll),
+              releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
               ValueListenableBuilder(
                 valueListenable: _live.bo,
                 builder: (context, bo, _) =>
-                    MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout),
+                    blackoutTip.wrap(MiniButton(bo ? 'Blackout is ON' : 'Blackout', icon: bo ? Icons.circle : null, on: bo, danger: bo, onPressed: _blackout)),
               ),
             ],
           ],
@@ -1550,29 +1582,27 @@ class _LabScreenState extends State<LabScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (!_app.standalone && !_phone)
-              InkWell(
-                onTap: () => setState(() => _reopen = !_reopen),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: Checkbox(value: _reopen, onChanged: (v) => setState(() => _reopen = v ?? false)),
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text('Open ShowXpress again when I stop', style: TextStyle(color: Sx.dim, fontSize: 13)),
-                    ),
-                  ],
+              reopenTip.wrap(
+                InkWell(
+                  onTap: () => setState(() => _reopen = !_reopen),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Checkbox(value: _reopen, onChanged: (v) => setState(() => _reopen = v ?? false)),
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text('Open ShowXpress again when I stop', style: TextStyle(color: Sx.dim, fontSize: 13)),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             if (!_app.standalone) _later(),
-            if (!_app.standalone)
-              Tooltip(
-                message: 'Stops the player and opens ShowXpress straight away. It carries on with what was playing',
-                child: MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff),
-              ),
+            if (!_app.standalone) handOverTip.wrap(MiniButton('Hand over to ShowXpress', icon: Icons.swap_horiz, onPressed: _handoff)),
             MiniButton('Stop the player', icon: Icons.stop, danger: true, onPressed: _stop),
           ],
         ),
@@ -1663,7 +1693,7 @@ class _LabScreenState extends State<LabScreen> {
           children: [
             MiniButton('New page', icon: Icons.add, onPressed: _newPage),
             PopupMenuButton<String>(
-              tooltip: 'Layout presets',
+              tooltip: 'Apply a ready-made layout to this draft.',
               onSelected: _preset,
               itemBuilder: (context) => [
                 const PopupMenuItem(value: 'Classic stack', child: Text('Classic stack')),
@@ -1833,7 +1863,11 @@ class _LabScreenState extends State<LabScreen> {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Edit ${tab == 'move' ? 'movement' : 'scene'}${t.missing ? ' (file missing)' : away ? ' (in ShowXpress mode)' : ''}',
+                  'Edit ${tab == 'move' ? 'movement' : 'scene'}${t.missing
+                      ? ' (file missing)'
+                      : away
+                      ? ' (in ShowXpress mode)'
+                      : ''}',
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 13, color: off ? Sx.mute : Sx.text),
                 ),

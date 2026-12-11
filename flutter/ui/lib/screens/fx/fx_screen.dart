@@ -7,6 +7,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/edit_conflict.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 import 'effect_controllers.dart';
 import 'pixel_map_card.dart';
 
@@ -19,6 +20,13 @@ class FxScreen extends StatefulWidget {
   @override
   State<FxScreen> createState() => _FxScreenState();
 }
+
+const _controllersTip = ControlTip('Controller assignments', 'Set which effects the APC40 or APC mini can trigger.');
+const _pixelTip = ControlTip('Pixel map', 'Place fixtures on a map so pixel effects can move across them in order.');
+const _spreadTip = ControlTip('Spread', 'Stagger where each head is in the effect cycle. At zero, all heads move together.');
+const _groupTip = ControlTip('Grouping', 'Run the effect across all heads, alternating heads, mirrored pairs or blocks.');
+const _mirrorTip = ControlTip('Mirror', 'Reverse the pan swing for fixtures on the right side.');
+const _dutyTip = ControlTip('Duty', 'Set how much of each cycle the prism is engaged.');
 
 class _FxScreenState extends State<FxScreen> {
   FxInfo? _info;
@@ -263,6 +271,9 @@ class _FxScreenState extends State<FxScreen> {
                 children: [
                   SxHeader(
                     'Effects',
+                    actions: [
+                      const ControlHelp('Effect controls', [_controllersTip, _pixelTip, _spreadTip, _groupTip, _mirrorTip, _dutyTip]),
+                    ],
                     sub:
                         'Run effects on top of the scenes playing, in time with the BPM. '
                         'They only change what the scenes put out: a dimmer effect dips a light that is on, a movement swings a head around where the scene aimed it.',
@@ -274,12 +285,16 @@ class _FxScreenState extends State<FxScreen> {
                     children: [
                       MiniButton('Add effect', primary: true, onPressed: i != null && !busy && _slots.length < fxMaxSlots ? _add : null),
                       if (i != null)
-                        MiniButton(
-                          _showControllers ? 'Hide controllers' : 'Controller assignments',
-                          onPressed: () => setState(() => _showControllers = !_showControllers),
+                        _controllersTip.wrap(
+                          MiniButton(
+                            _showControllers ? 'Hide controllers' : 'Controller assignments',
+                            onPressed: () => setState(() => _showControllers = !_showControllers),
+                          ),
                         ),
                       if (i != null)
-                        MiniButton(_showPixelMap ? 'Hide pixel map' : 'Pixel map', onPressed: () => setState(() => _showPixelMap = !_showPixelMap)),
+                        _pixelTip.wrap(
+                          MiniButton(_showPixelMap ? 'Hide pixel map' : 'Pixel map', onPressed: () => setState(() => _showPixelMap = !_showPixelMap)),
+                        ),
                       if (on > 0) MiniButton('All off', onPressed: busy ? null : () => _live((client) => client.effectsOff())),
                     ],
                   ),
@@ -436,20 +451,21 @@ class _SlotCard extends StatelessWidget {
             _ => null,
           };
 
-    Widget field(String label, Widget child) => Padding(
+    Widget field(String label, Widget child, {ControlTip? tip}) => Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label, style: TextStyle(color: Sx.text2, fontSize: 12.5)),
           const SizedBox(height: 4),
-          child,
+          tip?.wrap(child) ?? child,
         ],
       ),
     );
 
-    Widget slider(String what, String label, double v, FxSlot Function(double) make) => field(
+    Widget slider(String what, String label, double v, FxSlot Function(double) make, {ControlTip? tip}) => field(
       '$label  ${(v * 100).round()}%',
+      tip: tip,
       SizedBox(
         height: 26,
         child: SliderTheme(
@@ -504,14 +520,16 @@ class _SlotCard extends StatelessWidget {
             : (colour ? 'Amount' : 'Depth'),
         slot.size,
         (x) => slot.copyWith(size: x),
+        tip: slot.kind == 'prism' ? _dutyTip : null,
       ),
-      slider('spread', isPixel ? 'Detail' : 'Spread', slot.spread, (x) => slot.copyWith(spread: x)),
+      slider('spread', isPixel ? 'Detail' : 'Spread', slot.spread, (x) => slot.copyWith(spread: x), tip: isPixel ? null : _spreadTip),
     ];
     // the right wall swings the other way, and the spread can run around the room
     final looks = [
       if (moves)
         field(
           'Right side',
+          tip: _mirrorTip,
           Seg<bool>(
             value: slot.mirror,
             options: const {false: 'Same way', true: 'Mirror'},
@@ -520,6 +538,7 @@ class _SlotCard extends StatelessWidget {
         ),
       field(
         'Grouping',
+        tip: _groupTip,
         SxMenu<String>(
           items: fxGroupings,
           value: slot.grouping,

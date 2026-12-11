@@ -6,6 +6,7 @@ import 'package:sx_api/sx_api.dart';
 import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/control_help.dart';
 
 /// The Drop transport and inline settings used by both the Player and Music.
 class DropCard extends StatefulWidget {
@@ -16,6 +17,14 @@ class DropCard extends StatefulWidget {
   @override
   State<DropCard> createState() => _DropCardState();
 }
+
+const _dropOn = ControlTip('On', 'Enables drop lighting and its manual controls.');
+const _armDrop = ControlTip('Arm Drop', 'Queue one drop for the next downbeat or detected drop. Disarm cancels the trigger.');
+const _fireDrop = ControlTip('Fire Drop Now', 'Apply the drop look immediately.');
+const _autoDrop = ControlTip('Auto', 'Fire the drop look when the music detector hears a drop.');
+const _holdColour = ControlTip('Keep one colour between drops', 'Keep the first palette colour on between drops.');
+const _buildDepth = ControlTip('Build depth', 'Set how strongly the build and the gap before a drop affect the lights.');
+const _holdDrop = ControlTip('Hold', 'Set how many bars the drop look holds before returning to the playing scenes.');
 
 class _DropCardState extends State<DropCard> {
   late final _app = AppScope.read(context);
@@ -121,7 +130,8 @@ class _DropCardState extends State<DropCard> {
             SxHeader(
               'Drop engine',
               actions: [
-                SxLabeledSwitch('On', value: info.settings.on, onChanged: _busy ? null : (on) => _patch({'on': on})),
+                const ControlHelp('Drop controls', [_dropOn, _armDrop, _fireDrop, _autoDrop, _holdColour, _buildDepth, _holdDrop]),
+                _dropOn.wrap(SxLabeledSwitch('On', value: info.settings.on, onChanged: _busy ? null : (on) => _patch({'on': on}))),
               ],
             ),
             if (phone) ...[const SizedBox(height: 8), transport],
@@ -189,20 +199,24 @@ class _DropCardState extends State<DropCard> {
         : '';
     final ready = reason.isEmpty && !_busy;
     final armed = info.state.armed;
-    final arm = OutlinedButton(
-      style: armed
-          ? OutlinedButton.styleFrom(
-              foregroundColor: Sx.amber,
-              side: BorderSide(color: Sx.amber),
-            )
-          : null,
-      onPressed: ready ? () => _action((client) => client.dropArm(!armed)) : null,
-      child: Text(armed ? 'Disarm Drop' : 'Arm Drop'),
+    final arm = _armDrop.wrap(
+      OutlinedButton(
+        style: armed
+            ? OutlinedButton.styleFrom(
+                foregroundColor: Sx.amber,
+                side: BorderSide(color: Sx.amber),
+              )
+            : null,
+        onPressed: ready ? () => _action((client) => client.dropArm(!armed)) : null,
+        child: Text(armed ? 'Disarm Drop' : 'Arm Drop'),
+      ),
     );
-    final fire = FilledButton(
-      style: hero ? FilledButton.styleFrom(minimumSize: const Size(0, 62)) : null,
-      onPressed: ready ? () => _action((client) => client.dropFire()) : null,
-      child: const Text('Fire Drop Now'),
+    final fire = _fireDrop.wrap(
+      FilledButton(
+        style: hero ? FilledButton.styleFrom(minimumSize: const Size(0, 62)) : null,
+        onPressed: ready ? () => _action((client) => client.dropFire()) : null,
+        child: const Text('Fire Drop Now'),
+      ),
     );
     return Column(
       crossAxisAlignment: hero ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
@@ -315,8 +329,8 @@ class _DropCardState extends State<DropCard> {
             spacing: 12,
             runSpacing: 4,
             children: [
-              SxLabeledSwitch('Auto', value: settings.auto, onChanged: _busy ? null : (on) => _patch({'auto': on})),
-              SxLabeledSwitch('Keep one colour between drops', value: settings.hold, onChanged: _busy ? null : (on) => _patch({'hold': on})),
+              _autoDrop.wrap(SxLabeledSwitch('Auto', value: settings.auto, onChanged: _busy ? null : (on) => _patch({'auto': on}))),
+              _holdColour.wrap(SxLabeledSwitch('Keep one colour between drops', value: settings.hold, onChanged: _busy ? null : (on) => _patch({'hold': on}))),
             ],
           ),
         ],
@@ -353,22 +367,26 @@ class _DropCardState extends State<DropCard> {
           ),
           const SizedBox(height: 9),
           Text('Build depth $depth%', style: Sx.sub),
-          Slider(
-            label: 'Build depth $depth%',
-            value: depth.toDouble(),
-            max: 100,
-            onChanged: _busy ? null : (value) => setState(() => _depth = value.round()),
-            onChangeEnd: (value) => _patch({'depth': value.round()}),
+          _buildDepth.wrap(
+            Slider(
+              label: 'Build depth $depth%',
+              value: depth.toDouble(),
+              max: 100,
+              onChanged: _busy ? null : (value) => setState(() => _depth = value.round()),
+              onChangeEnd: (value) => _patch({'depth': value.round()}),
+            ),
           ),
           Text('Hold $hold ${hold == 1 ? 'bar' : 'bars'}', style: Sx.sub),
-          Slider(
-            label: 'Hold $hold ${hold == 1 ? 'bar' : 'bars'}',
-            value: hold.toDouble(),
-            min: 1,
-            max: 64,
-            divisions: 63,
-            onChanged: _busy ? null : (value) => setState(() => _holdBars = value.round()),
-            onChangeEnd: (value) => _patch({'holdBars': value.round()}),
+          _holdDrop.wrap(
+            Slider(
+              label: 'Hold $hold ${hold == 1 ? 'bar' : 'bars'}',
+              value: hold.toDouble(),
+              min: 1,
+              max: 64,
+              divisions: 63,
+              onChanged: _busy ? null : (value) => setState(() => _holdBars = value.round()),
+              onChangeEnd: (value) => _patch({'holdBars': value.round()}),
+            ),
           ),
         ],
       ),

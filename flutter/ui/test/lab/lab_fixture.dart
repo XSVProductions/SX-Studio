@@ -157,13 +157,14 @@ class Script {
 }
 
 /// Pumps the SX Player screen against [s] at [width] px. Call [Harness.end] last.
-Future<Harness> pumpLab(WidgetTester t, Script s, {double width = 1200, double height = 2400}) async {
+Future<Harness> pumpLab(WidgetTester t, Script s, {double width = 1200, double height = 2400, bool studio = false}) async {
   t.view.physicalSize = Size(width, height);
   t.view.devicePixelRatio = 1;
   final app = AppState(
     SxClient(Uri.parse('http://engine'), token: 'dev', client: MockClient(s.answer)),
     tab: 'lab',
   );
+  if (studio) app.useWorkspace(const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio'));
   await t.pumpWidget(
     AppScope(
       state: app,

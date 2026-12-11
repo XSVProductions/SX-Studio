@@ -549,6 +549,27 @@ void main() {
     await h.end();
   });
 
+  for (final studio in [true, false]) {
+    testWidgets('phone player help shows the controls for ${studio ? 'Studio' : 'ShowXpress'} mode', (t) async {
+      final s = Script();
+      final h = await pumpLab(t, s, width: 390, height: 844, studio: studio);
+      final help = find.byKey(const ValueKey('player-help'));
+      await t.scrollUntilVisible(help, 140, scrollable: find.byType(Scrollable).first);
+      await t.tap(help);
+      await t.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      Finder entry(String label) => find.descendant(of: dialog, matching: find.text(label));
+      expect(entry('Edit layout'), findsOneWidget);
+      expect(entry('Blackout'), findsOneWidget);
+      expect(entry('Hand over later'), studio ? findsNothing : findsOneWidget);
+      expect(entry('Run the night'), studio ? findsOneWidget : findsNothing);
+      expect(s.posts, isEmpty);
+      await t.tap(find.text('Got it'));
+      await t.pumpAndSettle();
+      await h.end();
+    });
+  }
+
   testWidgets('a missing file can not be edited', (t) async {
     final h = await pumpLab(t, Script());
     await t.tap(find.text('GONE'), buttons: kSecondaryButton);

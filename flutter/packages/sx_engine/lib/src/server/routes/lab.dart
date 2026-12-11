@@ -91,6 +91,7 @@ void registerLabRoutes(Engine e) {
     }
     var started = false, noDmx = false;
     if (!lab.running) {
+      if (req.body['startIfStopped'] == false) return {'ok': false, 'error': 'SX Player stopped. Open Player to start it again.'};
       final s = await lab.startFromScreen(stopNova: false);
       if (s['ok'] != true) return s;
       started = true;

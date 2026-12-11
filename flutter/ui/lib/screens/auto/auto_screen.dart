@@ -52,6 +52,7 @@ class _AutoScreenState extends State<AutoScreen> {
   /// The working copy of the settings. Edits change it in place.
   AutoConfig? _c;
   var _error = '';
+  var _starting = false;
 
   /// The status polls write here. Only the "now playing" lines listen, so a
   /// poll rebuilds the whole screen only when [_shape] changes.
@@ -123,13 +124,18 @@ class _AutoScreenState extends State<AutoScreen> {
       // a settings import replaced the Auto Show
       if (_imports != app.imports) {
         _imports = app.imports;
-        _load();
+        if (_dirty) {
+          _msg = (text: 'Settings imported. Your unsaved Auto Show edits are still open.', color: () => Sx.amberText, icon: null);
+          rebuild = true;
+        } else {
+          _load();
+        }
       }
       // the status poll carries the Auto Show's status too
       final a = app.status?.auto;
       if (a != null && a.at != _polledAt) {
         _polledAt = a.at;
-        rebuild = _setStatus(a);
+        rebuild = _setStatus(a) || rebuild;
       }
     }
     _syncPoll();
@@ -232,11 +238,14 @@ class _AutoScreenState extends State<AutoScreen> {
 
   /// Port of `auStart`.
   Future<void> _start() async {
-    if (!_canStart) return;
+    if (!_canStart || _starting) return;
+    setState(() => _starting = true);
     try {
       await _startShow();
     } on ApiException catch (e) {
       if (mounted) _app.showResult(failedResult('auto', e.message));
+    } finally {
+      if (mounted) setState(() => _starting = false);
     }
   }
 
@@ -365,7 +374,7 @@ class _AutoScreenState extends State<AutoScreen> {
           if (!result.ok) throw ApiException(result.error);
         }
         for (final title in l.titles) {
-          final result = await _app.client.labTitle(title);
+          final result = await _app.client.labTitle(title, startIfStopped: false);
           if (!result.ok) throw ApiException(result.error);
         }
         if (!mounted) return;
@@ -477,9 +486,11 @@ class _AutoScreenState extends State<AutoScreen> {
             ? ''
             : dirty
             ? 'Not saved yet${_running ? '. The Auto Show picks the changes up when you save' : ''}.'
-            : 'Saved.',
+            : app.standalone
+            ? 'Saved.'
+            : 'Saved. ShowXpress stays open.',
         actions: [
-          TextButton(onPressed: dirty ? _undo : null, child: const Text('Undo')),
+          OutlinedButton(onPressed: dirty && !_starting ? _undo : null, child: const Text('Undo')),
           FilledButton(onPressed: dirty ? () => _save() : null, child: const Text('Save')),
         ],
       ),
@@ -514,7 +525,11 @@ class _AutoScreenState extends State<AutoScreen> {
                     OutlinedButton(onPressed: () => app.go('lab'), child: const Text('Open Player')),
                   ],
                 ),
-              if (i != null && c != null) _play(c),
+              if (i != null && c != null) ...[
+                const GroupLabel('Live controls'),
+                if (_canStart && !_running) Text('Playback target: ${_playerReady ? 'SX Player' : 'ShowXpress'}', style: Sx.sub),
+                _play(c),
+              ],
             ],
           ),
         ),
@@ -619,9 +634,15 @@ class _AutoScreenState extends State<AutoScreen> {
         _bpmControls(),
         if (first != null) _Select<String>(value: first, items: {for (final l in act) l.id: 'Start with ${l.name}'}, onPick: (v) => setState(() => _first = v)),
         FilledButton.icon(
-          onPressed: act.isNotEmpty && _canStart ? _start : null,
+          onPressed: act.isNotEmpty && _canStart && !_starting ? _start : null,
           icon: const Icon(Icons.play_arrow, size: 18),
-          label: const Text('Start Auto Show'),
+          label: Text(
+            _starting
+                ? 'Starting...'
+                : _dirty
+                ? 'Save changes and start'
+                : 'Start Auto Show',
+          ),
         ),
       ],
     );
@@ -711,7 +732,7 @@ class _AutoScreenState extends State<AutoScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('Looks', style: Sx.title),
+                Text('Edit looks', style: Sx.title),
                 if (looks.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -885,7 +906,7 @@ class _LookRow extends StatelessWidget {
                   ),
                 ),
                 MiniButton(
-                  run ? 'Play now' : 'Try',
+                  run ? (s._dirty ? 'Save and play now' : 'Play now') : 'Try',
                   icon: Icons.play_arrow,
                   onPressed: l.titles.isEmpty || (!run && !s._canStart) ? null : () => s._lookAction('try', i),
                 ),
@@ -935,7 +956,7 @@ class _LookRow extends StatelessWidget {
                   _TitleChip(
                     x,
                     problem: switch (buttonFor(buttons, x)) {
-                      null => 'Not in the show (renamed or deleted?)',
+                      null => 'Missing show button. Remove it or choose its replacement.',
                       final b when !s._app.standalone && !b.reach => "Its page can't be reached by the remote. Turn the remote on again.",
                       _ => null,
                     },

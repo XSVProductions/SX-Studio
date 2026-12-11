@@ -23,6 +23,20 @@ const buskingHelp = <(String, String)>[
   ('Group dimmers', 'Turn a group of lights down without touching the scene. Reset dimmers puts them all back to full.'),
 ];
 
+/// A fixture model name as people say it: 'IntimidatorHybrid251Sr(19ch)'
+/// reads 'Intimidator Hybrid 251SR'. The channel count and other brackets go,
+/// joined words split, and a word with digits in it is upper case.
+String friendlyGroupName(String raw) {
+  var s = raw.replaceAll(RegExp(r'\s*\([^)]*\)?'), ' ');
+  s = s.replaceAllMapped(RegExp(r'([a-z])([A-Z0-9])'), (m) => '${m[1]} ${m[2]}');
+  s = s.replaceAllMapped(RegExp(r'([A-Za-z])(\d)'), (m) => '${m[1]} ${m[2]}');
+  final words = [
+    for (final w in s.split(RegExp(r'[\s_]+')))
+      if (w.isNotEmpty) RegExp(r'\d').hasMatch(w) ? w.toUpperCase() : w,
+  ];
+  return words.isEmpty ? raw.trim() : words.join(' ');
+}
+
 String _help(String name) => buskingHelp.firstWhere((h) => h.$1 == name).$2;
 
 /// Always-visible Busking & Gig Safety strip pinned above the SX Player board
@@ -131,7 +145,7 @@ class BuskingStrip extends StatelessWidget {
               LayoutBuilder(
                 builder: (context, c) {
                   Widget slider(SafetyGroupInfo g, bool fill) => _GroupDimmerSlider(
-                    label: g.name,
+                    label: friendlyGroupName(g.name),
                     heads: g.heads,
                     level: safety.groupDimmers[g.key] ?? 1.0,
                     compact: phone,
@@ -154,14 +168,19 @@ class BuskingStrip extends StatelessWidget {
                       ],
                     );
                   }
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false)),
-                        ?reset,
-                      ],
-                    ),
+                  // Reset stays in view at the end of the row, outside the scroll.
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [for (final g in groups) Padding(padding: const EdgeInsets.only(right: 10), child: slider(g, false))],
+                          ),
+                        ),
+                      ),
+                      ?reset,
+                    ],
                   );
                 },
               ),

@@ -1125,6 +1125,7 @@ class _LabScreenState extends State<LabScreen> {
       _gridRedo.clear();
       _gridDraft = grid;
     });
+    _app.setDirty('lab', true);
   }
 
   void _gridStep(List<PlayerGrid> from, List<PlayerGrid> to) {
@@ -1133,13 +1134,27 @@ class _LabScreenState extends State<LabScreen> {
       to.add(_gridDraft!);
       _gridDraft = from.removeLast();
     });
+    _app.setDirty('lab', _gridUndo.isNotEmpty);
   }
 
-  void _endGrid() => setState(() {
-    clearLabGridResize(_gridCanvasKey);
-    _gridDraft = null;
-    _arranging = false;
-  });
+  void _endGrid() {
+    setState(() {
+      clearLabGridResize(_gridCanvasKey);
+      _gridDraft = null;
+      _arranging = false;
+    });
+    _app.setDirty('lab', false);
+  }
+
+  /// Cancel asks first when the layout has changes, so a stray tap doesn't
+  /// throw away a long rearrange.
+  Future<void> _cancelGrid() async {
+    if (_gridUndo.isNotEmpty &&
+        !await askUser(context, 'Discard layout changes?', 'The changes to the layout since you pressed Edit layout are lost.', 'Discard changes')) {
+      return;
+    }
+    if (mounted) _endGrid();
+  }
 
   void _preset(String preset) {
     final current = _gridDraft;
@@ -1335,7 +1350,7 @@ class _LabScreenState extends State<LabScreen> {
                             children: [
                               MiniButton('Undo', onPressed: _gridUndo.isEmpty ? null : () => _gridStep(_gridUndo, _gridRedo)),
                               MiniButton('Redo', onPressed: _gridRedo.isEmpty ? null : () => _gridStep(_gridRedo, _gridUndo)),
-                              MiniButton('Cancel', onPressed: _endGrid),
+                              MiniButton('Cancel', onPressed: _cancelGrid),
                               MiniButton('Save layout', primary: true, onPressed: _saveGrid),
                             ],
                           ),
@@ -1455,6 +1470,7 @@ class _LabScreenState extends State<LabScreen> {
               if (_app.standalone) nightRailTip,
               autoShowTip,
               showKeysTip,
+              editButtonTip,
               tapTempoTip,
               beatOneTip,
               speedFadersTip,
@@ -1510,7 +1526,7 @@ class _LabScreenState extends State<LabScreen> {
                   label: const Text('Start the player'),
                 ),
               ),
-              Text('Or tap a scene below to start the player and play it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
+              Text('Or tap a scene below to start the player and play it. Hold a button to edit it.', style: TextStyle(fontSize: 13, color: Sx.dim)),
             ],
           ),
           Wrap(

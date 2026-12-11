@@ -193,32 +193,36 @@ class _TileViewState extends State<TileView> {
         painter: _Stripe(f(own ?? (on ? Sx.green : (hover ? Sx.accent : Sx.line2)))),
         child: Padding(
           padding: EdgeInsets.fromLTRB(4 + 7, 9, widget.onDelete == null ? 11 : 26, 9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                t.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: f(Sx.text), height: 1.3),
-              ),
-              const SizedBox(height: 2),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    if (on)
-                      WidgetSpan(
-                        alignment: PlaceholderAlignment.middle,
-                        child: Icon(Icons.play_arrow, size: 13, color: Sx.green),
-                      ),
-                    TextSpan(text: widget.arranging ? t.label : s.text),
-                  ],
+          // A fixed-height grid cell too short for two lines keeps one.
+          child: LayoutBuilder(
+            builder: (context, box) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  t.title,
+                  // Two lines, so names that start the same can still be told apart.
+                  maxLines: box.maxHeight >= 52 ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: f(Sx.text), height: 1.3),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: on ? Sx.green : f(Sx.mute), fontWeight: on ? FontWeight.w600 : FontWeight.w400, height: 1.3),
-              ),
-            ],
+                const SizedBox(height: 2),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      if (on)
+                        WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Icon(Icons.play_arrow, size: 13, color: Sx.green),
+                        ),
+                      TextSpan(text: widget.arranging ? t.label : s.text),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: on ? Sx.green : f(Sx.mute), fontWeight: on ? FontWeight.w600 : FontWeight.w400, height: 1.3),
+                ),
+              ],
+            ),
           ),
         ),
       ),

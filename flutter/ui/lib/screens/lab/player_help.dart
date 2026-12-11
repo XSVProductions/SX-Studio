@@ -40,3 +40,4 @@ const atGigSxTip = ControlTip(
       "when it's plugged back in. If the player itself stops, SX Studio starts it again. If someone opens ShowXpress, the player hands over to it. "
       "The laptop doesn't sleep while the player runs.",
 );
+const editButtonTip = ControlTip('Edit a button', 'Hold a button (or right-click it) to open its scene or movement in the editor.');

@@ -764,7 +764,7 @@ class _LabScreenState extends State<LabScreen> {
       await showFailure(context, r.error, out: r.out);
       return no;
     }
-    _setBusy('Waiting for ShowXpress to closeâ€¦ (save it if it asks)');
+    _setBusy('Waiting for ShowXpress to close… (save it if it asks)');
     final t0 = DateTime.now();
     var open = true;
     while (DateTime.now().difference(t0).inSeconds < 120) {
@@ -787,7 +787,7 @@ class _LabScreenState extends State<LabScreen> {
       if (mounted) await showFailure(context, 'ShowXpress is still open. Close it (save if it asks), then press Start the player again.');
       return no;
     }
-    _setBusy('ShowXpress closed. Waiting for it to let go of the interfaceâ€¦');
+    _setBusy('ShowXpress closed. Waiting for it to let go of the interface…');
     await Future<void>.delayed(const Duration(milliseconds: 2500));
     return (go: true, reo: true);
   }
@@ -826,7 +826,7 @@ class _LabScreenState extends State<LabScreen> {
     if (!mounted) return;
     final c = await _closeSx(carry);
     if (!c.go || !mounted) return;
-    _setBusy('Connecting to the DMX interfaceâ€¦');
+    _setBusy('Connecting to the DMX interface…');
     var r = await _start();
     _setBusy(null);
     if (!mounted) return;
@@ -838,7 +838,7 @@ class _LabScreenState extends State<LabScreen> {
           'The NovaStar LED-screen software (NovaLCT) has a USB scanner that grabs the DMX interface. Pause it while the player runs? NovaLCT starts it again by itself. Your LED screens are not touched.',
           'Pause it and continue',
         )) {
-      _setBusy('Pausing NovaStar and connectingâ€¦');
+      _setBusy('Pausing NovaStar and connecting…');
       r = await _start(stopNova: true);
       _setBusy(null);
     }
@@ -955,7 +955,7 @@ class _LabScreenState extends State<LabScreen> {
       if (!ok) return;
     }
     _gen++;
-    _setBusy('Stopping the playerâ€¦');
+    _setBusy('Stopping the player…');
     try {
       await _client.labStop();
     } on ApiException {
@@ -986,7 +986,7 @@ class _LabScreenState extends State<LabScreen> {
     if (!ok) return;
     _gen++;
     _evSeen = false;
-    _setBusy('Handing over to ShowXpressâ€¦');
+    _setBusy('Handing over to ShowXpress…');
     LabHandoff r;
     try {
       r = await _client.labHandoff();
@@ -1697,7 +1697,7 @@ class _LabScreenState extends State<LabScreen> {
     if (b == null) {
       return SxCard(
         child: Text(
-          !_loaded ? 'Loadingâ€¦' : (_boardError.isEmpty ? 'Could not read the show.' : _boardError),
+          !_loaded ? 'Loading…' : (_boardError.isEmpty ? 'Could not read the show.' : _boardError),
           style: TextStyle(fontSize: 13, color: _loaded ? Sx.red : Sx.dim),
         ),
       );

@@ -233,6 +233,21 @@ void main() {
     await h.end();
   });
 
+  testWidgets('outside Studio mode a show key plays its button even if a Studio hotkey used it', (t) async {
+    hotkeysInUse.add('a');
+    addTearDown(hotkeysInUse.clear);
+    final s = Script()
+      ..running = true
+      ..status = playerStatus();
+    final h = await pumpLab(t, s);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await t.pump();
+    expect(s.cmds, [
+      {'cmd': 'key', 'key': 'a'},
+    ]);
+    await h.end();
+  });
+
   testWidgets('the interface unplugged and back', (t) async {
     final s = Script()
       ..running = true
@@ -791,6 +806,31 @@ void main() {
     final colors = ((s.layout['desktop']! as Map)['sections']! as List).singleWhere((page) => page['id'] == '1') as Map;
     expect(colors['tray'] ?? const [], isEmpty, reason: 'nothing goes to the overflow tray');
     expect((colors['cells'] as Map).keys, containsAll(['page1_button1', 'page1_button2']));
+    await h.end();
+  });
+
+  testWidgets('growing a page moves the pages below it while dragging, as release will', (t) async {
+    final s = Script();
+    final h = await pumpLab(t, s);
+    await t.tap(find.text('Edit layout'));
+    await t.pumpAndSettle();
+    final handle = find.byTooltip('Resize COLORS');
+    await t.ensureVisible(handle);
+    await t.pumpAndSettle();
+    final below = find.byKey(const ValueKey('cell-2-0-0'));
+    final top = t.getTopLeft(below).dy;
+    final drag = await t.startGesture(t.getCenter(handle), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 4; i++) {
+      await drag.moveBy(const Offset(0, 50));
+      await t.pump();
+    }
+    final during = t.getTopLeft(below).dy;
+    expect(during, greaterThan(top), reason: 'MOVEMENTS makes room for the bigger COLORS page');
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(below).dy, during, reason: 'release lands where the preview showed');
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
     await h.end();
   });
 

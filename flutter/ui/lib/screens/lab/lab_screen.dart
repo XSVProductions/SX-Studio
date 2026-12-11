@@ -715,7 +715,9 @@ class _LabScreenState extends State<LabScreen> {
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     final k = (e.character ?? '').toLowerCase();
     if (!RegExp(r'^[a-z0-9]$').hasMatch(k)) return false;
-    if (hotkeysInUse.contains(k)) return false; // an SX Studio hotkey wins (HotkeysCard takes it)
+    // An SX Studio hotkey wins (HotkeysCard takes it). Only Studio mode has
+    // hotkeys: in ShowXpress mode every show key plays its button.
+    if (_app.standalone && hotkeysInUse.contains(k)) return false;
     if (!(_board?.pages.any((p) => p.buttons.any((b) => b.key.toLowerCase() == k)) ?? false)) return false;
     _cmd(LabCmd.key(k));
     return true;
@@ -1089,6 +1091,7 @@ class _LabScreenState extends State<LabScreen> {
     final width = MediaQuery.sizeOf(context).width - 2 * sxSide(context);
     setState(() {
       _editingPhone = sxPhone(context);
+      clearLabGridResize(_gridCanvasKey);
       _gridDraft = labGrid(board, _lay, phone: _editingPhone, width: width);
       _gridUndo.clear();
       _gridRedo.clear();
@@ -1116,6 +1119,7 @@ class _LabScreenState extends State<LabScreen> {
   }
 
   void _endGrid() => setState(() {
+    clearLabGridResize(_gridCanvasKey);
     _gridDraft = null;
     _arranging = false;
   });

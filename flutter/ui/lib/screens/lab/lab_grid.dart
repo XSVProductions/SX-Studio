@@ -28,6 +28,9 @@ typedef _Resizing = ({String id, int w, int h});
 final _resizing = Expando<ValueNotifier<_Resizing?>>();
 ValueNotifier<_Resizing?> _resizeOf(Object canvas) => _resizing[canvas] ??= ValueNotifier(null);
 
+/// Drops a resize preview [canvas] may still show, when Edit layout starts or ends.
+void clearLabGridResize(Object canvas) => _resizing[canvas]?.value = null;
+
 /// Turns the old order into evenly spaced full-width sections on first edit.
 /// A first phone layout inherits section order, with its own smaller grid.
 PlayerGrid labGrid(LabBoard board, PlayerLayout layout, {required bool phone, required double width}) {
@@ -180,13 +183,23 @@ class LabGridCanvas extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final sections = grid.sections
+  Widget build(BuildContext context) => ValueListenableBuilder<_Resizing?>(
+    valueListenable: _resizeOf(canvasKey),
+    builder: (context, resizing, _) => _canvas(editing ? resizing : null),
+  );
+
+  /// The canvas, with [resizing] laid out as releasing it would: the other
+  /// sections move out of its way and the canvas grows to fit.
+  Widget _canvas(_Resizing? resizing) {
+    final shown = resizing == null || !grid.sections.any((item) => item.id == resizing.id)
+        ? grid
+        : grid.replace(_saved((id: resizing.id)).copyWith(w: resizing.w, h: resizing.h), reposition: true);
+    final sections = shown.sections
         .where((section) => editing || (!section.hidden && (pages.containsKey(section.id) || widgets.containsKey(section.id))))
         .toList();
     final unavailableRows = <int>{};
     if (!editing) {
-      for (final section in grid.sections.where((section) => !section.hidden && labGridNames.containsKey(section.id) && !widgets.containsKey(section.id))) {
+      for (final section in shown.sections.where((section) => !section.hidden && labGridNames.containsKey(section.id) && !widgets.containsKey(section.id))) {
         for (var y = section.y; y < section.y + section.h; y++) {
           if (!sections.any((item) => item.y <= y && y < item.y + item.h)) unavailableRows.add(y);
         }
@@ -211,38 +224,34 @@ class LabGridCanvas extends StatelessWidget {
         key: canvasKey,
         width: width,
         height: (bottom + (editing ? 2 : 0)) * _rowHeight,
-        child: ValueListenableBuilder<_Resizing?>(
-          valueListenable: _resizeOf(canvasKey),
-          builder: (context, resizing, _) => Stack(
-            children: [
-              if (candidates.isNotEmpty)
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(border: Border.all(color: Sx.accent)),
-                  ),
+        child: Stack(
+          children: [
+            if (candidates.isNotEmpty)
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(border: Border.all(color: Sx.accent)),
                 ),
-              for (final saved in visible)
-                if (resizing != null && resizing.id == saved.id ? saved.copyWith(w: resizing.w, h: resizing.h) : saved case final section)
-                  Positioned(
-                    key: ValueKey(section.id),
-                    left: section.x * _column,
-                    top: section.y * _rowHeight,
-                    width: section.w * _column - _gap,
-                    height: (section.collapsed && !editing ? 1 : section.h) * _rowHeight - _gap,
-                    // Always the same widgets, so the resize handle keeps its drag.
-                    child: DecoratedBox(
-                      position: DecorationPosition.foreground,
-                      decoration: identical(section, saved)
-                          ? const BoxDecoration()
-                          : BoxDecoration(
-                              border: Border.all(color: Sx.accent, width: 2),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                      child: _section(section),
-                    ),
-                  ),
-            ],
-          ),
+              ),
+            for (final section in visible)
+              Positioned(
+                key: ValueKey(section.id),
+                left: section.x * _column,
+                top: section.y * _rowHeight,
+                width: section.w * _column - _gap,
+                height: (section.collapsed && !editing ? 1 : section.h) * _rowHeight - _gap,
+                // Always the same widgets, so the resize handle keeps its drag.
+                child: DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: resizing?.id != section.id
+                      ? const BoxDecoration()
+                      : BoxDecoration(
+                          border: Border.all(color: Sx.accent, width: 2),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                  child: _section(section),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -338,12 +347,12 @@ class LabGridCanvas extends StatelessWidget {
               _resizeOf(canvasKey).value = null;
               return;
             }
-            final (w, h) = _sizeFor(_saved(section), delta);
+            final (w, h) = _sizeFor(_saved((id: section.id)), delta);
             _resizeOf(canvasKey).value = (id: section.id, w: w, h: h);
           },
           apply: (delta) {
             _resizeOf(canvasKey).value = null;
-            _resize(_saved(section), delta);
+            _resize(_saved((id: section.id)), delta);
           },
         ),
       ],
@@ -356,7 +365,7 @@ class LabGridCanvas extends StatelessWidget {
     onEdit(grid.replace(next, reposition: next.h > section.h));
   }
 
-  PlayerGridSection _saved(PlayerGridSection section) => grid.sections.firstWhere((item) => item.id == section.id);
+  PlayerGridSection _saved(({String id}) section) => grid.sections.firstWhere((item) => item.id == section.id);
 
   /// The grid size a drag by [delta] gives [section].
   (int, int) _sizeFor(PlayerGridSection section, Offset delta) {
@@ -387,7 +396,8 @@ class LabGridCanvas extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final gap = math.min(6.0, box.maxWidth / section.cols / 4);
-        final w = math.max(1.0, (box.maxWidth - gap * (section.cols - 1)) / section.cols);
+        final fitW = (box.maxWidth - gap * (section.cols - 1)) / section.cols;
+        final w = math.max(_minCellWidth, fitW);
         final space = height - 4;
         final rowGap = math.min(_gap, space / section.rows / 6);
         final fit = (space - rowGap * (section.rows - 1)) / section.rows;
@@ -408,7 +418,8 @@ class LabGridCanvas extends StatelessWidget {
               ),
           ],
         );
-        return fit < _minCellHeight ? SingleChildScrollView(child: grid) : grid;
+        final across = fitW < _minCellWidth ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: grid) : grid;
+        return fit < _minCellHeight ? SingleChildScrollView(child: across) : across;
       },
     );
   }
@@ -434,7 +445,7 @@ class LabGridCanvas extends StatelessWidget {
                 (w) => Row(
                   children: [
                     Expanded(child: _dragButton(section.id, button.sec, button.title, tile: button)),
-                    if (button.custom && w >= 64)
+                    if (button.custom && width >= 64)
                       IconButton(
                         tooltip: 'Remove ${button.title}',
                         onPressed: () => removeButton(section.id, button.sec),
@@ -450,7 +461,10 @@ class LabGridCanvas extends StatelessWidget {
   }
 }
 
-const _minCellHeight = 18.0;
+/// Smallest a button gets before the page scrolls instead: still readable
+/// and easy to hit with a finger.
+const _minCellHeight = 32.0;
+const _minCellWidth = 56.0;
 
 /// Draws [child] at its usual size (or bigger) and scales it down evenly to
 /// [width] x [height] when the cell is smaller, so a small page keeps every
@@ -463,7 +477,12 @@ Widget _scaled(double width, double height, Widget Function(double width) child)
     height: height0,
     child: FittedBox(
       fit: BoxFit.fill,
-      child: SizedBox(width: width0 / s, height: height0 / s, child: child(width0 / s)),
+      child: SizedBox(
+        width: width0 / s,
+        height: height0 / s,
+        // The tile is drawn at the size it was designed for and scaled as a whole.
+        child: MediaQuery.withNoTextScaling(child: Builder(builder: (_) => child(width0 / s))),
+      ),
     ),
   );
 }

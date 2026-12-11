@@ -11,6 +11,7 @@ import '../../sx_control.dart';
 import '../../theme.dart';
 import '../../widgets/head_map.dart';
 import '../../widgets/sx_widgets.dart';
+import '../look/movement_screen.dart';
 import 'move_canvas.dart';
 import 'move_parts.dart';
 import 'move_preview.dart';
@@ -655,11 +656,15 @@ class _MoveScreenState extends State<MoveScreen> with ShowWatcher {
 
   Widget _header(MoveDoc? d, bool dirty, bool narrow) {
     final buttons = [
+      if (d == null) OutlinedButton(onPressed: _createMovement, child: const Text('Create from a movement preset')),
       if (d != null) ...[
         if (!_ro) MoveStateTag(dirty: dirty),
         OutlinedButton.icon(onPressed: _back, icon: const Icon(Icons.arrow_back, size: 16), label: const Text('All movements')),
       ],
-      OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+      Tooltip(
+        message: d == null ? 'Read the movements saved in this show' : 'Read this movement from the saved show',
+        child: OutlinedButton.icon(onPressed: _reload, icon: const Icon(Icons.refresh, size: 16), label: const Text('Reload')),
+      ),
     ];
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -689,6 +694,20 @@ class _MoveScreenState extends State<MoveScreen> with ShowWatcher {
         Expanded(child: title),
         for (final b in buttons) Padding(padding: const EdgeInsets.only(left: 8), child: b),
       ],
+    );
+  }
+
+  Future<void> _createMovement() async {
+    final app = AppScope.read(context);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (route) => AppScope(
+          state: app,
+          child: Scaffold(
+            body: MovementScreen(backLabel: 'Back to Movement Editor', onBack: () => Navigator.of(route).pop()),
+          ),
+        ),
+      ),
     );
   }
 

@@ -208,6 +208,20 @@ Future<void> typeIn(WidgetTester t, String label, String v) async {
 }
 
 void main() {
+  testWidgets('the phone can open movement presets directly and return to the editor', (t) async {
+    final app = await pumpMove(t, Engine(), width: 390);
+    await t.tap(find.text('Create from a movement preset'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Movement presets'), findsOneWidget);
+    await t.tap(find.text('Back to Movement Editor'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Movement Editor'), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await end(t, app);
+  });
+
   testWidgets('the list filters by name or button, and a movement opens with its warnings', (t) async {
     final e = Engine();
     final app = await pumpMove(t, e);

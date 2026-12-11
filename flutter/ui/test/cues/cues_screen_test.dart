@@ -99,6 +99,17 @@ Future<void> _close(WidgetTester tester, AppState app) async {
 }
 
 void main() {
+  testWidgets('Make hotkeys opens the editor from the empty phone card', (tester) async {
+    final app = await _open(tester, _Engine()..lists = const [], const Size(390, 844));
+    await tester.ensureVisible(find.text('Make hotkeys'));
+    await tester.tap(find.text('Make hotkeys'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add hotkey'), findsOneWidget);
+    expect(find.text('Make hotkeys'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await _close(tester, app);
+  });
+
   testWidgets('GO sends once while it is waiting for the engine', (tester) async {
     final engine = _Engine()..goResponse = Completer<void>();
     final app = await _open(tester, engine, const Size(390, 1900));

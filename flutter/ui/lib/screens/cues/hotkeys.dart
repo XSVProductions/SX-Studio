@@ -320,13 +320,16 @@ String hotkeyLabel(Hotkey k, List<CueList> lists, [List<FxSlot> effects = const 
 /// show. With [info] the parent loads and passes it in; without, the card
 /// loads it itself and reads it again every 1.5 s while [tab] is on show.
 class HotkeysCard extends StatefulWidget {
-  const HotkeysCard({super.key, required this.tab, this.info, this.onPressed});
+  const HotkeysCard({super.key, required this.tab, this.info, this.onPressed, this.onEdit});
 
   final String tab;
   final CuesInfo? info;
 
   /// The answer after a pad or key, for a parent that passes [info].
   final ValueChanged<CuesInfo>? onPressed;
+
+  /// Opens the editor when this card is already on the Cues tab.
+  final VoidCallback? onEdit;
 
   @override
   State<HotkeysCard> createState() => _HotkeysCardState();
@@ -464,10 +467,11 @@ class _HotkeysCardState extends State<HotkeysCard> {
           SxHeader(
             'Hotkeys',
             sub: i.keys.isEmpty
-                ? 'A key (or a pad here) that turns several buttons on together, or runs a cue list. Make them on the Cues tab.'
+                ? 'A key or pad that turns several buttons on together or runs a cue list.'
                 : 'Tap a pad or press its key. Pressed again, its buttons go off.',
             actions: [
               if (widget.tab != 'cues') MiniButton(i.keys.isEmpty ? 'Make hotkeys' : 'Edit', icon: Icons.keyboard, onPressed: () => _app.go('cues')),
+              if (i.keys.isEmpty && widget.onEdit != null) MiniButton('Make hotkeys', icon: Icons.keyboard, onPressed: widget.onEdit),
               if (widget.tab != 'cues' && i.keys.isNotEmpty)
                 MiniButton(folded ? 'Show' : 'Hide', icon: folded ? Icons.arrow_right : Icons.arrow_drop_down, onPressed: () => unawaited(_fold())),
             ],

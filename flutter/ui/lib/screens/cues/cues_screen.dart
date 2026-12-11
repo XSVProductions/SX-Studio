@@ -310,7 +310,7 @@ class _CuesScreenState extends State<CuesScreen> {
               },
             ),
         if (!_editing) const NightRail(tab: 'cues'),
-        if (i != null && !_editing) HotkeysCard(tab: 'cues', info: i, onPressed: _take),
+        if (i != null && !_editing) HotkeysCard(tab: 'cues', info: i, onPressed: _take, onEdit: _edit),
         if (i != null && _editing) _EditKeysCard(keys: _keys!, lists: lists!, info: i, onAdd: _addKey, onChanged: _changed),
       ],
     );

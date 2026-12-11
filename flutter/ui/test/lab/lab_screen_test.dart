@@ -526,6 +526,29 @@ void main() {
     await h.end();
   });
 
+  testWidgets('the busking strip explains its buttons: on hover, and all of them behind the ?', (t) async {
+    final h = await pumpLab(t, Script());
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(t.getCenter(find.text('MC Duck')));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('For speeches.'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+
+    await t.tap(find.byKey(const ValueKey('busking-help')));
+    await t.pumpAndSettle();
+    for (final name in ['MC Duck', 'Photo lock', 'Flash', 'Blinder', 'Park']) {
+      expect(find.descendant(of: find.byType(AlertDialog), matching: find.text(name)), findsOneWidget);
+    }
+    expect(find.textContaining('For photos and video.'), findsOneWidget);
+    await t.tap(find.text('Got it'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await h.end();
+  });
+
   testWidgets('a missing file can not be edited', (t) async {
     final h = await pumpLab(t, Script());
     await t.tap(find.text('GONE'), buttons: kSecondaryButton);

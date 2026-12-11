@@ -5,6 +5,25 @@ import 'package:sx_api/sx_api.dart';
 
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
+import '../rig/hover.dart';
+
+/// What each control of the strip does, in a line. The laptop shows it on
+/// hover; the "?" at the end of the strip lists them all, for a phone.
+const buskingHelp = <(String, String)>[
+  (
+    'MC Duck',
+    'For speeches. Fades every light to a warm white wash in 1 s and pauses effects, strobes and drops. Press again to fade back to the show exactly as it was.',
+  ),
+  ('Photo lock', 'For photos and video. Holds clean, steady white light: shutters open, no strobe, no colour jumps. Stays on until you press it again.'),
+  ('Flash', 'Hold for full white on every light. Lets go when you let go (or after 10 s on its own).'),
+  ('Blinder', 'Hold for a warm white hit on every light. Lets go when you let go (or after 10 s on its own).'),
+  ('Speed', 'Speed of the scenes, movements and effects playing: Pause, half, normal or double.'),
+  ('Park', 'Takes a broken or badly aimed head out of the show (dark, shutter closed) and holds the Gig Safety settings. The number is how many are parked.'),
+  ('Auto-hold', 'The music went quiet (a breakdown), so effects are easing to a hold. They pick up again on the next beat.'),
+  ('Group dimmers', 'Turn a group of lights down without touching the scene. Reset dimmers puts them all back to full.'),
+];
+
+String _help(String name) => buskingHelp.firstWhere((h) => h.$1 == name).$2;
 
 /// Always-visible Busking & Gig Safety strip pinned above the SX Player board
 /// on both laptop and phone (390 px).
@@ -65,21 +84,31 @@ class BuskingStrip extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck),
-                _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock),
-                _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
-                _HoldButton(label: 'Blinder', active: safety.flash == 'blinder', warm: true, onDown: () => onFlash('blinder'), onUp: () => onFlash('off')),
-                _SpeedBar(speed: safety.speed, onPick: onSpeed),
-                _AmberToggle(label: parked > 0 ? 'Park ($parked)' : 'Park', active: parked > 0, onPressed: onOpenSafety),
+                _tip('MC Duck', _AmberToggle(label: safety.mcDuck ? 'MC Duck ON' : 'MC Duck', active: safety.mcDuck, onPressed: onMcDuck)),
+                _tip('Photo lock', _AmberToggle(label: safety.photoLock ? 'PHOTO LOCK' : 'Photo lock', active: safety.photoLock, onPressed: onPhotoLock)),
+                _tip(
+                  'Flash',
+                  _HoldButton(label: 'Flash', active: safety.flash == 'flash', warm: false, onDown: () => onFlash('flash'), onUp: () => onFlash('off')),
+                ),
+                _tip(
+                  'Blinder',
+                  _HoldButton(label: 'Blinder', active: safety.flash == 'blinder', warm: true, onDown: () => onFlash('blinder'), onUp: () => onFlash('off')),
+                ),
+                _tip('Speed', _SpeedBar(speed: safety.speed, onPick: onSpeed)),
+                _tip('Park', _AmberToggle(label: parked > 0 ? 'Park ($parked)' : 'Park', active: parked > 0, onPressed: onOpenSafety)),
                 if (safety.breakdownHolding)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: Sx.tint(Sx.amber, radius: 99),
-                    child: Text(
-                      'Auto-hold',
-                      style: TextStyle(color: Sx.amberText, fontSize: 11, fontWeight: FontWeight.w700),
+                  HoverTip(
+                    message: _help('Auto-hold'),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: Sx.tint(Sx.amber, radius: 99),
+                      child: Text(
+                        'Auto-hold',
+                        style: TextStyle(color: Sx.amberText, fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ),
+                const BuskingHelpButton(),
               ],
             ),
             if (groups.isNotEmpty) ...[
@@ -108,6 +137,10 @@ class BuskingStrip extends StatelessWidget {
       ),
     );
   }
+
+  /// A control's line of help on hover. Not on a held finger: these act on
+  /// press or release, so a phone gets them from the "?" instead.
+  static Widget _tip(String name, Widget child) => HoverTip(message: _help(name), touch: false, child: child);
 
   /// Prioritizes Movers, Colour mixing / Washes / Uplights, and model groups
   /// ahead of the full-rig 'all' group so the strip shows the most useful faders first.
@@ -459,4 +492,62 @@ class _GigSafetyDialogState extends State<GigSafetyDialog> {
       actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))],
     );
   }
+}
+
+/// The "?" at the end of the strip: what every control does, as a list that
+/// works the same with a finger as with a mouse.
+class BuskingHelpButton extends StatelessWidget {
+  const BuskingHelpButton({super.key});
+
+  @override
+  Widget build(BuildContext context) => HoverTip(
+    message: 'What these buttons do',
+    touch: false,
+    child: IconButton(
+      key: const ValueKey('busking-help'),
+      onPressed: () => showDialog<void>(context: context, builder: (_) => const _BuskingHelp()),
+      icon: Icon(Icons.help_outline, size: 18, color: Sx.dim),
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+    ),
+  );
+}
+
+class _BuskingHelp extends StatelessWidget {
+  const _BuskingHelp();
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Sx.card,
+    title: Text('Busking and Gig Safety', style: Sx.title),
+    content: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 460),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (name, text) in buskingHelp)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Sx.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(text, style: TextStyle(fontSize: 13, color: Sx.dim, height: 1.35)),
+                  ],
+                ),
+              ),
+            Text('On a laptop, rest the mouse on a button to see its line.', style: TextStyle(fontSize: 12, color: Sx.mute)),
+          ],
+        ),
+      ),
+    ),
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Got it'))],
+  );
 }

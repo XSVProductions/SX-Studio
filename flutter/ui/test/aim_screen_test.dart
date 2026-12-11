@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -375,6 +376,94 @@ void main() {
     expect(identical(tester.widget(find.text('H2')), other), isTrue, reason: 'the head list was not rebuilt');
     await g.up();
     await tester.pump();
+
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
+  testWidgets('on a tablet a vertical touch drag in the box aims the head, the page does not scroll', (tester) async {
+    // short enough that the page scrolls, as on a tablet
+    tester.view
+      ..physicalSize = const Size(800, 500)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    LiveHead head(String id) => LiveHead(
+      id: id,
+      label: 'H$id',
+      is140: true,
+      addr: int.parse(id) * 16,
+      look: const [(5, 255)],
+      dimI: 5,
+      shutI: 6,
+      c: (22600, 49700),
+      k: (19000, 53100),
+      home: (22600, 49700),
+      dk: (19000, 53100),
+      kSet: false,
+      free: true,
+      partner: '',
+      tower: '',
+      side: '',
+      order: int.parse(id),
+      hung: true,
+      deg: (540, 270),
+      rp: false,
+      rt: false,
+    );
+    final sent = <String>[];
+    final client = SxClient(
+      Uri.parse('http://laptop'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'POST') sent.add(req.url.path);
+        return http.Response(
+          jsonEncode(
+            req.method == 'POST'
+                ? {'ok': true, 'out': '', 'error': ''}
+                : {
+                    'ok': true,
+                    'open': false,
+                    'q': {'items': <Object>[], 'reopen': true},
+                  },
+          ),
+          200,
+        );
+      }),
+    );
+    final app = AppState(client, tab: 'aim');
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: LiveAimScreen(
+            mode: AimMode.floor,
+            start: LiveStart(
+              ok: true,
+              test: true,
+              info: LiveAimInfo(show: 's', mode: 'Floor', aimTitle: 'DF AIM (ADJUST)', heads: [head('1'), head('2')]),
+            ),
+            reopen: true,
+            prefs: _Prefs(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final page = tester
+        .state<ScrollableState>(find.ancestor(of: find.text('Put your finger in this box and drag'), matching: find.byType(Scrollable)).first)
+        .position;
+    expect(page.maxScrollExtent, greaterThan(0), reason: 'the page can scroll');
+    final g = await tester.startGesture(tester.getCenter(find.text('Put your finger in this box and drag')), kind: PointerDeviceKind.touch);
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(0, 10));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(page.pixels, 0, reason: 'the page did not scroll');
+    expect(sent, isNotEmpty, reason: 'the head was aimed');
 
     await tester.pumpWidget(const SizedBox());
     app.dispose();

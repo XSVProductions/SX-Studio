@@ -48,6 +48,8 @@ void main() {
 
     await t.tap(find.text('RED').first);
     await t.pump();
+    await t.tap(find.text('Move to another pad'));
+    await t.pump();
     await t.tap(find.text('free').first);
     await t.pump();
     expect(app.dirtyTabs, contains('apc'));
@@ -66,6 +68,8 @@ void main() {
     });
     final (app, end) = await pumpScreen(t, c, ApcScreen.new, tab: 'apc');
     await t.tap(find.text('RED').first);
+    await t.pump();
+    await t.tap(find.text('Move to another pad'));
     await t.pump();
     await t.tap(find.text('free').first);
     await t.pump();

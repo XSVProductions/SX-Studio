@@ -1283,6 +1283,7 @@ class _LabScreenState extends State<LabScreen> {
                   ),
                   releaseAllTip.wrap(MiniButton('Release all', onPressed: _releaseAll)),
                   tapTempoTip.wrap(MiniButton('Tap tempo', onPressed: _tap)),
+                  MiniButton('Stop', key: const ValueKey('pinned-stop'), icon: Icons.stop, onPressed: _stop),
                 ],
               ),
             ],

@@ -18,7 +18,7 @@ const _tileText = {
   'rt': "Which mover hangs where, for the 2D view, Tonight's Rig and Strobe",
   'aim': "Fit the dance floor and AROUND ROOM to tonight's venue",
   'color': 'The decor colour on the movers and uplights',
-  'pre': 'One look before the guests arrive',
+  'pre': 'Check the show, lighting output and laptop before the gig',
   'lab': "Play your show's buttons straight to the lights",
   'auto': 'Your looks change every few bars while you mix',
   'fx': 'Run effects over the playing scenes',

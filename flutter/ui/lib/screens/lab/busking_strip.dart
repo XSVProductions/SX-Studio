@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:sx_api/sx_api.dart';
@@ -35,6 +36,36 @@ String friendlyGroupName(String raw) {
       if (w.isNotEmpty) RegExp(r'\d').hasMatch(w) ? w.toUpperCase() : w,
   ];
   return words.isEmpty ? raw.trim() : words.join(' ');
+}
+
+/// Short dimmer labels for [raw] group names, for when the dimmers are too
+/// narrow for full names: leading words two groups share
+/// are dropped ("Intimidator Hybrid 140SR" and "Intimidator Hybrid 251SR"
+/// become "140SR" and "251SR"), keeping a word with letters in it.
+List<String> shortGroupLabels(List<String> raw) {
+  final words = [for (final r in raw) friendlyGroupName(r).split(' ')];
+  int shared(List<String> a, List<String> b) {
+    var n = 0;
+    while (n < a.length && n < b.length && a[n].toLowerCase() == b[n].toLowerCase()) {
+      n++;
+    }
+    return n;
+  }
+
+  return [
+    for (final (i, w) in words.indexed)
+      () {
+        var drop = 0;
+        for (final (j, o) in words.indexed) {
+          if (j != i) drop = math.max(drop, shared(w, o));
+        }
+        drop = math.min(drop, w.length - 1);
+        while (drop > 0 && !w.skip(drop).any((x) => RegExp('[A-Za-z]').hasMatch(x))) {
+          drop--;
+        }
+        return w.skip(drop).join(' ');
+      }(),
+  ];
 }
 
 String _help(String name) => buskingHelp.firstWhere((h) => h.$1 == name).$2;
@@ -144,8 +175,11 @@ class BuskingStrip extends StatelessWidget {
               const SizedBox(height: 6),
               LayoutBuilder(
                 builder: (context, c) {
+                  final short = shortGroupLabels([for (final g in groups) g.name]);
+                  final labels = {for (final (i, g) in groups.indexed) g.key: short[i]};
                   Widget slider(SafetyGroupInfo g, bool fill) => _GroupDimmerSlider(
-                    label: friendlyGroupName(g.name),
+                    name: friendlyGroupName(g.name),
+                    label: fill ? friendlyGroupName(g.name) : labels[g.key] ?? friendlyGroupName(g.name),
                     heads: g.heads,
                     level: safety.groupDimmers[g.key] ?? 1.0,
                     compact: phone,
@@ -322,8 +356,20 @@ class _SpeedBar extends StatelessWidget {
 /// it takes the width it is given and the name gets all of it but what the
 /// slider (90 px at least) and the level need.
 class _GroupDimmerSlider extends StatelessWidget {
-  const _GroupDimmerSlider({required this.label, required this.heads, required this.level, required this.compact, required this.fill, required this.onChanged});
+  const _GroupDimmerSlider({
+    required this.name,
+    required this.label,
+    required this.heads,
+    required this.level,
+    required this.compact,
+    required this.fill,
+    required this.onChanged,
+  });
 
+  /// The group's full name, for the tooltip.
+  final String name;
+
+  /// What the slider shows, short enough to tell the groups apart.
   final String label;
   final int heads;
   final double level;
@@ -333,9 +379,9 @@ class _GroupDimmerSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pct = (level * 100).round();
-    final tip = '$label, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
+    final tip = '$name, $heads ${heads == 1 ? 'head' : 'heads'}. Turns this group down without touching the scene. Now $pct%.';
     return Container(
-      key: ValueKey('group-dimmer-$label'),
+      key: ValueKey('group-dimmer-$name'),
       width: fill ? null : (compact ? 168 : 196),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(

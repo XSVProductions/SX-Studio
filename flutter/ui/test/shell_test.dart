@@ -126,7 +126,7 @@ void main() {
   testWidgets('the header says when the SX Player drives the lights', (tester) async {
     final engine = _Engine()..playing = true;
     final app = await pump(tester, engine);
-    expect(find.text('SX Player: live DMX'), findsOneWidget);
+    expect(find.text('SX Player running'), findsOneWidget);
     await end(tester, app);
   });
 

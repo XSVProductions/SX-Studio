@@ -157,13 +157,15 @@ class _Header extends StatelessWidget {
       final on = s.play || s.live;
       if (!on && !app.standalone) return null;
       final text = s.play
-          ? (compact ? 'Player live' : 'SX Player: live DMX')
+          ? (compact ? 'Player on' : 'SX Player running')
           : s.live
-          ? (compact ? 'Aim live' : 'Live aim: sending DMX')
+          ? (compact ? 'Aim on' : 'Live aim running')
           : (compact ? 'Player off' : 'SX Player stopped');
       final tone = on ? Sx.green : Sx.dim;
       return Tooltip(
-        message: on ? 'These lights are being driven by SX Studio now. Tap to open SX Player.' : 'Nothing is sending light. Tap to open SX Player.',
+        message: on
+            ? 'SX Studio is sending to its DMX output now. Pre-show Check says where that goes. Tap to open SX Player.'
+            : 'Nothing is sending light. Tap to open SX Player.',
         child: InkWell(
           key: const ValueKey('output-status'),
           borderRadius: BorderRadius.circular(99),
@@ -172,7 +174,6 @@ class _Header extends StatelessWidget {
             height: compact ? 32 : null,
             padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: compact ? 0 : 6),
             decoration: Sx.tint(tone, radius: 99),
-            alignment: Alignment.center,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 5,

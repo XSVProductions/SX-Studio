@@ -10,4 +10,10 @@ void main() {
     expect(friendlyGroupName('Uplights'), 'Uplights');
     expect(friendlyGroupName('(x)'), '(x)');
   });
+
+  test('short labels drop the words two groups share', () {
+    expect(shortGroupLabels(['Intimidator Hybrid 140SR (19ch)', 'IntimidatorHybrid251Sr(19ch)', 'UPLIGHT']), ['140SR', '251SR', 'UPLIGHT']);
+    expect(shortGroupLabels(['Spot 1', 'Spot 2']), ['Spot 1', 'Spot 2']);
+    expect(shortGroupLabels(['Wash']), ['Wash']);
+  });
 }

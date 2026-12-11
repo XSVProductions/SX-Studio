@@ -83,7 +83,8 @@ void main() {
     expect(find.text('Copy of a show'), findsNWidgets(2));
     expect(find.text('SX off'), findsOneWidget);
     expect(app.allowsTab('aim'), isTrue);
-    expect(app.allowsTab('lab'), isFalse);
+    expect(app.allowsTab('lab'), isTrue, reason: 'the SX Player stands in for ShowXpress and hands back');
+    expect(app.allowsTab('fx'), isFalse);
     await tester.tap(find.text('SX Studio').first);
     await tester.pumpAndSettle();
     expect(find.text('Stop ShowXpress output?'), findsOneWidget);

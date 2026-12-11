@@ -72,11 +72,13 @@ const tabs = [
 ];
 
 /// Which tabs belong to each kind of document. The shared editor works on
-/// the active project's own scenes in Studio mode.
+/// the active project's own scenes in Studio mode. The SX Player is in both:
+/// in ShowXpress mode it plays the ShowXpress show with ShowXpress closed,
+/// and Hand over gives the lights back to ShowXpress.
 bool workspaceTab(String id, WorkspaceMode? mode) =>
     mode == null ||
-    const {'home', 'settings', 'pre', 'viz', 'fixtures', 'auto', 'apc40', 'scene', 'presets', 'rt', 'aim', 'color', 'rig'}.contains(id) ||
-    (mode == WorkspaceMode.studio ? const {'lab', 'fx', 'cues'} : const {'skip', 'apc', 'speed', 'move', 'look', 'health'}).contains(id);
+    const {'home', 'settings', 'pre', 'viz', 'fixtures', 'auto', 'apc40', 'scene', 'presets', 'rt', 'aim', 'color', 'rig', 'lab'}.contains(id) ||
+    (mode == WorkspaceMode.studio ? const {'fx', 'cues'} : const {'skip', 'apc', 'speed', 'move', 'look', 'health'}).contains(id);
 
 /// True for a tab the app has: one of [tabs], `home` or `settings`.
 bool knownTab(String id) => id == 'home' || id == 'settings' || tabs.any((t) => t.id == id);

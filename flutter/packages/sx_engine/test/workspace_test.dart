@@ -249,6 +249,43 @@ void main() {
     await client.labStop();
   });
 
+  test('ShowXpress mode keeps the SX Player and its hand-over, but not Effects or Cues', () async {
+    final tmp = Directory(Directory.systemTemp.createTempSync('sx_player_sx_mode_').resolveSymbolicLinksSync());
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final show = ShowEnv(p.join(tmp.path, 'Legacy show'));
+    void write(String rel, String value) => show.file(rel)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(value);
+    write('fixtures.ini', '[Fixture1]\r\naddress = 1\r\nname = Par\r\nmodel = PAR\r\nquantity = 1\r\nid = 100\r\n');
+    write('fixtures/PAR.txt', 'Channel = red\n\nChannel = green\n\nChannel = blue\n');
+    write('Live/live.ini', '[live]\nmaster_faders = 0\n[page1]\nname = Main\n');
+    final engine = Engine(
+      EngineConfig(port: 0, token: 'test', settingsDir: p.join(tmp.path, 'cfg'), showPath: show.root, dmx: FakeDmxSpec(p.join(tmp.path, '_dmx_frame.txt'))),
+      sx: NoSxApp(),
+    );
+    await engine.start();
+    addTearDown(engine.stop);
+    final client = SxClient(Uri.parse('http://127.0.0.1:${engine.port}'), token: 'test');
+    addTearDown(client.close);
+
+    final info = (await client.status()).workspace!;
+    expect(info.mode, WorkspaceMode.showXpress);
+    // The app sends the workspace header once it has opened the workspace.
+    client.workspaceRevision = info.revision;
+
+    final started = await client.labStart();
+    expect(started.ok, isTrue, reason: started.error);
+    expect((await client.labStatus()).running, isTrue);
+    expect((await client.status()).workspace!.output, 'SX Player');
+    final later = await client.run('/api/lab/handat', {'mins': 30});
+    expect(later.ok, isTrue, reason: later.error);
+    expect((await client.run('/api/lab/handat', {})).ok, isTrue);
+    await client.labStop();
+    expect((await client.labStatus()).running, isFalse);
+
+    await expectLater(client.run('/api/effects/on', {'on': true}), throwsA(predicate((e) => '$e'.contains('This action belongs to the SX Studio workspace.'))));
+  });
+
   test('Studio mode ignores ShowXpress preset scene links so presets are never deadlocked', () async {
     final tmp = Directory(Directory.systemTemp.createTempSync('sx_studio_preset_links_').resolveSymbolicLinksSync());
     addTearDown(() => tmp.deleteSync(recursive: true));

@@ -177,11 +177,7 @@ class _ConfigCardState extends State<ConfigCard> {
               const SetTitle('Export & import settings'),
               const SizedBox(height: 4),
               Text(
-                'Save everything you set up in SX Studio in one file, and load it again later or on another computer: the tabs (order, names, hidden), '
-                'the SX Player pages and your own player pages, the APC40 pads and faders, the APC mini pads and their colours, which speed fader each '
-                "button follows, the Auto Show, the options above, phone access on or off, and this computer's own choices (light or dark, Looks options, "
-                "live-aim view). Not in it: the show itself (scenes, movements, aims, Tonight's Rig and Color, which Google Drive sync keeps) and the phone "
-                "pairing code. The APC mini pads and speed faders are saved in ShowXpress's live board, so while ShowXpress is open they wait until it's closed.",
+                'Export SX Studio settings for tabs, player pages, controller mappings, Auto Show and device preferences. Use Import settings to restore that file. Show files and the phone pairing code are stored separately.',
                 style: Sx.sub,
               ),
               const SizedBox(height: 14),
@@ -223,7 +219,7 @@ class _ConfigCardState extends State<ConfigCard> {
               tick,
               const TextSpan(text: 'Saved '),
               TextSpan(text: r.name, style: bold),
-              TextSpan(text: ' in ${r.folder}'),
+              TextSpan(text: ' in ${r.folder}. Use Import settings to restore it.'),
             ],
           ),
         ),

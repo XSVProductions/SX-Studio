@@ -36,7 +36,7 @@ class _WorkspaceFixturesState extends State<WorkspaceFixtures> {
               actions: [MiniButton('Browse fixtures', onPressed: () => pickFromLibrary(context, app.client, browseOnly: true))],
             ),
           ),
-          if (settings.loaded && !settings.phone && app.workspace?.path != '') fixtureListCard(context, _fixtures),
+          if (settings.loaded && !settings.phone && app.workspace?.path != '') fixtureListCard(context, _fixtures, studio: app.standalone),
         ],
       ),
     );

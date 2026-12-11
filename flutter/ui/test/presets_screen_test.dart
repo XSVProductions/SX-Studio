@@ -11,6 +11,66 @@ import 'package:sx_studio/screens/presets/presets_screen.dart';
 import 'package:sx_studio/theme.dart';
 
 void main() {
+  testWidgets('choosing a preset or reloading asks before leaving a new draft', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 1000);
+    addTearDown(tester.view.reset);
+    const position = Preset(id: 'fan', name: 'Fan', kind: 'position');
+    const draft = Preset(id: 'new', name: 'New position', kind: 'position');
+    var writes = 0;
+    final app = AppState(
+      SxClient(
+        Uri.parse('http://engine'),
+        token: 't',
+        client: MockClient((request) async {
+          if (request.method == 'POST') writes++;
+          final book = PresetBook(rev: writes + 1, presets: [position, if (writes > 0) draft]);
+          return http.Response(jsonEncode(request.url.path == '/api/presets/editor' ? {'ok': true} : book.toJson()), 200);
+        }),
+      ),
+      tab: 'presets',
+    );
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: Scaffold(body: Builder(builder: PresetsScreen.new)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> tapText(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tapText('Add position');
+    await tester.enterText(find.widgetWithText(TextField, 'Preset name'), 'New position');
+    await tester.pump();
+    expect(find.text('Unsaved'), findsOneWidget);
+
+    await tapText('Fan');
+    expect(find.text('Unsaved preset'), findsOneWidget);
+    await tapText('Keep editing');
+    expect(find.text('New position'), findsOneWidget);
+
+    await tapText('Reload');
+    await tapText('Save');
+    expect(writes, 1);
+    expect(app.dirtyTabs, isEmpty);
+
+    await tapText('Add position');
+    await tapText('Fan');
+    await tapText('Discard');
+    expect(app.dirtyTabs, isEmpty);
+    expect(writes, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('phone reviews a linked scene before submitting it to the queue', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);

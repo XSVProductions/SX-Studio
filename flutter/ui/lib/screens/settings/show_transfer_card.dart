@@ -23,7 +23,7 @@ class ShowTransferCard extends StatelessWidget {
         const SxHeader('Show transfer'),
         const SizedBox(height: 6),
         Text(
-          'Review every file, hash and conversion loss before creating a standalone project, a ShowXpress copy, or updating an existing ShowXpress folder.',
+          'Import creates a standalone .sxshow project from a ShowXpress show. Export creates a ShowXpress show folder with the converted scenes and fixture patch. Review the conversion before writing any files.',
           style: Sx.sub,
         ),
         const SizedBox(height: 10),
@@ -31,7 +31,8 @@ class ShowTransferCard extends StatelessWidget {
           spacing: 8,
           runSpacing: 6,
           children: [
-            for (final kind in TransferKind.values) MiniButton(kind.label, onPressed: () => _open(context, kind)),
+            FilledButton(onPressed: () => _open(context, TransferKind.importShow), child: Text(TransferKind.importShow.label)),
+            OutlinedButton(onPressed: () => _open(context, TransferKind.exportShow), child: Text(TransferKind.exportShow.label)),
             HoverTip(
               message: 'Review the backups from earlier exports and revert an export if needed.',
               child: MiniButton('Recovery journals', onPressed: () => _openJournals(context)),
@@ -565,7 +566,7 @@ class _TransferDialogState extends State<_TransferDialog> {
           ),
           MiniButton(applyLabel, primary: true, onPressed: _busy || !canApply ? null : () => _apply(review)),
         ],
-        if (_done && _import) MiniButton('Open standalone show', primary: true, onPressed: () => Navigator.pop(context, review!.destination)),
+        if (_done && _import) FilledButton(onPressed: () => Navigator.pop(context, review!.destination), child: const Text('Open standalone show')),
         if (_done && _existing && !_queued && !_reverted && _journalId.isNotEmpty)
           MiniButton('Revert export', danger: true, onPressed: _busy ? null : _revertApplied),
       ],

@@ -276,7 +276,8 @@ class WorkspaceProject {
       throw ToolError('Choose an existing standalone .sxshow file.');
     }
     final path = file.resolveSymbolicLinksSync();
-    if (enclosingShowFolder(path) != null) throw ToolError('Open a standalone project stored outside the ShowXpress folder.');
+    if (enclosingShowFolder(path) != null)
+      throw ToolError('Move the .sxshow file outside the ShowXpress folder, for example to Studio Projects, then open it again.');
     final root = Directory.systemTemp.createTempSync('sx_workspace_');
     try {
       if (file.lengthSync() > 128 * 1024 * 1024) throw ToolError('The standalone show exceeds 128 MB.');

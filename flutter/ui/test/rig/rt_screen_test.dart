@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sx_api/sx_api.dart';
 import 'package:sx_studio/screens/rig/room_grid.dart';
 import 'package:sx_studio/screens/rt/rt_screen.dart';
 import 'package:sx_studio/widgets/sx_widgets.dart';
@@ -37,6 +38,16 @@ Future<void> _place(WidgetTester tester, int spot, int num) async {
 }
 
 void main() {
+  testWidgets('Studio shows placement alternatives and skips reading a legacy map', (tester) async {
+    final engine = _engine()..workspace = const WorkspaceInfo(mode: WorkspaceMode.studio, revision: 'studio', path: 'show.sxshow');
+    final app = await pumpScreen(tester, engine, 'rt', RtScreen.new);
+    expect(engine.reads['/api/rt'], isNull);
+    expect(find.text("Open Tonight's Rig"), findsOneWidget);
+    expect(find.text('Open 3D View'), findsOneWidget);
+    expect(find.textContaining('ShowXpress'), findsNothing);
+    await finish(tester, app);
+  });
+
   testWidgets('Rig Test help explains RIG ID without playing it', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
@@ -51,7 +62,7 @@ void main() {
   testWidgets('placing heads and saving sends the spots', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
-    expect(barButton<FilledButton>(tester, 'Save to 2D view').onPressed, isNull);
+    expect(barButton<FilledButton>(tester, 'Review map changes').onPressed, isNull);
 
     await _place(tester, 0, 3);
     expect(app.dirtyTabs, {'rt'});
@@ -61,7 +72,8 @@ void main() {
     // the same head on another spot leaves the first one
     await _place(tester, 0, 3); // tl-r is now the first empty spot
     await _place(tester, 3, 1); // tr-l: tl-l, tm-l, tm-r come first
-    await tap(tester, find.widgetWithText(FilledButton, 'Save to 2D view'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Review map changes'));
+    await tap(tester, find.text('Save to 2D view'));
 
     expect(e.posts.single.path, '/api/rt/apply');
     expect(e.posts.single.body, {
@@ -81,7 +93,8 @@ void main() {
     await tap(tester, find.textContaining('Bigger event'));
     await _place(tester, 2, 2); // tm-l
     await tap(tester, find.textContaining('Also update'));
-    await tap(tester, find.widgetWithText(FilledButton, 'Save to 2D view'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Review map changes'));
+    await tap(tester, find.text('Save to 2D view'));
     expect(e.posts.single.body, {
       'assign': {'tm-l': '2'},
       'extra': true,
@@ -93,7 +106,7 @@ void main() {
     await _place(tester, 2, 2);
     await tap(tester, find.textContaining('Bigger event'));
     expect(find.text('Put at least one mover on a truss or the grid.'), findsOneWidget);
-    expect(barButton<FilledButton>(tester, 'Save to 2D view').onPressed, isNull);
+    expect(barButton<FilledButton>(tester, 'Review map changes').onPressed, isNull);
     await finish(tester, app);
   });
 
@@ -124,7 +137,8 @@ void main() {
     await tap(tester, find.text('#2').last);
     await tester.tapAt(tester.getCenter(find.byType(RoomGrid)));
     await tester.pump();
-    await tap(tester, find.widgetWithText(FilledButton, 'Save to 2D view'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Review map changes'));
+    await tap(tester, find.text('Save to 2D view'));
     expect(e.posts.single.body, {
       'assign': <String, String>{},
       'extra': false,

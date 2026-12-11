@@ -32,7 +32,7 @@ void main() {
     );
     expect(items.map((i) => (i.group, i.level, i.title)), [
       ('SX Player', 'ok', 'ShowXpress can take over'),
-      ('SX Player', 'ok', 'The SX Player uses the Chauvet interface'),
+      ('Output', 'info', 'SX Player output is set to the Chauvet interface'),
       ('SX Player', 'ok', '2 buttons ready to play'),
       ('SX Player', 'ok', 'The music detector hears a beat'),
       ('Laptop', 'ok', 'Windows updates are paused'),
@@ -76,14 +76,14 @@ void main() {
   test('each DMX output says what the player plays on', () {
     List<String> out(DmxSpec s, {List<String> ports = const []}) => [
       for (final i in playerCheck(_env, PlayerCheckFacts(dmx: s, serialPorts: ports, sxInstalled: true), null))
-        if (i.title.contains('Enttec') || i.title.contains('SX Player s') || i.title.contains('SX Player u')) '${i.level} ${i.title}',
+        if (i.group == 'Output') '${i.level} ${i.title}',
     ];
     expect(out(const EnttecProSpec('COM4'), ports: ['COM3', 'com4']), ['ok The SX Player uses the Enttec on COM4']);
-    expect(out(const EnttecProSpec(''), ports: ['COM3']), ['ok The SX Player uses the Enttec']);
-    expect(out(const EnttecProSpec('')), ['warn No Enttec found']);
+    expect(out(const EnttecProSpec(''), ports: ['COM3']), ['info The SX Player uses the Enttec']);
+    expect(out(const EnttecProSpec('')), ['warn No DMX interface: no Enttec found']);
     expect(out(const ArtNetSpec(host: '2.0.0.10', first: 0, count: 1)), ['info The SX Player sends Art-Net to 2.0.0.10']);
     expect(out(const MultiDmxSpec([EfkDmxSpec('x'), ArtNetSpec(host: '2.255.255.255', first: 0, count: 1)])), [
-      'ok The SX Player uses the Chauvet interface',
+      'info SX Player output is set to the Chauvet interface',
       'info The SX Player sends Art-Net to 2.255.255.255',
     ]);
     expect(out(const SacnSpec()), ['info The SX Player sends sACN to the network (multicast), universe 1']);

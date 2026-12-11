@@ -64,7 +64,15 @@ class NightStep {
 
 /// The rail, its kiosk buttons and where the night is.
 class NightInfo {
-  const NightInfo({this.steps = const [], this.at = -1, this.kiosk = const [], this.kioskNext = true, this.revision = '', this.error = ''});
+  const NightInfo({
+    this.steps = const [],
+    this.at = -1,
+    this.kiosk = const [],
+    this.kioskNext = true,
+    this.revision = '',
+    this.error = '',
+    this.playing = false,
+  });
 
   factory NightInfo.fromJson(Json j) => NightInfo(
     steps: j.list('steps', NightStep.fromJson),
@@ -73,6 +81,7 @@ class NightInfo {
     kioskNext: j['kioskNext'] == null || j.boolean('kioskNext'),
     revision: j.str('revision'),
     error: j.str('error'),
+    playing: j.boolean('playing'),
   );
 
   final List<NightStep> steps;
@@ -90,6 +99,9 @@ class NightInfo {
   /// Why the last moment change did not fully work, or ''.
   final String error;
 
+  /// Whether the player can run the rail.
+  final bool playing;
+
   NightStep? get current => at >= 0 && at < steps.length ? steps[at] : null;
   NightStep? get next => at + 1 < steps.length ? steps[at + 1] : null;
 
@@ -99,6 +111,7 @@ class NightInfo {
     'kiosk': kiosk,
     'kioskNext': kioskNext,
     'revision': revision,
+    'playing': playing,
     if (error.isNotEmpty) 'error': error,
   };
 }

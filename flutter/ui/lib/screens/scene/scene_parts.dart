@@ -350,7 +350,7 @@ class SceneChannelRow extends StatelessWidget {
           children: [
             name(''),
             const SizedBox(width: 8),
-            Expanded(child: Text("a value SX Studio doesn't change, edit it in ShowXpress", style: Sx.sub)),
+            Expanded(child: Text("This value is read-only in SX Studio", style: Sx.sub)),
           ],
         ),
       );

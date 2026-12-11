@@ -196,7 +196,7 @@ class RigHeader extends StatelessWidget {
 
   /// Null hides the pill (while loading or after an error).
   final bool? dirty;
-  final VoidCallback onRefresh;
+  final VoidCallback? onRefresh;
   final Widget? help;
 
   @override
@@ -217,7 +217,7 @@ class RigHeader extends StatelessWidget {
         children: [
           text,
           const SizedBox(height: 10),
-          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), ?help, refresh]),
+          Row(children: [if (dirty != null) StateTag(dirty!), const Spacer(), ?help, if (onRefresh != null) refresh]),
         ],
       );
     }
@@ -226,7 +226,7 @@ class RigHeader extends StatelessWidget {
         Expanded(child: text),
         if (dirty != null) Padding(padding: const EdgeInsets.only(left: 10), child: StateTag(dirty!)),
         ?help,
-        Padding(padding: const EdgeInsets.only(left: 10), child: refresh),
+        if (onRefresh != null) Padding(padding: const EdgeInsets.only(left: 10), child: refresh),
       ],
     );
   }

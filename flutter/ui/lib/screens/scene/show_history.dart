@@ -74,7 +74,7 @@ class _ShowHistoryPanelState extends State<ShowHistoryPanel> {
       builder: (context) => AlertDialog(
         backgroundColor: Sx.panel,
         title: Text('Undo this save?', style: Sx.title),
-        content: Text('The files will be checked again before they are restored. Keep ShowXpress closed.', style: Sx.sub),
+        content: Text('The files will be checked again before they are restored.', style: Sx.sub),
         actions: [
           MiniButton('Cancel', onPressed: () => Navigator.pop(context, false)),
           MiniButton('Undo save', primary: true, onPressed: () => Navigator.pop(context, true)),

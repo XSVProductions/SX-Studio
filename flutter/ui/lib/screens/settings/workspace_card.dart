@@ -26,17 +26,18 @@ class WorkspaceCard extends StatelessWidget {
           SxHeader(workspace.mode.document),
           const SizedBox(height: 7),
           SelectableText(workspace.path.isEmpty ? 'No show selected' : workspace.path, style: Sx.sub),
+          if (studio) Text('Keep the .sxshow file outside the ShowXpress folder. For example, use a Studio Projects folder.', style: Sx.sub),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 6,
             children: [
-              MiniButton(studio ? 'Open standalone show' : 'Choose ShowXpress folder', onPressed: () => _pick(context, workspace)),
+              FilledButton(onPressed: () => _pick(context, workspace), child: Text(studio ? 'Open standalone show' : 'Choose ShowXpress folder')),
               if (studio && workspace.path.isNotEmpty)
                 HoverTip(
                   message: 'Replace this project\'s control and layout settings with your ShowXpress setup. The current settings are backed up.',
                   touch: false,
-                  child: MiniButton('Copy my ShowXpress setup', onPressed: () => _copySetup(context)),
+                  child: OutlinedButton(onPressed: () => _copySetup(context), child: const Text('Copy my ShowXpress setup')),
                 ),
             ],
           ),

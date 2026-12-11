@@ -36,6 +36,8 @@ class _FxScreenState extends State<FxScreen> {
   /// A slider being dragged: slot and which one, so a poll doesn't move it back.
   (String, String)? _dragging;
   bool _saving = false;
+  bool _stopping = false;
+  final _editing = <String>{};
   int _request = 0;
   _FxEdit? _draft;
   bool _showControllers = false;
@@ -50,7 +52,7 @@ class _FxScreenState extends State<FxScreen> {
     _load();
     // the APC40's knobs and other phones change the slots too
     _poll = Timer.periodic(const Duration(milliseconds: 1500), (_) {
-      if (_dragging == null && !_saving && _draft == null) _load();
+      if (AppScope.read(context).tab == 'fx' && _dragging == null && !_saving && !_stopping) _load();
     });
   }
 
@@ -65,7 +67,7 @@ class _FxScreenState extends State<FxScreen> {
     setState(() {
       _info = i;
       _error = '';
-      if (_dragging == null) _slots = i.slots;
+      if (_dragging == null) _slots = _draft?.slots ?? i.slots;
     });
   }
 
@@ -92,6 +94,21 @@ class _FxScreenState extends State<FxScreen> {
     }
   }
 
+  Future<void> _stopAll() async {
+    if (_stopping) return;
+    ++_request;
+    setState(() => _stopping = true);
+    try {
+      final info = await AppScope.read(context).client.effectsOff();
+      if (!mounted) return;
+      _take(info);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _stopping = false);
+    }
+  }
+
   Future<void> _save(_FxEdit edit) async {
     if (_saving) return;
     ++_request;
@@ -104,14 +121,17 @@ class _FxScreenState extends State<FxScreen> {
           final saved = await edit.send(client, current);
           if (!mounted) return;
           _draft = null;
+          AppScope.read(context).setDirty('fx', false);
           _take(saved);
           return;
         } on ApiException catch (e) {
           if (!mounted) return;
           if (!isEditConflict(e)) {
+            AppScope.read(context).setDirty('fx', true);
             setState(() {
               _error = e.message;
-              _slots = _draft?.slots ?? _info?.slots ?? const [];
+              _draft = edit;
+              _slots = edit.slots;
             });
             return;
           }
@@ -121,6 +141,7 @@ class _FxScreenState extends State<FxScreen> {
             _draft = edit;
             _slots = edit.slots;
           });
+          AppScope.read(context).setDirty('fx', true);
           final choice = await askEditConflict(context, e, _effectDifferences(edit, latest));
           if (!mounted) return;
           if (choice == ConflictChoice.reload) {
@@ -136,11 +157,14 @@ class _FxScreenState extends State<FxScreen> {
     }
   }
 
-  void _discard() => setState(() {
-    _draft = null;
-    _error = '';
-    _slots = _info?.slots ?? const [];
-  });
+  void _discard() {
+    setState(() {
+      _draft = null;
+      _error = '';
+      _slots = _info?.slots ?? const [];
+    });
+    AppScope.read(context).setDirty('fx', false);
+  }
 
   Future<void> _set(FxSlot slot) {
     final base = _info!;
@@ -233,30 +257,35 @@ class _FxScreenState extends State<FxScreen> {
     final i = _info;
     final draft = _draft;
     final busy = _saving || draft != null;
-    final on = _slots.where((s) => s.on).length;
+    final liveSlots = {for (final slot in i?.slots ?? const <FxSlot>[]) slot.id: slot};
+    final on = i?.playing == true ? liveSlots.values.where((s) => s.on).length : 0;
     Widget card(int n) {
-      final slot = _slots[n];
-      return AbsorbPointer(
-        absorbing: busy,
-        child: _SlotCard(
-          key: ValueKey(slot.id),
-          n: n,
-          slot: slot,
-          groups: i!.groups,
-          onSet: _set,
-          onDrag: (what, s) => setState(() {
-            if (_dragging == null) ++_request;
-            _dragging = (slot.id, what);
-            _slots = [for (final old in _slots) old.id == slot.id ? s : old];
-          }),
-          onDragEnd: (s) {
-            _dragging = null;
-            _set(s);
-          },
-          moveUp: busy || n == 0 ? null : () => _move(n, -1),
-          moveDown: busy || n + 1 == _slots.length ? null : () => _move(n, 1),
-          delete: busy ? null : () => _delete(slot),
-        ),
+      final stored = _slots[n];
+      final slot = stored.copyWith(on: liveSlots[stored.id]?.on ?? false);
+      final active = i!.playing && slot.on;
+      final editing = _editing.contains(slot.id);
+      return _SlotCard(
+        key: ValueKey(slot.id),
+        slot: slot,
+        groups: i.groups,
+        active: active,
+        playing: i.playing,
+        editing: editing,
+        onEdit: busy ? null : () => setState(() => editing ? _editing.remove(slot.id) : _editing.add(slot.id)),
+        onToggle: busy || _stopping || (!i.playing && !slot.on) ? null : (on) => _live((c) => c.effectOn(slot.id, on)),
+        onSet: busy ? null : _set,
+        onDrag: (what, s) => setState(() {
+          if (_dragging == null) ++_request;
+          _dragging = (slot.id, what);
+          _slots = [for (final old in _slots) old.id == slot.id ? s : old];
+        }),
+        onDragEnd: (s) {
+          _dragging = null;
+          _set(s);
+        },
+        moveUp: busy || n == 0 ? null : () => _move(n, -1),
+        moveDown: busy || n + 1 == _slots.length ? null : () => _move(n, 1),
+        delete: busy ? null : () => _delete(slot),
       );
     }
 
@@ -272,11 +301,20 @@ class _FxScreenState extends State<FxScreen> {
                   SxHeader(
                     'Effects',
                     actions: [
-                      const ControlHelp('Effect controls', [_controllersTip, _pixelTip, _spreadTip, _groupTip, _mirrorTip, _dutyTip]),
+                      const ControlHelp('Effect controls', [
+                        ControlTip(
+                          'Effects on top of looks',
+                          'A dimmer effect dips lights that are on. A movement effect swings fixtures around the scene aim.',
+                        ),
+                        _controllersTip,
+                        _pixelTip,
+                        _spreadTip,
+                        _groupTip,
+                        _mirrorTip,
+                        _dutyTip,
+                      ]),
                     ],
-                    sub:
-                        'Run effects on top of the scenes playing, in time with the BPM. '
-                        'They only change what the scenes put out: a dimmer effect dips a light that is on, a movement swings a head around where the scene aimed it.',
+                    sub: 'Run effects over playing scenes in time with the BPM.',
                   ),
                   const SizedBox(height: 8),
                   Wrap(
@@ -295,14 +333,19 @@ class _FxScreenState extends State<FxScreen> {
                         _pixelTip.wrap(
                           MiniButton(_showPixelMap ? 'Hide pixel map' : 'Pixel map', onPressed: () => setState(() => _showPixelMap = !_showPixelMap)),
                         ),
-                      if (on > 0) MiniButton('All off', onPressed: busy ? null : () => _live((client) => client.effectsOff())),
+                      if (i != null)
+                        OutlinedButton(
+                          style: sxDangerStyle(),
+                          onPressed: _stopping ? null : _stopAll,
+                          child: Text(_stopping ? 'Stopping effects...' : 'Stop all effects'),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),
                   if (i == null && _error.isEmpty) Text('Loading.', style: Sx.sub),
                   if (i != null) _PlayerLine(playing: i.playing, on: on),
                   if (draft != null) ...[
-                    Text('Changed on another device', style: Sx.sub.copyWith(color: Sx.amber)),
+                    Text('Unsaved effect edit. Changed on another device.', style: Sx.sub.copyWith(color: Sx.amberText)),
                     Wrap(
                       spacing: 8,
                       children: [
@@ -392,6 +435,8 @@ class _PlayerLine extends StatelessWidget {
     final color = playing ? Sx.green : Sx.amber;
     final text = playing
         ? (on == 0 ? 'The SX Player is running. No effect is on.' : 'The SX Player is running ${on == 1 ? 'one effect' : '$on effects'}.')
+        : AppScope.of(context).standalone
+        ? 'Start SX Player to run effects.'
         : 'Effects play on the SX Player only. Start it on the SX Player tab. ShowXpress can not play them.';
     return Container(
       width: double.infinity,
@@ -404,6 +449,7 @@ class _PlayerLine extends StatelessWidget {
           Expanded(
             child: Text(text, style: TextStyle(color: Sx.text, fontSize: 13)),
           ),
+          if (!playing) OutlinedButton(onPressed: () => AppScope.read(context).go('lab'), child: const Text('Open Player')),
         ],
       ),
     );
@@ -414,8 +460,12 @@ class _PlayerLine extends StatelessWidget {
 class _SlotCard extends StatelessWidget {
   const _SlotCard({
     super.key,
-    required this.n,
     required this.slot,
+    required this.active,
+    required this.playing,
+    required this.editing,
+    required this.onEdit,
+    required this.onToggle,
     required this.groups,
     required this.onSet,
     required this.onDrag,
@@ -425,10 +475,12 @@ class _SlotCard extends StatelessWidget {
     this.delete,
   });
 
-  final int n;
   final FxSlot slot;
+  final bool active, playing, editing;
+  final VoidCallback? onEdit;
+  final ValueChanged<bool>? onToggle;
   final List<FxGroup> groups;
-  final ValueChanged<FxSlot> onSet;
+  final ValueChanged<FxSlot>? onSet;
   final void Function(String what, FxSlot s) onDrag;
   final ValueChanged<FxSlot> onDragEnd;
   final VoidCallback? moveUp, moveDown, delete;
@@ -478,7 +530,7 @@ class _SlotCard extends StatelessWidget {
             padding: EdgeInsets.zero,
             thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
           ),
-          child: Slider(value: v, onChanged: (x) => onDrag(what, make(x)), onChangeEnd: (x) => onDragEnd(make(x))),
+          child: Slider(value: v, onChanged: onSet == null ? null : (x) => onDrag(what, make(x)), onChangeEnd: (x) => onDragEnd(make(x))),
         ),
       ),
     );
@@ -489,7 +541,7 @@ class _SlotCard extends StatelessWidget {
         SxMenu<String>(
           items: fxKinds,
           value: slot.kind,
-          onPick: (k) => onSet(slot.copyWith(kind: k)),
+          onPick: onSet == null ? null : (k) => onSet!(slot.copyWith(kind: k)),
         ),
       ),
       field(
@@ -498,7 +550,7 @@ class _SlotCard extends StatelessWidget {
           items: {for (final g in groups) g.key: '${g.name} (${g.heads})'},
           value: group?.key,
           hint: 'Pick the heads',
-          onPick: (k) => onSet(slot.copyWith(group: k)),
+          onPick: onSet == null ? null : (k) => onSet!(slot.copyWith(group: k)),
         ),
       ),
       field(
@@ -506,7 +558,7 @@ class _SlotCard extends StatelessWidget {
         SxMenu<double>(
           items: {for (final r in fxRates) r: fxRateText(r)},
           value: slot.rate,
-          onPick: (r) => onSet(slot.copyWith(rate: r)),
+          onPick: onSet == null ? null : (r) => onSet!(slot.copyWith(rate: r)),
         ),
       ),
     ];
@@ -533,7 +585,7 @@ class _SlotCard extends StatelessWidget {
           Seg<bool>(
             value: slot.mirror,
             options: const {false: 'Same way', true: 'Mirror'},
-            onChanged: (v) => onSet(slot.copyWith(mirror: v)),
+            onChanged: (v) => onSet?.call(slot.copyWith(mirror: v)),
           ),
         ),
       field(
@@ -542,7 +594,7 @@ class _SlotCard extends StatelessWidget {
         SxMenu<String>(
           items: fxGroupings,
           value: slot.grouping,
-          onPick: (g) => onSet(slot.copyWith(grouping: g)),
+          onPick: onSet == null ? null : (g) => onSet!(slot.copyWith(grouping: g)),
         ),
       ),
       if (slot.grouping == 'blocks')
@@ -551,7 +603,7 @@ class _SlotCard extends StatelessWidget {
           SxMenu<int>(
             items: {for (final b in fxBlockSizes) b: '$b heads'},
             value: fxBlockSizes.contains(slot.blockSize) ? slot.blockSize : fxBlockSizes.first,
-            onPick: (b) => onSet(slot.copyWith(blockSize: b)),
+            onPick: onSet == null ? null : (b) => onSet!(slot.copyWith(blockSize: b)),
           ),
         ),
       if (isPixel)
@@ -560,7 +612,7 @@ class _SlotCard extends StatelessWidget {
           SxMenu<String>(
             items: fxPixelDirections,
             value: slot.pixelDirection,
-            onPick: (d) => onSet(slot.copyWith(pixelDirection: d)),
+            onPick: onSet == null ? null : (d) => onSet!(slot.copyWith(pixelDirection: d)),
           ),
         )
       else
@@ -569,7 +621,7 @@ class _SlotCard extends StatelessWidget {
           SxMenu<String>(
             items: fxSpreadOrders,
             value: slot.spreadOrder,
-            onPick: (o) => onSet(slot.copyWith(spreadOrder: o)),
+            onPick: onSet == null ? null : (o) => onSet!(slot.copyWith(spreadOrder: o)),
           ),
         ),
     ];
@@ -581,27 +633,48 @@ class _SlotCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(child: Text('${n + 1}  ${fxKinds[slot.kind]}', style: Sx.title.copyWith(fontSize: 15))),
-              Seg<bool>(
-                value: slot.on,
-                options: const {false: 'Off', true: 'On'},
-                onChanged: (v) => onSet(slot.copyWith(on: v)),
+              Expanded(
+                child: Text(
+                  '${fxKinds[slot.kind]} ${active
+                          ? "(active)"
+                          : slot.on
+                          ? "(waiting)"
+                          : ""}'
+                      .trim(),
+                  style: Sx.title.copyWith(fontSize: 15, color: active ? Sx.green : Sx.text),
+                ),
+              ),
+              Tooltip(
+                message: !playing && !slot.on
+                    ? 'Start SX Player first'
+                    : slot.on
+                    ? 'Turn effect off'
+                    : 'Turn effect on',
+                child: OutlinedButton(onPressed: onToggle == null ? null : () => onToggle!(!slot.on), child: Text(slot.on ? 'On' : 'Off')),
+              ),
+              TextButton(onPressed: onEdit, child: Text(editing ? 'Done' : 'Edit')),
+              PopupMenuButton<String>(
+                tooltip: 'Effect options',
+                onSelected: (action) {
+                  switch (action) {
+                    case 'up':
+                      moveUp?.call();
+                    case 'down':
+                      moveDown?.call();
+                    case 'delete':
+                      delete?.call();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'up', enabled: moveUp != null, child: const Text('Move up')),
+                  PopupMenuItem(value: 'down', enabled: moveDown != null, child: const Text('Move down')),
+                  PopupMenuItem(value: 'delete', enabled: delete != null, child: const Text('Delete effect')),
+                ],
               ),
             ],
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 5,
-            children: [
-              MiniButton('Move up', onPressed: moveUp),
-              MiniButton('Move down', onPressed: moveDown),
-              MiniButton('Delete effect', danger: true, onPressed: delete),
-            ],
-          ),
-          ...menus,
-          ...sliders,
-          ...looks,
-          if (mismatch != null)
+          if (editing) ...[...menus, ...sliders, ...looks] else if (active) ...[menus[1], sliders.first],
+          if ((active || editing) && mismatch != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(mismatch, style: TextStyle(color: Sx.amber, fontSize: 12.5)),

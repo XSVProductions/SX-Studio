@@ -5,6 +5,7 @@ import '../../app_state.dart';
 import '../../theme.dart';
 import '../../widgets/sx_widgets.dart';
 import '../remote/remote_row.dart';
+import '../health/issue_row.dart' show askConfirm;
 import '../rig/control_help.dart';
 import '../rig/rig_widgets.dart';
 import '../rig/room_grid.dart';
@@ -24,7 +25,11 @@ class RtScreen extends StatefulWidget {
 const _rigId = ControlTip('RIG ID', 'Gives each 140 mover a distinct look so you can match it to its spot on the rig.');
 const _extraTowers = ControlTip('Extra towers', 'Adds the middle tower positions for the front and back rows.');
 const _unhung = ControlTip('Not hung', 'Clears this head from its assigned spot so you can leave it out or place it elsewhere.');
-const _saveMap = ControlTip('Save to 2D view', 'Save the head positions for the 2D view.');
+const _saveMap = ControlTip('Review map changes', 'Review the fixture positions and scene updates that will be saved.');
+const _spotPick = ControlTip(
+  'Pick a spot',
+  'Choose a truss spot and match the look you see. For a fixture off the truss, tap the fixture and tap its place on the grid.',
+);
 const _syncRig = ControlTip('Also update the rig and strobe', 'Use the placed heads as tonight\'s hung rig and update the chase and SKIP FLASH steps.');
 
 class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
@@ -56,6 +61,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   @override
   Future<void> load() async {
     final app = AppScope.read(context);
+    if (app.standalone) return;
     try {
       final d = await app.client.rt();
       if (!mounted) return;
@@ -68,7 +74,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
       if (!mounted) return;
       setState(() {
         _data = null;
-        _error = e.message;
+        _error = e.message.contains('Editor/2DView/fixtures.ini') ? 'Open the 2D view in ShowXpress once, then refresh the map.' : e.message;
       });
     }
     app.setDirty(tabId, false);
@@ -159,6 +165,32 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     _sel = null;
   });
 
+  Future<void> _reviewMap(Map<String, String> placed, Map<String, RtPlace> free) async {
+    final app = AppScope.read(context);
+    final updateRig = _rig, extra = _extra;
+    final ok = await askConfirm(
+      context,
+      'Review map changes',
+      Text(
+        'Save ${placed.length + free.length} fixture placements to the ShowXpress 2D view. The BEAT scenes and ShowXpress 3D view use this map.'
+        '${updateRig ? "\n\nUpdate Tonight's Rig and the SKIP FLASH scene to match the hung fixtures." : ""}'
+        '${app.sxBlocks ? "\n\nThis saves after ShowXpress closes." : ""}',
+      ),
+      'Save to 2D view',
+    );
+    if (!mounted || !ok) return;
+    await runSave(
+      context,
+      () => app.client.rtApply(placed, extra: extra, rig: updateRig, free: free),
+      what: 'rt',
+      busy: 'Saving the 2D view.',
+      after: () async {
+        await load();
+        app.showEdited();
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -167,83 +199,64 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
     final free = Map<String, RtPlace>.of(_free);
     final b = TextStyle(color: Sx.text, fontWeight: FontWeight.w700);
     return ScreenBody(
-      bar: SaveBar(
-        hint: _hint(app, d),
-        actions: [
-          TextButton(
-            onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
-                ? () => _edit(() {
-                    _assign.clear();
-                    _free.clear();
-                    _sel = null;
-                  })
-                : null,
-            child: const Text('New event'),
-          ),
-          TextButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
-          _saveMap.wrap(
-            FilledButton(
-              onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty)
-                  ? () => runSave(
-                      context,
-                      () => app.client.rtApply(placed, extra: _extra, rig: _rig, free: free),
-                      what: 'rt',
-                      busy: 'Saving the 2D view.',
-                      after: () async {
-                        await load();
-                        app.showEdited();
-                      },
-                    )
-                  : null,
-              child: const Text('Save to 2D view'),
+      bar: app.standalone
+          ? null
+          : SaveBar(
+              hint: _hint(app, d),
+              actions: [
+                OutlinedButton(
+                  onPressed: d != null && (_assign.isNotEmpty || _free.isNotEmpty)
+                      ? () => _edit(() {
+                          _assign.clear();
+                          _free.clear();
+                          _sel = null;
+                        })
+                      : null,
+                  child: const Text('Clear placements'),
+                ),
+                OutlinedButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
+                _saveMap.wrap(
+                  FilledButton(
+                    onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty) ? () => _reviewMap(placed, free) : null,
+                    child: const Text('Review map changes'),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
       children: [
+        const LoadInCard(),
         SxCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               RigHeader(
                 'Rig test: which mover is where',
-                help: const ControlHelp('Rig Test controls', [_rigId, _extraTowers, _unhung, _saveMap, _syncRig]),
+                help: const ControlHelp('Rig Test controls', [_rigId, _spotPick, _extraTowers, _unhung, _saveMap, _syncRig]),
                 dirty: d == null ? null : dirty,
-                onRefresh: load,
-                subText: Text.rich(
-                  TextSpan(
-                    style: Sx.sub,
-                    children: [
-                      TextSpan(text: '1. ', style: b),
-                      TextSpan(text: 'RIG ID', style: b),
-                      TextSpan(
-                        text: AppScope.of(context).standalone
-                            ? ': press Play RIG ID below. It plays on the lights, or in the 3D View when no DMX interface is plugged in. Every 140 lights in its own look (key below). '
-                            : ' comes on in ShowXpress by itself (green bar below, or press it on the SETUP page). Every 140 lights in its own look (key below). ',
-                      ),
-                      TextSpan(text: '2. ', style: b),
-                      const TextSpan(
-                        text:
-                            'Tap each truss spot and pick the look you see on that head. A head somewhere else (a third on a tower, the stage, a video wall): drag it on the 2D view grid. ',
-                      ),
-                      TextSpan(text: '3. ', style: b),
-                      TextSpan(text: AppScope.of(context).standalone ? 'Press ' : 'Close ShowXpress (save first) and press '),
-                      TextSpan(text: 'Save to 2D view', style: b),
-                      const TextSpan(text: '.'),
-                    ],
-                  ),
-                ),
+                onRefresh: app.standalone ? null : load,
+                sub: app.standalone
+                    ? "Spot picking needs a 2D fixture map. Use Tonight's Rig to choose which fixtures are hung, or 3D View to place them."
+                    : 'Play RIG ID, then match each mover to its spot on the 2D fixture map.',
               ),
+              if (app.standalone)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(onPressed: () => app.go('rig'), child: const Text("Open Tonight's Rig")),
+                    OutlinedButton(onPressed: () => app.go('viz'), child: const Text('Open 3D View')),
+                  ],
+                ),
               // The old `#rtrem`, under the header (`margin: 12px 0 0`).
               const RemoteRow(
                 tab: 'rt',
+                large: true,
                 margin: EdgeInsets.only(top: 12),
                 sets: [
                   RemoteSet('RIG ID', ['RIG ID'], tip: _rigId),
                 ],
               ),
               ErrorBox(_error),
-              if (d == null && _error.isEmpty)
+              if (!app.standalone && d == null && _error.isEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
                   child: Text('Reading the show.', style: Sx.sub),
@@ -277,7 +290,6 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
             ],
           ),
         ),
-        const LoadInCard(),
       ],
     );
   }
@@ -358,11 +370,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
         children: [
           Text('2D VIEW GRID', style: Sx.label),
           const SizedBox(height: 4),
-          Text(
-            'Where each head sits in ShowXpress\'s 2D view. The top is the back of the room, the DJ booth is at the bottom, the squares are the truss spots. '
-            'Drag a head, or tap it and then tap where it hangs. Close to an empty truss spot it goes on that truss.',
-            style: Sx.sub,
-          ),
+          Text('Tap or drag a fixture to place it on the 2D map.', style: Sx.sub),
           const SizedBox(height: 10),
           RoomGrid(
             heads: heads,

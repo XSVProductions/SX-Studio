@@ -34,6 +34,40 @@ const _preview = {
 };
 
 void main() {
+  testWidgets('phone keeps an invalid hex draft and retains the name when corrected', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    final app = AppState(
+      SxClient(Uri.parse('http://engine'), token: 't', client: MockClient((_) async => http.Response(jsonEncode(_preview), 200))),
+      tab: 'color',
+    );
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: sxTheme(),
+          home: Scaffold(body: Builder(builder: ColorScreen.new)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final name = find.byKey(const Key('color-name')), hex = find.byKey(const Key('color-hex'));
+    await tester.enterText(name, 'Dinner');
+    await tester.scrollUntilVisible(hex, 250, scrollable: find.byType(Scrollable).first);
+    await tester.enterText(hex, '#badh');
+    await tester.pumpAndSettle();
+    expect(find.text('#badh'), findsOneWidget);
+    expect(find.text('Enter six hex digits'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save')).onPressed, isNull);
+    expect(app.dirtyTabs, {'color'});
+
+    await tester.enterText(hex, '#224466');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(name).controller!.text, 'Dinner');
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Save')).onPressed, isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('picking a quick color shows the wheel slots, then saves it with its name', (tester) async {
     final sent = <Object?>[];
     final client = SxClient(
@@ -175,7 +209,7 @@ void main() {
     app.dispose();
   });
 
-  testWidgets('reads the color again after the queue runs, and when ShowXpress closes unless a pick is unsaved', (tester) async {
+  testWidgets('queue and ShowXpress close preserve an unsaved colour', (tester) async {
     var open = true, reads = 0;
     Object? done;
     final client = SxClient(
@@ -220,19 +254,22 @@ void main() {
     expect(reads, 1);
     expect(find.text('Not saved yet'), findsOneWidget);
 
-    // the queue saved it: read again
+    // A different queued save must not replace the open draft.
     done = {'at': '2026-11-25T20:00:00', 'ok': true};
     await app.refresh();
     await tester.pumpAndSettle();
-    expect(reads, 2);
+    expect(reads, 1);
+    expect(app.dirtyTabs, {'color'});
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
 
-    // nothing unsaved: a close reads again
+    // With no draft, a close reads the saved colour again.
     open = true;
     await app.refresh();
     open = false;
     await app.refresh();
     await tester.pumpAndSettle();
-    expect(reads, 3);
+    expect(reads, 2);
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });

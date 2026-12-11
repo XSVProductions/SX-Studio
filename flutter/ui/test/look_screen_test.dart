@@ -100,13 +100,29 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('leaving Looks stops its rig preview', (tester) async {
+    await open(tester);
+    await tester.tap(find.text('Show on the lights'));
+    await tester.pumpAndSettle();
+    expect(calls.where((call) => call.$1 == '/api/live/start'), hasLength(1));
+
+    app.go('settings');
+    await tester.pumpAndSettle();
+    expect(calls.where((call) => call.$1 == '/api/live/stop'), hasLength(1));
+    app.go('look');
+    await tester.pumpAndSettle();
+    expect(find.text('Show on the lights'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    app.dispose();
+  });
+
   testWidgets('makes the look under its automatic name, then offers the next free one', (tester) async {
     await open(tester);
     final auto = lookAutoName(LookTemplate.contrast, LookOptions(), _rig().scenes);
     expect(find.text(auto), findsOneWidget);
     expect(find.text('a new file: scenes/$auto.scex'), findsOneWidget);
 
-    await tester.tap(find.text('Make the scene'));
+    await tester.tap(find.text('Create scene'));
     await tester.pumpAndSettle();
     expect(sent, hasLength(1));
     final draft = LookDraft.fromJson((sent.single! as Map).cast<String, Object?>());
@@ -128,11 +144,11 @@ void main() {
     await tester.enterText(find.byKey(const Key('look-name')), 'old look');
     await tester.pumpAndSettle();
     expect(find.text("There's already a scene called that. Pick another name."), findsOneWidget);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Make the scene')).onPressed, isNull);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create scene')).onPressed, isNull);
 
     await tester.enterText(find.byKey(const Key('look-name')), 'Wedding contrast');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Make the scene'));
+    await tester.tap(find.text('Create scene'));
     await tester.pumpAndSettle();
     expect((sent.single! as Map)['name'], 'Wedding contrast.scex');
     await tester.pump(const Duration(seconds: 5));
@@ -143,12 +159,12 @@ void main() {
     await open(tester);
     await tester.enterText(find.byKey(const Key('look-name')), 'Wedding contrast');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Make the scene'));
+    await tester.tap(find.text('Create scene'));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(find.text('+ a new page: LOOKS'), findsOneWidget);
 
-    await tester.tap(find.text('Put it on this SX Player page'));
+    await tester.tap(find.text('Add to SX Player'));
     await tester.pumpAndSettle();
     final saved = (calls.lastWhere((c) => c.$1 == '/api/settings/set').$2! as Map)['playerLayout'] as Map;
     expect(saved['pages'], ['1', 'x1']);

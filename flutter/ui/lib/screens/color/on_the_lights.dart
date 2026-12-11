@@ -21,7 +21,31 @@ typedef LiveFrame = Map<String, String>;
 /// Port of the old page's `cpGo`/`cpPush`/`cpKick`/`cpFlush`/`cpStop` and
 /// `lkPvGo`/`lkPush`/`lkKick`/`lkFlush`/`lkPvStop`, with `sxCloseLive` and `lvStart`.
 class OnTheLights extends ChangeNotifier {
-  OnTheLights(this._app, {required this.frame, required this.raw, this.tick});
+  OnTheLights(this._app, {required this.tab, required this.frame, required this.raw, this.tick}) {
+    _app.addListener(_followTab);
+  }
+
+  final String tab;
+  var _disposed = false;
+  var _departure = 0;
+  String? _revision;
+  bool get _sameWorkspace => _revision == _app.workspace?.revision;
+
+  void _followTab() {
+    if (_app.tab == tab && _sameWorkspace) return;
+    _departure++;
+    if (!_on) return;
+    if (_sameWorkspace) {
+      unawaited(stop(reopen: reopen));
+    } else {
+      _halt();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
 
   final AppState _app;
 
@@ -70,15 +94,18 @@ class OnTheLights extends ChangeNotifier {
   /// starts sending. Shows what went wrong in a dialog. [title] is the
   /// question, [again] the button to press again.
   Future<void> go(BuildContext context, {required String title, required String again, required void Function(String error) onLost}) async {
-    if (_on || busy.isNotEmpty) return;
+    if (_on || busy.isNotEmpty || _app.tab != tab) return;
+    _revision = _app.workspace?.revision;
+    final departure = _departure;
+    bool stillHere() => !_disposed && context.mounted && _sameWorkspace && departure == _departure && _app.tab == tab;
     final c = await _closeSx(context, title, again);
-    if (!c.go || !context.mounted) {
+    if (!c.go || !stillHere()) {
       _busy('');
       return;
     }
     _busy('Connecting to the DMX interface.');
     var r = await _start(false);
-    if (!r.ok && r.nova && context.mounted) {
+    if (!r.ok && r.nova && stillHere()) {
       _busy('');
       final yes = await _ask(context, 'NovaStar is using the DMX interface', const [
         TextSpan(
@@ -87,12 +114,16 @@ class OnTheLights extends ChangeNotifier {
               'NovaLCT starts it again by itself. Your LED screens are not touched.',
         ),
       ], 'Pause it and continue');
-      if (yes) {
+      if (yes && stillHere()) {
         _busy('Pausing NovaStar and connecting.');
         r = await _start(true);
       }
     }
     _busy('');
+    if (!stillHere()) {
+      if (r.ok && _sameWorkspace) await _liveStop();
+      return;
+    }
     if (!r.ok) {
       await _liveStop();
       _app.showResult(failedResult('clprev', '${r.error}${c.reo ? reopenNote : ''}'));
@@ -261,7 +292,7 @@ class OnTheLights extends ChangeNotifier {
     _busy('Stopping the DMX output.');
     await _liveStop();
     _busy('');
-    if (!reopen) return;
+    if (!reopen || !_sameWorkspace || _app.status?.play == true) return;
     if (context != null && context.mounted) return launchSx(context);
     _busy('Starting ShowXpress.');
     try {
@@ -275,9 +306,11 @@ class OnTheLights extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _app.removeListener(_followTab);
     if (_on) {
       _halt();
-      unawaited(_liveStop());
+      if (_sameWorkspace) unawaited(_liveStop());
     }
     super.dispose();
   }

@@ -66,6 +66,22 @@ void main() {
     );
   });
 
+  test('Mac checks both home folders if CloudStorage is missing or has no usable account', () {
+    final home = p.join(tmp.path, 'home');
+    final plain = p.join(home, 'My Drive');
+    final legacy = p.join(home, 'Google Drive', 'My Drive');
+    final account = p.join(home, 'Library', 'CloudStorage', 'GoogleDrive-test');
+    expect(findMacDrive(home), isEmpty);
+    Directory(plain).createSync(recursive: true);
+    expect(findMacDrive(home), plain);
+    Directory(account).createSync(recursive: true);
+    Directory(legacy).createSync(recursive: true);
+    expect(findMacDrive(home), legacy);
+    final cloud = p.join(account, 'My Drive');
+    Directory(cloud).createSync();
+    expect(findMacDrive(home), cloud);
+  });
+
   test('Windows takes the first drive that is G or labelled Google, with My Drive on it', () {
     final have = {r'G:\My Drive', r'H:\My Drive', r'E:\My Drive', r'D:\My Drive'};
     String pick(List<(String, String)> drives) => pickMyDrive([for (final (l, n) in drives) (letter: l, label: n)], have.contains);

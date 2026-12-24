@@ -91,9 +91,22 @@ DriveFound findDrive(String settingsDir) {
             File(p.join(Platform.environment['ProgramFiles'] ?? r'C:\Program Files', 'Google', 'Drive File Stream', 'launch.bat')).existsSync();
   String find() {
     if (override.isNotEmpty && Directory(override).existsSync()) return override;
-    if (Platform.isMacOS) {
-      final cs = Directory(p.join(_home, 'Library', 'CloudStorage'));
-      if (!cs.existsSync()) return '';
+    if (Platform.isMacOS) return findMacDrive(_home);
+    if (Platform.isWindows) {
+      final my = pickMyDrive(_windowsDrives(), (path) => FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound);
+      if (my.isNotEmpty) return my;
+    }
+    return _homeDrive(_home);
+  }
+
+  return DriveFound(my: find(), override: override, appFound: appFound);
+}
+
+/// Check the signed-in accounts first, then the older home folder locations.
+String findMacDrive(String home) {
+  final cs = Directory(p.join(home, 'Library', 'CloudStorage'));
+  try {
+    if (cs.existsSync()) {
       final dirs = [
         for (final d in cs.listSync().whereType<Directory>())
           if (psLike(p.basename(d.path), 'GoogleDrive-*')) d.path,
@@ -102,19 +115,18 @@ DriveFound findDrive(String settingsDir) {
         final my = p.join(d, 'My Drive');
         if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
       }
-      return '';
     }
-    if (Platform.isWindows) {
-      final my = pickMyDrive(_windowsDrives(), (path) => FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound);
-      if (my.isNotEmpty) return my;
-    }
-    for (final my in [p.join(_home, 'Google Drive', 'My Drive'), p.join(_home, 'My Drive')]) {
-      if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
-    }
-    return '';
+  } on FileSystemException {
+    // CloudStorage may not be readable.
   }
+  return _homeDrive(home);
+}
 
-  return DriveFound(my: find(), override: override, appFound: appFound);
+String _homeDrive(String home) {
+  for (final my in [p.join(home, 'Google Drive', 'My Drive'), p.join(home, 'My Drive')]) {
+    if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
+  }
+  return '';
 }
 
 /// The Windows half of `Find-MyDrive`: the first of [drives] (letter and

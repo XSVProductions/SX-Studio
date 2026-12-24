@@ -92,7 +92,7 @@ void registerMusicRoutes(Engine e) {
       settings: s,
       status: runner.status(),
       devices: devices,
-      canListen: Platform.isWindows,
+      canListen: liveAudioAvailable,
       os2lOn: e.workspace.studio ? (playerOn && os2l.port > 0) : (os2l.on || playerOn),
       os2lPort: os2l.port,
       missing: missing.toSet().toList(),

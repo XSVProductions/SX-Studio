@@ -5,7 +5,7 @@ import '../dmx/dmx_output.dart';
 // THIS COMPUTER: which of the rig checks can be done on the computer the
 // Pre-show Check runs on. A Windows laptop and a Mac can do different ones,
 // so the operator knows what to check by hand. Reads only.
-//   Music detection (Windows audio inputs), BPM input, the DMX output's
+//   Music detection, BPM input, the DMX output's
 //   driver or port, MIDI controllers, and the gear and laptop checks.
 //
 // New in SX Studio, no old tool to match.
@@ -16,6 +16,7 @@ class ComputerFacts {
     required this.os,
     required this.dmx,
     this.audioInputs = const [],
+    this.canListen = false,
     this.serialPorts = const [],
     this.controllers = false,
     this.chauvetDriver = false,
@@ -27,8 +28,9 @@ class ComputerFacts {
   /// The DMX output set in Settings.
   final DmxSpec dmx;
 
-  /// Audio inputs the music detector could listen to. Windows only.
+  /// Audio inputs the music detector could listen to.
   final List<String> audioInputs;
+  final bool canListen;
 
   /// Serial ports there are now, for an Enttec.
   final List<String> serialPorts;
@@ -55,9 +57,8 @@ List<PreItem> computerCheck(ComputerFacts f) {
   final windows = f.os == 'windows';
   final mac = f.os == 'mac';
 
-  // Music detection listens to an audio input, which SX Studio reads on Windows only.
-  if (!windows) {
-    add('info', 'Music detection needs Windows', 'Here beat buttons follow VirtualDJ or the BPM you set.');
+  if (!windows && !f.canListen) {
+    add('info', 'Live audio is unavailable here', 'Beat buttons can still follow VirtualDJ or the BPM you set.');
   } else if (f.audioInputs.isEmpty) {
     add(
       'warn',

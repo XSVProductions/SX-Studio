@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -294,7 +295,7 @@ void main() {
     app.dispose();
   });
 
-  testWidgets('a drag in live aim moves the numbers without rebuilding the rest of the screen', (tester) async {
+  Future<AppState> mountLiveAim(WidgetTester tester) async {
     // a phone, so the test font's wide letters fit the pan and tilt lines
     tester.view
       ..physicalSize = const Size(400, 2000)
@@ -362,7 +363,11 @@ void main() {
     );
     await tester.pump();
     expect(find.text('22600  '), findsOneWidget);
+    return app;
+  }
 
+  testWidgets('a drag in live aim moves the numbers without rebuilding the rest of the screen', (tester) async {
+    final app = await mountLiveAim(tester);
     final g = await tester.startGesture(tester.getCenter(find.text('Put your finger in this box and drag')));
     await tester.pump();
     await g.moveBy(const Offset(10, 0));
@@ -380,6 +385,64 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     app.dispose();
   });
+
+  for (final end in ['release', 'cancel', 'Escape', 'focus loss', 'window close', 'dispose', 'quit']) {
+    testWidgets('Mac aim releases the cursor once on $end', (tester) async {
+      final app = await mountLiveAim(tester);
+      const channel = MethodChannel('sx/aim');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return call.method == 'lock' ? true : null;
+      });
+      Future<void> window(String method, Object data) async {
+        final done = messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(MethodCall(method, data)), null);
+        await tester.pump();
+        await done;
+      }
+
+      final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('aim-pad'))), kind: PointerDeviceKind.mouse);
+      await tester.pump();
+      expect(calls.single.method, 'lock');
+      final id = calls.single.arguments as int;
+      if (end == 'release') {
+        await g.moveBy(const Offset(10, 0));
+        await tester.pump();
+        expect(find.text('22600  '), findsOneWidget, reason: 'ignore absolute motion while locked');
+        await window('move', [id, 10.0, 0.0, false, false]);
+        expect(find.text('22700  '), findsOneWidget, reason: 'same steps per point as Windows');
+        await window('move', [id, 10.0, 0.0, true, false]);
+        expect(find.text('22725  '), findsOneWidget);
+        await window('move', [id, 10.0, 0.0, false, true]);
+        expect(find.text('23125  '), findsOneWidget);
+      }
+      switch (end) {
+        case 'release':
+          await g.up();
+        case 'cancel':
+          await g.cancel();
+        case 'Escape':
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        case 'focus loss':
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        case 'window close':
+          await window('lost', id);
+        case 'dispose':
+          await tester.pumpWidget(const SizedBox());
+        case 'quit':
+          await tester.binding.handleRequestAppExit();
+      }
+      await tester.pump();
+      expect(calls.map((c) => c.method), ['lock', 'unlock']);
+      expect(calls.last.arguments, id);
+      if (end != 'release' && end != 'cancel') await g.up();
+      await tester.pumpWidget(const SizedBox());
+      expect(calls, hasLength(2));
+      app.dispose();
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+  }
 
   testWidgets('on a tablet a vertical touch drag in the box aims the head, the page does not scroll', (tester) async {
     // short enough that the page scrolls, as on a tablet

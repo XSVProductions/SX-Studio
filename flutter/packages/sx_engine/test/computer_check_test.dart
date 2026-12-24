@@ -30,11 +30,18 @@ void main() {
   test('a Mac says what to check by hand', () {
     final lines = _lines(const ComputerFacts(os: 'mac', dmx: EfkDmxSpec('')));
     expect(lines, [
-      'info Music detection needs Windows',
+      'info Live audio is unavailable here',
       'ok BPM input works here',
       'warn The Chauvet interface driver is not on this computer',
       'info APC mini and APC40 do not work here',
     ]);
+  });
+
+  test('a Mac with live audio checks the available inputs', () {
+    expect(_lines(const ComputerFacts(os: 'mac', dmx: FakeDmxSpec(), canListen: true)).first, 'warn No audio input for music detection');
+    const mac = ComputerFacts(os: 'mac', dmx: FakeDmxSpec(), canListen: true, audioInputs: ['DM3']);
+    expect(_lines(mac).first, 'ok Music detection can listen here');
+    expect(computerCheck(mac).first.detail, 'DM3');
   });
 
   test('Windows with no audio input warns, and an Enttec needs a serial port', () {
@@ -60,7 +67,7 @@ void main() {
       ),
     );
     expect(lines, [
-      'info Music detection needs Windows',
+      'info Live audio is unavailable here',
       'info Only a BPM you set works here',
       'ok Network DMX works here',
       'info DMX goes to a test file here',

@@ -11,10 +11,11 @@ typedef LockedMove = void Function(double dx, double dy, {required bool shift, r
 ///
 /// In a browser it is the Pointer Lock API: moves come in through [LockedMove].
 /// On Windows the cursor is hidden and put back where the drag started after
-/// each move. Elsewhere moves are the plain pointer deltas.
+/// each move. On a Mac the window sends relative movement while the mouse
+/// is disconnected from the cursor. Elsewhere moves are plain pointer deltas.
 abstract class PointerLock {
   /// The lock for this platform. [onMove] gets moves the pad's own pointer
-  /// events don't see; [onLost] runs when the browser let go of the lock (Esc).
+  /// events don't see. [onLost] runs when the browser or window lets go.
   factory PointerLock({required LockedMove onMove, required void Function() onLost}) => impl.createPointerLock(onMove, onLost);
 
   /// A mouse button went down in the pad at [e].

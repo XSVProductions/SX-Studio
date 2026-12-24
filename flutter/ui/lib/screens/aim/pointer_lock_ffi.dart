@@ -1,13 +1,95 @@
+import 'dart:async';
 import 'dart:ffi';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import 'pointer_lock.dart';
 
-/// On Windows the cursor is held in place; elsewhere no lock.
-PointerLock createPointerLock(LockedMove onMove, void Function() onLost) =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows ? WarpLock(_Win32.cursor, _Win32.setCursor) : const NoPointerLock();
+PointerLock createPointerLock(LockedMove onMove, void Function() onLost) => switch (defaultTargetPlatform) {
+  TargetPlatform.windows => WarpLock(_Win32.cursor, _Win32.setCursor),
+  TargetPlatform.macOS => MacPointerLock(onMove, onLost),
+  _ => const NoPointerLock(),
+};
+
+/// The Mac window handles the cursor on the AppKit thread, including
+/// restoring it if the window closes before Dart sees the button go up.
+class MacPointerLock with WidgetsBindingObserver implements PointerLock {
+  MacPointerLock(this.onMove, this.onLost);
+
+  static const _channel = MethodChannel('sx/aim');
+  static int _next = 0;
+  final LockedMove onMove;
+  final VoidCallback onLost;
+  int? _drag;
+  bool _locked = false;
+
+  @override
+  void start(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.mouse || e.buttons != kPrimaryMouseButton) return;
+    stop();
+    final id = ++_next;
+    _drag = id;
+    WidgetsBinding.instance.addObserver(this);
+    _channel.setMethodCallHandler(_event);
+    unawaited(_lock(id));
+  }
+
+  Future<void> _lock(int id) async {
+    try {
+      final locked = await _channel.invokeMethod<bool>('lock', id);
+      if (_drag == id) _locked = locked == true;
+    } on MissingPluginException {
+      // A runner without this channel still has ordinary drags.
+    } on PlatformException {
+      // Keep using the pad's own deltas.
+    }
+  }
+
+  Future<void> _event(MethodCall call) async {
+    if (call.method == 'lost' && call.arguments == _drag) {
+      _lost();
+    } else if (call.method == 'move') {
+      final args = call.arguments as List;
+      if (args[0] == _drag) onMove(args[1] as double, args[2] as double, shift: args[3] as bool, ctrl: args[4] as bool);
+    }
+  }
+
+  @override
+  Offset delta(PointerMoveEvent e) => _locked ? Offset.zero : e.delta;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _lost();
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    _lost();
+    return AppExitResponse.exit;
+  }
+
+  void _lost() {
+    if (_drag == null) return;
+    stop();
+    onLost();
+  }
+
+  @override
+  void stop() {
+    final id = _drag;
+    if (id == null) return;
+    _drag = null;
+    _locked = false;
+    WidgetsBinding.instance.removeObserver(this);
+    _channel.setMethodCallHandler(null);
+    // Queue the release even if the lock reply has not arrived yet.
+    _channel.invokeMethod<void>('unlock', id).ignore();
+  }
+}
 
 /// Holds the cursor where the drag started: each move is measured from there,
 /// then the cursor goes back. The pad hides the cursor while dragging. The

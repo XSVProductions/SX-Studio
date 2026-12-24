@@ -34,7 +34,6 @@ void main() {
       'ok BPM input works here',
       'warn The Chauvet interface driver is not on this computer',
       'info APC mini and APC40 do not work here',
-      'info Gear and laptop checks need Windows',
     ]);
   });
 

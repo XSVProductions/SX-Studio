@@ -91,7 +91,9 @@ List<PreItem> computerCheck(ComputerFacts f) {
           );
         }
       case EnttecProSpec():
-        if (f.serialPorts.isEmpty) {
+        if (mac) {
+          add('info', 'Check the Enttec in DMX output settings', 'A USB serial port alone cannot identify an Enttec.');
+        } else if (f.serialPorts.isEmpty) {
           add('warn', 'No serial port for an Enttec here', 'An Enttec shows up as a serial port once it is plugged in.', 'Plug it in.');
         } else {
           add('ok', 'An Enttec can be used here', 'Serial ports now: ${_list(f.serialPorts)}.');
@@ -111,7 +113,7 @@ List<PreItem> computerCheck(ComputerFacts f) {
     add('info', 'APC mini and APC40 do not work here', 'SX Studio reads MIDI controllers on Windows, and on a Mac in the SX Studio app.');
   }
 
-  if (!windows) {
+  if (!windows && !mac) {
     add('info', 'Gear and laptop checks need Windows', 'Check the controller, the DMX interface, the charger and sleep settings by hand.');
   }
   return items;

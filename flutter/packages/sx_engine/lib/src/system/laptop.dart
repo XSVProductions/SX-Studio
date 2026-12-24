@@ -61,13 +61,12 @@ enum LaptopFix { sleep, usb, restart }
 
 /// The operating system, as far as the Pre-show Check needs it.
 ///
-/// [WindowsLaptop] on Windows. Anywhere else [OtherLaptop], which says the
-/// laptop checks only run on Windows, like the old app did on the Mac.
+/// The Mac route reads its own system reports asynchronously.
 abstract class Laptop {
   /// The right one for this computer.
   factory Laptop() => Platform.isWindows ? WindowsLaptop() : const OtherLaptop();
 
-  /// False where the controller, interface and laptop checks can't run.
+  /// Whether Windows checks and fixes apply.
   bool get windows;
 
   /// Asks Windows about devices, power and updates. Only called when [windows].

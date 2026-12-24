@@ -17,13 +17,22 @@ import '../system/laptop.dart';
 /// What the SX Player lines need from the computer, asked by the route so
 /// the lines themselves stay testable.
 class PlayerCheckFacts {
-  const PlayerCheckFacts({required this.dmx, this.sxInstalled = false, this.serialPorts = const [], this.novaRunning = false, this.music, this.buttons});
+  const PlayerCheckFacts({
+    required this.dmx,
+    this.sxInstalled = false,
+    this.mac = false,
+    this.serialPorts = const [],
+    this.novaRunning = false,
+    this.music,
+    this.buttons,
+  });
 
   /// The output the SX Player plays on (Settings, DMX output).
   final DmxSpec dmx;
 
   /// ShowXpress is on this computer, so the safety handover can open it.
   final bool sxInstalled;
+  final bool mac;
 
   /// The serial ports there are now, for an Enttec.
   final List<String> serialPorts;
@@ -40,8 +49,7 @@ class PlayerCheckFacts {
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/// The SX Player's lines for the Pre-show Check. [laptop] is null where the
-/// laptop checks don't run (not Windows).
+/// [laptop] supplies Windows Update details only on Windows.
 List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop, {bool studio = false}) {
   final items = <PreItem>[];
   void add(String level, String title, [String detail = '', String advice = '', String group = 'SX Player']) =>
@@ -66,7 +74,9 @@ List<PreItem> playerCheck(ShowEnv env, PlayerCheckFacts f, LaptopFacts? laptop, 
         );
       case EnttecProSpec(:final port):
         final set = port.trim();
-        if (set.isNotEmpty) {
+        if (f.mac) {
+          line('info', 'The SX Player uses the Enttec', set.isEmpty ? 'Automatic port selection.' : 'Selected port: $set');
+        } else if (set.isNotEmpty) {
           if (f.serialPorts.any((x) => psEq(x, set))) {
             line('ok', 'The SX Player uses the Enttec on $set', 'Its port is there.');
           } else {

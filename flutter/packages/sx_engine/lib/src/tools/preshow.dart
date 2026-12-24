@@ -18,7 +18,7 @@ import '../system/laptop.dart';
 //            link (OS2L) connected
 //   Laptop:  on charger, never sleeps on charger, USB power saving off, no
 //            Windows restart waiting
-// Gear and Laptop come from [Laptop] and only run on Windows.
+// Mac hardware checks run separately in mac_preshow.dart.
 //
 // Port of `preshow.ps1`.
 
@@ -52,7 +52,7 @@ Json? _json(ShowEnv env, String name) {
 }
 
 /// The Pre-show Check. Writes nothing.
-PreReport preshowCheck(ShowEnv env, Laptop laptop, {String? project}) {
+PreReport preshowCheck(ShowEnv env, Laptop laptop, {String? project, bool mac = false}) {
   final items = <PreItem>[];
   void add(String group, String level, String title, [String detail = '', String advice = '', String? fix, String fixLabel = '']) => items.add(
     PreItem(
@@ -161,6 +161,7 @@ PreReport preshowCheck(ShowEnv env, Laptop laptop, {String? project}) {
   }
 
   // ---- Gear and Laptop (Windows only)
+  if (mac) return PreReport(show: project ?? env.root, items: items);
   if (!laptop.windows) {
     add('Gear', 'info', 'Controller, DMX interface and laptop checks only run on Windows');
     return PreReport(show: project ?? env.root, items: items);

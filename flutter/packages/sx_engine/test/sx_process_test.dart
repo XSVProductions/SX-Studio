@@ -22,6 +22,19 @@ class _Os implements SxOs {
   Future<void> askToClose(List<SxProc> procs) async {}
 }
 
+class _Mac extends MacSx {
+  int code = 1;
+
+  @override
+  List<SxProc> processes() => const [];
+
+  @override
+  String findApp() => '/Applications/ShowXpress.app';
+
+  @override
+  Future<int> openApp(String path) async => code;
+}
+
 void main() {
   group('Windows process names', () {
     test('ShowXpress counts, its installer, updater and helpers do not', () {
@@ -53,6 +66,19 @@ void main() {
       ]) {
         expect(isMacSxExe(exe), isFalse, reason: exe);
       }
+    });
+
+    test('the queue reports a Mac reopen only when open succeeds', () async {
+      final mac = _Mac();
+      final sx = DesktopSxApp(mac);
+      final queue = SaveQueue(sxOpen: () => sx.running, busy: () => false, reopenSx: sx.launch);
+      await queue.run(reopen: true);
+      expect(queue.done!['reopened'], isFalse);
+      expect(queue.done!['reopenError'], contains('Could not open ShowXpress'));
+      mac.code = 0;
+      await queue.run(reopen: true);
+      expect(queue.done!['reopened'], isTrue);
+      expect(queue.done!['reopenError'], '');
     });
 
     test('the app a program runs from', () {

@@ -185,8 +185,17 @@ class MacSx implements SxOs {
   Future<String?> launch() async {
     final a = findApp();
     if (a == null) return 'ShowXpress was not found in Applications.';
-    await Process.run('open', [a]);
-    return null;
+    try {
+      if (await openApp(a) == 0) return null;
+    } on ProcessException {
+      // The system launcher itself couldn't start.
+    }
+    return 'Could not open ShowXpress. Try opening it from Finder.';
+  }
+
+  Future<int> openApp(String path) async {
+    final result = await Process.run('open', [path]);
+    return result.exitCode;
   }
 
   /// Tells each ShowXpress app to quit. osascript is not waited for: it can

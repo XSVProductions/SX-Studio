@@ -146,6 +146,10 @@ Future<void> _sender((DmxSpec, SendPort, SendPort?) args) async {
   });
 
   timer = Timer.periodic(const Duration(milliseconds: 25), (_) {
+    if (dmxEnded(out)) {
+      unawaited(stop());
+      return;
+    }
     for (final g in glides.values) {
       final d = g.target - g.current;
       g.current = d.abs() < 3 ? g.target : g.current + d * 0.45;

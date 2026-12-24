@@ -157,6 +157,7 @@ Future<DmxOutput> openDmx(DmxSpec spec, {SendPort? artNetOriginRelay}) async => 
 /// True once [out] has stopped by itself: a helper ended or an Enttec Pro
 /// was unplugged. The player then opens it again.
 bool dmxEnded(DmxOutput out) => switch (out) {
+  FakeDmx(:final logPath?) => File('${File(logPath).parent.path}${Platform.pathSeparator}_iface_unplugged').existsSync(),
   HelperDmx(:final alive) => !alive,
   EnttecProDmx(:final alive) => !alive,
   MultiDmx(:final parts) => parts.any(dmxEnded),

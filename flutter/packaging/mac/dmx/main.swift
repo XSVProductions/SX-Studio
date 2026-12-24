@@ -11,6 +11,7 @@
 //   sxh_dmx --dir <ShowXpress folder> [--probe]     --probe = report what it finds and exit
 import AppKit
 import Foundation
+import IOKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 func say(_ s: String) { print(s); fflush(stdout) }
@@ -74,6 +75,35 @@ func driverText(_ p: UnsafeRawPointer?) -> String {
     return String(cString: b)
 }
 
+// Watch only one unambiguous interface. The driver gives us a name, not a USB ID.
+// Never guess from a partial scan, a vendor alone or the driver's send result.
+func usbIDs(_ match: CFDictionary?, product: String? = nil) -> [UInt64]? {
+    var it: io_iterator_t = 0
+    guard let match = match, IOServiceGetMatchingServices(0, match, &it) == KERN_SUCCESS, it != 0 else { return nil }
+    defer { IOObjectRelease(it) }
+    var ids: [UInt64] = []
+    while true {
+        let device = IOIteratorNext(it)
+        if device == 0 { break }
+        defer { IOObjectRelease(device) }
+        if let product = product {
+            guard let vendor = IORegistryEntryCreateCFProperty(device, "idVendor" as CFString, nil, 0)?.takeRetainedValue() as? NSNumber else { return nil }
+            if vendor.intValue != 0x1069 { continue }
+            guard let name = IORegistryEntryCreateCFProperty(device, "USB Product Name" as CFString, nil, 0)?.takeRetainedValue() as? String,
+                  name.trimmingCharacters(in: .whitespaces).uppercased() == product.uppercased() else { return nil }
+        }
+        var id: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(device, &id) == KERN_SUCCESS, id != 0 else { return nil }
+        ids.append(id)
+    }
+    return IOIteratorIsValid(it) != 0 ? ids : nil
+}
+
+func interfaceID(_ name: String) -> UInt64? {
+    guard !name.contains("|"), let ids = usbIDs(IOServiceMatching("IOUSBHostDevice"), product: name), ids.count == 1 else { return nil }
+    return ids[0]
+}
+
 _ = efkCheck()
 let names = driverText(efkNames())
 let iface = names.trimmingCharacters(in: CharacterSet(charactersIn: "| "))
@@ -83,6 +113,7 @@ if iface.isEmpty || names.hasPrefix("err") {
     exit(0)
 }
 if probe { say("OK \(iface.uppercased())"); say("loaded: \(loadedEFK())"); exit(0) }
+let candidate = interfaceID(iface)
 _ = efkOpen()
 _ = efkStream()
 say("OK \(iface.uppercased())")
@@ -159,6 +190,27 @@ let reader = Thread {
     lineArrived()
 }
 reader.start()
+
+// Keep registry polling off the frame thread. An error breaks the sequence of misses.
+if let id = candidate, interfaceID(iface) == id {
+    Thread.detachNewThread {
+        var missed = false
+        while true {
+            Thread.sleep(forTimeInterval: 0.5)
+            let absent = usbIDs(IORegistryEntryIDMatching(id))?.isEmpty == true
+            if absent && missed {
+                lock.lock()
+                let wasRunning = running
+                running = false
+                lock.unlock()
+                if wasRunning { say("ERR DMX interface disconnected.") }
+                lineArrived()
+                return
+            }
+            missed = absent
+        }
+    }
+}
 
 func sendFrame(_ b: [UInt8]) {
     var o = b

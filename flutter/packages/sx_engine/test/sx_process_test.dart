@@ -2,12 +2,12 @@ import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
 class _Os implements SxOs {
-  var procs = <SxProc>[];
+  List<SxProc>? procs = [];
   var asks = 0, launches = 0;
   String? launchError;
 
   @override
-  List<SxProc> processes() {
+  List<SxProc>? processes() {
     asks++;
     return procs;
   }
@@ -38,6 +38,8 @@ void main() {
     test('only the main program counts, not helpers or SX Studio', () {
       for (final exe in [
         '/Applications/ShowXpress/TheLightingController.app/Contents/MacOS/TheLightingController',
+        '/Applications/Helper Tools/TheLightingController.app/Contents/MacOS/TheLightingController',
+        '/Users/sxh/Applications/ShowXpress.app/Contents/MacOS/ShowXpress',
         '/Users/dj/Applications/ShowXpress.app/Contents/MacOS/ShowXpress',
       ]) {
         expect(isMacSxExe(exe), isTrue, reason: exe);
@@ -45,6 +47,7 @@ void main() {
       for (final exe in [
         '/sbin/launchd',
         '/Applications/ShowXpress/TheLightingController.app/Contents/MacOS/TheLightingControllerHelper',
+        '/Applications/ShowXpress.app/Contents/MacOS/ShowXpressSXH',
         '/Applications/SX Studio.app/Contents/MacOS/SXHelper',
         '/Applications/SX Studio.app/Contents/Resources/TheLightingController',
       ]) {
@@ -93,6 +96,20 @@ void main() {
       expect(sx.running, isTrue);
       expect(sx.running, isTrue);
       expect(os.asks, 1);
+    });
+
+    test('a failed process scan keeps the last status but cannot launch or close a stale process', () async {
+      final os = _Os()..procs = [(pid: 1, exe: 'x')];
+      final sx = DesktopSxApp(os);
+      expect(sx.running, isTrue);
+      os.procs = null;
+      expect((await sx.close()).ok, isFalse);
+      expect(sx.running, isTrue);
+      expect((await sx.launch()).ok, isFalse);
+      expect(os.launches, 0);
+      os.procs = [];
+      expect((await sx.close()).ok, isTrue);
+      expect(sx.running, isFalse);
     });
 
     test('launch says when ShowXpress is already open, and passes on a missing install', () async {

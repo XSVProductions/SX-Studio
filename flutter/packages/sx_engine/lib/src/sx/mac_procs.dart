@@ -24,13 +24,15 @@ void macFree(Pointer<NativeType> p) => _free(p.cast<Void>());
 /// Mac, and the engine asks once a second, so every other call waited behind
 /// it. This takes about a millisecond. A process that has finished but is
 /// still listed (a zombie) has no path and is left out, as `ps`'s `Z` ones were.
-List<({int pid, String exe})> macProcesses() {
+/// Returns null if the process table could not be read.
+List<({int pid, String exe})>? macProcesses() {
   const pathMax = 4096; // PROC_PIDPATHINFO_MAXSIZE
   final room = _listAllPids(nullptr, 0) + 64; // a few may start in between
-  if (room <= 64) return const [];
+  if (room <= 64) return null;
   final pids = macAlloc<Int32>(room * 4), path = macAlloc<Uint8>(pathMax);
   try {
     final n = _listAllPids(pids.cast(), room * 4);
+    if (n <= 0) return null;
     final found = <({int pid, String exe})>[];
     for (var i = 0; i < n && i < room; i++) {
       final len = _pidPath(pids[i], path.cast(), pathMax);

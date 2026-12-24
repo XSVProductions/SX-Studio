@@ -12,8 +12,8 @@ import 'windows_desk.dart';
 
 /// What differs between Windows and macOS: finding, opening and closing ShowXpress.
 abstract interface class SxOs {
-  /// ShowXpress's running processes, asked fresh.
-  List<SxProc> processes();
+  /// ShowXpress's running processes, asked fresh. Null if the process list was unavailable.
+  List<SxProc>? processes();
 
   /// Opens ShowXpress. Returns null, or why it couldn't.
   Future<String?> launch();
@@ -35,14 +35,19 @@ class DesktopSxApp implements SxApp {
   List<SxProc> _procs = const [];
   DateTime? _at;
 
-  List<SxProc> _fresh() {
+  static const _unavailable = 'Could not check whether ShowXpress is open. Try again.';
+
+  // Keep the last status on a failed poll. Never act on old process IDs.
+  List<SxProc>? _fresh() {
     _at = DateTime.now();
-    return _procs = os.processes();
+    final current = os.processes();
+    if (current != null) _procs = current;
+    return current;
   }
 
   List<SxProc> get _cached {
     final at = _at;
-    if (at == null || DateTime.now().difference(at) > const Duration(seconds: 1)) return _fresh();
+    if (at == null || DateTime.now().difference(at) > const Duration(seconds: 1)) _fresh();
     return _procs;
   }
 
@@ -51,7 +56,9 @@ class DesktopSxApp implements SxApp {
 
   @override
   Future<ToolResult> launch() async {
-    if (_fresh().isNotEmpty) return const ToolResult(ok: true, out: '  ShowXpress is already open', extra: {'already': true});
+    final ps = _fresh();
+    if (ps == null) return ToolResult.failed(_unavailable);
+    if (ps.isNotEmpty) return const ToolResult(ok: true, out: '  ShowXpress is already open', extra: {'already': true});
     final error = await os.launch();
     _at = null;
     if (error != null) return ToolResult.failed(error);
@@ -61,6 +68,7 @@ class DesktopSxApp implements SxApp {
   @override
   Future<ToolResult> close({bool force = false}) async {
     final ps = _fresh();
+    if (ps == null) return ToolResult.failed(_unavailable);
     if (ps.isEmpty) return const ToolResult(ok: true, out: "  ShowXpress isn't open", extra: {'none': true});
     if (force) {
       // stuck (no window, or it never finished closing): stop it, anything not saved is lost
@@ -69,7 +77,7 @@ class DesktopSxApp implements SxApp {
       }
       await Future<void>.delayed(const Duration(milliseconds: 800));
       // the old app sends the error text along even when it worked
-      return ToolResult(ok: _fresh().isEmpty, out: '  ShowXpress was force closed', error: 'ShowXpress could not be stopped - restart the computer.');
+      return ToolResult(ok: _fresh()?.isEmpty == true, out: '  ShowXpress was force closed', error: 'ShowXpress could not be stopped - restart the computer.');
     }
     await os.askToClose(ps);
     return const ToolResult(ok: true, out: '  ShowXpress was asked to close');
@@ -138,10 +146,7 @@ class WindowsSx implements SxOs {
 /// ShowXpress on a Mac: `TheLightingController.app`.
 class MacSx implements SxOs {
   @override
-  List<SxProc> processes() => [
-    for (final x in macProcesses())
-      if (isMacSxExe(x.exe)) x,
-  ];
+  List<SxProc>? processes() => macProcesses()?.where((x) => isMacSxExe(x.exe)).toList();
 
   /// ShowXpress's app: in Applications, or in a ShowXpress folder there (the
   /// download's layout, with the interface driver next to the app), else

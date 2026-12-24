@@ -17,13 +17,13 @@ import '../engine.dart';
 import '../ps_body.dart';
 
 /// The APC40 tab, and the bridge that plays its pads. The bridge starts with
-/// the engine on Windows (the engine's tick calls [Apc40Runner.step]) and
+/// the engine on Windows and in the Mac app ([Apc40Runner.step]) and
 /// stops with it. Phones reach all three routes, as before.
 ///
 /// Port of `/api/apc40*`, `Send-Apc40Json` and the APC40 block of `df_aim_gui.ps1`.
 void registerApc40Routes(Engine e) {
   final runner = Apc40Runner(
-    enabled: Platform.isWindows && e.config.showPath == null,
+    enabled: Apc40Runner.canRun(windows: Platform.isWindows, macMidi: macMidiAvailable, showPath: e.config.showPath),
     showRoot: () => e.show().root,
     layoutFile: () => apc40LayoutFile(e.workspace.preferences),
     sxRunning: () => !e.workspace.studio && e.sx.running,

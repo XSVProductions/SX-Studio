@@ -53,6 +53,15 @@ void main() {
     await t.dispose();
   });
 
+  test('the bridge needs WinMM or CoreMIDI and never takes a controller on a development show', () {
+    for (final windows in [true, false]) {
+      for (final macMidi in [true, false]) {
+        expect(Apc40Runner.canRun(windows: windows, macMidi: macMidi, showPath: null), windows || macMidi);
+        expect(Apc40Runner.canRun(windows: windows, macMidi: macMidi, showPath: t.root), isFalse);
+      }
+    }
+  });
+
   test('starts, connects, plays pads and faders, reloads, and stops with a last status', () async {
     final r = runner();
     expect(r.status(), isNull);

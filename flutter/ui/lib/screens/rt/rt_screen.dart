@@ -124,6 +124,10 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
 
   String _hint(AppState app, RtPreview? d) {
     if (d == null) return '';
+    if (d.install.old) {
+      return 'Update RIG ID first: its colors can point to the wrong movers.'
+          '${app.sxBlocks ? ' The update waits until ShowXpress closes.' : ' Then play it again and check every spot.'}';
+    }
     if (app.sxBlocks) return 'ShowXpress is open. A save waits until it closes (it rewrites the 2D view when it closes).';
     final n = _placed(d).length, f = _free.length;
     if (n == 0 && f == 0) return 'Put at least one mover on a truss or the grid.';
@@ -228,7 +232,7 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
                 OutlinedButton(onPressed: d != null && dirty ? () => _edit(() => _reset(d)) : null, child: const Text('Undo')),
                 _saveMap.wrap(
                   FilledButton(
-                    onPressed: d != null && (placed.isNotEmpty || free.isNotEmpty) ? () => _reviewMap(placed, free) : null,
+                    onPressed: d != null && !d.install.old && (placed.isNotEmpty || free.isNotEmpty) ? () => _reviewMap(placed, free) : null,
                     style: sxPhone(context) ? FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)) : null,
                     child: Text(sxPhone(context) ? 'Review map' : 'Review map changes'),
                   ),
@@ -314,10 +318,15 @@ class _RtScreenState extends State<RtScreen> with ShowWatcher, RigReloads {
   Widget _install(RtPreview d, TextStyle b) {
     final i = d.install;
     final String before, after, button;
-    if (!i.scene || !i.button) {
+    if (i.old) {
+      (before, after, button) = (
+        'The ',
+        " scene in the show is out of date. Its colors don't match the ones below, so you could pick the wrong movers. "
+            'Update it, play it again and check every spot. Saving is off until then.',
+        'Update RIG ID',
+      );
+    } else if (!i.scene || !i.button) {
       (before, after, button) = ('The ', " button isn't in the show yet.", 'Add RIG ID to the SETUP page');
-    } else if (i.old) {
-      (before, after, button) = ('The ', ' scene in the show is an old one (colors too close to tell apart, or no visible flash).', 'Update RIG ID');
     } else {
       return const SizedBox.shrink();
     }

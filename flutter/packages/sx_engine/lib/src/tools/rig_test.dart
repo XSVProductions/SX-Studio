@@ -40,10 +40,6 @@ const _looks = [
   (n: 'Purple', v: 36, hex: 'b030ff'),
 ];
 
-/// Wheel values of the looks before 2.0.28 that only that scene used (light
-/// green, sky blue). A RIG ID scene with one of them is out of date.
-const _oldColors = [41, 17];
-
 /// Shutter value for the pulsing looks (what SLOW STROBE uses on this rig).
 const _flashShutter = 195;
 
@@ -167,22 +163,38 @@ int? _setupPage(LiveInfo info) {
   return null;
 }
 
-/// True for an out of date RIG ID scene: from before v1.4.10 (amber, a flash
-/// that didn't show) or before 2.0.28 (light green and sky blue).
-bool _oldScene(ShowEnv env) {
+/// True when the RIG ID scene doesn't light every head in the look the Rig
+/// Test screen shows for it: a scene from an older version, an old copy an
+/// import brought back, or a head added to the show since. Picking by its
+/// looks would name the wrong heads.
+bool _oldScene(ShowEnv env, List<Mover> heads) {
   final f = env.file('scenes/$_sceneName');
   if (!f.existsSync()) return false;
   final t = readText(f.path);
-  final s = RegExp('name="shutter" value="$_flashShutter"', caseSensitive: false);
-  return !s.hasMatch(t) || _oldColors.any((v) => RegExp('name="color" value="$v"', caseSensitive: false).hasMatch(t));
+  final blocks = {for (final m in RegExp(r'<Fixture\b[^>]*\bid="(\d+)"[^>/]*>(.*?)</Fixture>', caseSensitive: false, dotAll: true).allMatches(t)) m[1]!: m[2]!};
+  int? value(String block, String channel) {
+    for (final m in RegExp(r'<Channel\b[^>]*>', caseSensitive: false).allMatches(block)) {
+      if (!RegExp('\\bname="${RegExp.escape(channel)}"', caseSensitive: false).hasMatch(m[0]!)) continue;
+      return int.tryParse(RegExp(r'\bvalue="(\d+)"', caseSensitive: false).firstMatch(m[0]!)?[1] ?? '');
+    }
+    return null;
+  }
+
+  return heads.any((h) {
+    final b = blocks[h.id];
+    if (b == null) return true;
+    return value(b, 'color') != _look(h).v ||
+        (value(b, 'shutter') == _flashShutter) != (_style(h) == 1) ||
+        ((value(b, '8 facet prism') ?? 0) > 0) != (_style(h) == 2);
+  });
 }
 
-RtInstall _installState(ShowEnv env) {
+RtInstall _installState(ShowEnv env, List<Mover> heads) {
   final info = LiveInfo.read(env);
   final btn = info.buttons.where((b) => psEq(b.name, _sceneName)).toList();
   return RtInstall(
     scene: env.file('scenes/$_sceneName').existsSync(),
-    old: _oldScene(env),
+    old: _oldScene(env, heads),
     button: btn.isNotEmpty,
     setupPage: _setupPage(info),
     where: btn.isEmpty ? '' : '${btn.first.pageName}, line ${btn.first.keys['line'] ?? ''}, column ${btn.first.keys['column'] ?? ''}',
@@ -261,7 +273,7 @@ RtPreview rtPreview(ShowEnv env) {
     show: env.root,
     saved: st.saved,
     extra: st.extra || extraUsed,
-    install: _installState(env),
+    install: _installState(env, heads),
     heads: [
       for (final h in heads) RtHead(id: h.id, num: h.num, label: h.label, look: _look(h).n, hex: _look(h).hex, flash: _style(h) == 1, prism: _style(h) == 2),
     ],
@@ -282,7 +294,7 @@ String rtInstall(ShowEnv env) {
   env.requireSxClosed();
   final out = <String>[];
   final writes = RigWrites();
-  final wasOld = _oldScene(env);
+  final wasOld = _oldScene(env, heads);
   final scenePath = env.path('scenes/$_sceneName');
   if (wasOld || !File(scenePath).existsSync()) {
     writes.add(scenePath, _idSceneText(env, heads), bom: false);
@@ -292,10 +304,15 @@ String rtInstall(ShowEnv env) {
   final info = LiveInfo.read(env, ini);
   if (!info.buttons.any((b) => psEq(b.name, _sceneName))) {
     final pg = _setupPage(info);
-    if (pg == null) throw ToolError('No live page called SETUP found. NOTHING was changed.');
-    final (line, column) = addLiveButton(ini, info, pg, _sceneName, 'RIG ID', cols: [for (var c = 3; c <= 10; c++) c, 1, 2]);
-    writes.add(ini.path, ini.lines.join(ini.nl), bom: ini.bom);
-    out.add('  CHANGED  added the RIG ID button to the SETUP page (line $line, column $column)');
+    if (pg == null) {
+      // an out of date scene blocks Rig Test's save, so it is still updated
+      if (!wasOld) throw ToolError('No live page called SETUP found. NOTHING was changed.');
+      out.add('  no live page called SETUP, so no RIG ID button was added');
+    } else {
+      final (line, column) = addLiveButton(ini, info, pg, _sceneName, 'RIG ID', cols: [for (var c = 3; c <= 10; c++) c, 1, 2]);
+      writes.add(ini.path, ini.lines.join(ini.nl), bom: ini.bom);
+      out.add('  CHANGED  added the RIG ID button to the SETUP page (line $line, column $column)');
+    }
   }
   writes.commit();
   if (out.isEmpty) out.add('  nothing to change - RIG ID is already there');
@@ -307,11 +324,20 @@ String rtInstall(ShowEnv env) {
 /// (a third mover on a tower, the stage, a video wall), head id to place.
 /// Returns the report text, which ends with the `RIGHEADS:` and `SKIPHEADS:`
 /// lines the server uses to update Tonight's Rig and SKIP FLASH.
+///
+/// Refuses while the RIG ID scene is out of date: the heads were then picked
+/// by looks that belong to other heads.
 String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra, Map<String, RtPlace> free = const {}}) {
   final heads = _heads(env);
   final ini = _TwoD.read(env);
   if (env.sxRunning()) {
     throw ToolError('ShowXpress is OPEN - NOTHING was changed. Close ShowXpress (save first) and try again. (ShowXpress rewrites the 2D view when it closes.)');
+  }
+  if (_oldScene(env, heads)) {
+    throw ToolError(
+      'The RIG ID scene is out of date, so its colors can point to the wrong movers. NOTHING was changed. '
+      'Press Update RIG ID in Rig Test, play RIG ID again and check every spot, then save.',
+    );
   }
   final byId = {for (final h in heads) h.id: h};
   final slotOf = <String, RtSlot>{};

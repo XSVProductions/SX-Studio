@@ -62,6 +62,20 @@ void main() {
     expect(rtInstall(env()), contains('nothing to change'));
   });
 
+  test('mixed-case RIG ID blocks a stale save, is updated in place and keeps its spelling on the button', () {
+    write('scenes/Rig Id.Scex', '<Scene/>');
+    expect(rtPreview(env()).install.old, isTrue);
+    expect(() => rtApply(env(), {'tl-l': _id(1)}, extra: false), throwsA(isA<ToolError>()));
+    rtInstall(env());
+    expect(rtPreview(env()).install.old, isFalse);
+    expect(read('scenes/Rig Id.Scex'), contains('<Fixture id='));
+    expect(read('Live/live.ini'), contains('name = Rig Id.Scex'));
+  });
+
+  test('ambiguous RIG ID names are rejected even when one is an exact match', () {
+    expect(() => rigIdFileName(['RIG ID.scex', 'Rig Id.scex']), throwsA(isA<ToolError>().having((e) => e.message, 'reason', contains('case'))));
+  });
+
   test('a RIG ID scene with the old light green or sky blue counts as out of date and is rewritten', () {
     rtInstall(env());
     final fresh = read('scenes/RIG ID.scex');

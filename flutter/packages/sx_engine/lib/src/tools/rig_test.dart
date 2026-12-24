@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../ps_compat.dart';
@@ -24,6 +25,19 @@ import 'rig.dart';
 // sky blue) too close to green and blue to tell apart, and truss spots only.
 
 const _sceneName = 'RIG ID.scex';
+
+/// Use the spelling on disk, including on case-sensitive volumes.
+String rigIdFileName(Iterable<String> names) {
+  final matches = names.where((name) => psEq(name, _sceneName)).toList();
+  if (matches.length > 1) throw ToolError('More than one RIG ID scene differs only by case. Keep just one in the scenes folder and try again.');
+  return matches.firstOrNull ?? _sceneName;
+}
+
+File _idFile(ShowEnv env) {
+  final dir = Directory(env.path('scenes'));
+  final name = dir.existsSync() ? rigIdFileName(dir.listSync().whereType<File>().map((f) => p.basename(f.path))) : _sceneName;
+  return File(p.join(dir.path, name));
+}
 
 /// Tilt 242/48: beams angled down, a bit past the dance floor center.
 const _idTilt = (242, 48);
@@ -167,8 +181,7 @@ int? _setupPage(LiveInfo info) {
 /// Test screen shows for it: a scene from an older version, an old copy an
 /// import brought back, or a head added to the show since. Picking by its
 /// looks would name the wrong heads.
-bool _oldScene(ShowEnv env, List<Mover> heads) {
-  final f = env.file('scenes/$_sceneName');
+bool _oldScene(File f, List<Mover> heads) {
   if (!f.existsSync()) return false;
   final t = readText(f.path);
   final blocks = {for (final m in RegExp(r'<Fixture\b[^>]*\bid="(\d+)"[^>/]*>(.*?)</Fixture>', caseSensitive: false, dotAll: true).allMatches(t)) m[1]!: m[2]!};
@@ -192,9 +205,10 @@ bool _oldScene(ShowEnv env, List<Mover> heads) {
 RtInstall _installState(ShowEnv env, List<Mover> heads) {
   final info = LiveInfo.read(env);
   final btn = info.buttons.where((b) => psEq(b.name, _sceneName)).toList();
+  final scene = _idFile(env);
   return RtInstall(
-    scene: env.file('scenes/$_sceneName').existsSync(),
-    old: _oldScene(env, heads),
+    scene: scene.existsSync(),
+    old: _oldScene(scene, heads),
     button: btn.isNotEmpty,
     setupPage: _setupPage(info),
     where: btn.isEmpty ? '' : '${btn.first.pageName}, line ${btn.first.keys['line'] ?? ''}, column ${btn.first.keys['column'] ?? ''}',
@@ -294,10 +308,10 @@ String rtInstall(ShowEnv env) {
   env.requireSxClosed();
   final out = <String>[];
   final writes = RigWrites();
-  final wasOld = _oldScene(env, heads);
-  final scenePath = env.path('scenes/$_sceneName');
-  if (wasOld || !File(scenePath).existsSync()) {
-    writes.add(scenePath, _idSceneText(env, heads), bom: false);
+  final scene = _idFile(env);
+  final wasOld = _oldScene(scene, heads);
+  if (wasOld || !scene.existsSync()) {
+    writes.add(scene.path, _idSceneText(env, heads), bom: false);
     out.add('  CHANGED  ${wasOld ? 'updated' : 'made'} the scene RIG ID (140 #1-#8 solid, #9-#16 the same colours pulsing)');
   }
   final ini = LiveIni.read(env);
@@ -309,7 +323,7 @@ String rtInstall(ShowEnv env) {
       if (!wasOld) throw ToolError('No live page called SETUP found. NOTHING was changed.');
       out.add('  no live page called SETUP, so no RIG ID button was added');
     } else {
-      final (line, column) = addLiveButton(ini, info, pg, _sceneName, 'RIG ID', cols: [for (var c = 3; c <= 10; c++) c, 1, 2]);
+      final (line, column) = addLiveButton(ini, info, pg, p.basename(scene.path), 'RIG ID', cols: [for (var c = 3; c <= 10; c++) c, 1, 2]);
       writes.add(ini.path, ini.lines.join(ini.nl), bom: ini.bom);
       out.add('  CHANGED  added the RIG ID button to the SETUP page (line $line, column $column)');
     }
@@ -333,7 +347,7 @@ String rtApply(ShowEnv env, Map<String, String> assign, {required bool extra, Ma
   if (env.sxRunning()) {
     throw ToolError('ShowXpress is OPEN - NOTHING was changed. Close ShowXpress (save first) and try again. (ShowXpress rewrites the 2D view when it closes.)');
   }
-  if (_oldScene(env, heads)) {
+  if (_oldScene(_idFile(env), heads)) {
     throw ToolError(
       'The RIG ID scene is out of date, so its colors can point to the wrong movers. NOTHING was changed. '
       'Press Update RIG ID in Rig Test, play RIG ID again and check every spot, then save.',

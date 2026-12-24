@@ -94,6 +94,31 @@ void main() {
     expect(pick([('F', 'Google Drive')]), '');
   });
 
+  test("import keeps this computer's scene when a button plays it and Google Drive lacks it", () {
+    String ini(List<String> names) =>
+        '[live]\n\n[page1]\nname = MAIN\n\n${[for (final (i, n) in names.indexed) '[page1_button${i + 1}]\nname = $n\n'].join('\n')}';
+    here('Live/live.ini').writeAsStringSync(ini(['A.scex', 'B.scex', 'NOWHERE.scex']));
+    here('scenes/UNUSED.scex').writeAsStringSync('old');
+    driveSync(env, at);
+    there('scenes/B.scex').deleteSync();
+    there('scenes/UNUSED.scex').deleteSync();
+    there('scenes/A.scex').writeAsStringSync('newer A');
+    here('scenes/B.scex').writeAsStringSync('my B');
+
+    final out = driveImport(env, at);
+    expect(here('scenes/A.scex').readAsStringSync(), 'newer A');
+    expect(here('scenes/B.scex').readAsStringSync(), 'my B');
+    expect(here('scenes/UNUSED.scex').existsSync(), isFalse, reason: 'no button plays it, so the import decides');
+    expect(out, contains('Google Drive was missing 1 scene(s) your buttons play. Kept the ones from this computer, so check them: B'));
+    expect(out, contains('1 button(s) play a scene that is on neither computer: NOWHERE'));
+    expect(there('scenes/B.scex').existsSync(), isFalse, reason: 'import never writes to Google Drive');
+  });
+
+  test('sync says which scenes the buttons play are missing', () {
+    here('Live/live.ini').writeAsStringSync('[live]\n\n[page1]\nname = MAIN\n\n[page1_button1]\nname = A.scex\n\n[page1_button2]\nname = GONE.scex\n');
+    expect(driveSync(env, at), contains('WARNING: 1 scene(s) your buttons play are not on Google Drive: GONE'));
+  });
+
   test('sync and import refuse while ShowXpress is open', () {
     final open = ShowEnv(show, sxRunning: () => true);
     expect(() => driveSync(open, at), throwsA(isA<ToolError>().having((e) => e.message, 'message', startsWith('ShowXpress is OPEN - NOTHING was copied'))));

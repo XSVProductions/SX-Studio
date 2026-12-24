@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../player/win32.dart' show kernel32, winAlloc, winFree, toWide, fromWide;
+import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../ps_compat.dart';
@@ -20,7 +21,9 @@ import '../ps_compat.dart';
 //   Import   the Google Drive copy replaces the show here. Everything is read
 //            into a temp folder first, so a failed read changes nothing. The
 //            old show is kept as a backup (newest 3). This computer's window
-//            layout, error log and sync notes stay.
+//            layout, error log and sync notes stay, and so does a scene a
+//            button plays when the Google Drive copy lacks it (new after
+//            2.0.46: 15 scenes were lost to such an import).
 //
 // Port of `gdrive.ps1`.
 
@@ -231,6 +234,29 @@ Iterable<(String, File)> _files(String dir) sync* {
   }
 }
 
+/// The files the live buttons of [show] play that aren't in it, by button
+/// name. Empty when its live.ini can't be read: Health reports that.
+List<String> _missingScenes(ShowEnv show) {
+  try {
+    return {
+      for (final b in LiveInfo.read(show).buttons)
+        if (b.name.isNotEmpty && scenePath(show, b.name) == null) b.name,
+    }.toList();
+  } on ToolError {
+    return const [];
+  } on FormatException {
+    return const [];
+  } on FileSystemException {
+    return const [];
+  }
+}
+
+/// "BLUSH, CHASE, PINK and 12 more", without the file endings.
+String _sceneNames(List<String> files) {
+  final names = [for (final f in files) p.basenameWithoutExtension(f)];
+  return names.length <= 5 ? names.join(', ') : '${names.take(5).join(', ')} and ${names.length - 5} more';
+}
+
 /// Copies a file and its modified time, like `Copy-Item`.
 void _copy(File from, String to) {
   Directory(p.dirname(to)).createSync(recursive: true);
@@ -272,11 +298,13 @@ String driveSync(ShowEnv env, DrivePlaces at) {
     }
   }
   _writeState(env.path(syncStateFile), {'synced': sortableTime(env.now()), 'target': dest});
+  final missing = _missingScenes(ShowEnv(dest));
   return [
     '  Google Drive folder: $dest',
     '  CHANGED  $copied file(s) copied, $same already up to date',
     if (newer > 0) '  $newer file(s) are newer on Google Drive - left alone',
     if (failed.isNotEmpty) '  WARNING: could not copy ${failed.length}: ${failed.take(5).join(', ')}',
+    if (missing.isNotEmpty) '  WARNING: ${missing.length} scene(s) your buttons play are not on Google Drive: ${_sceneNames(missing)}',
   ].join('\n');
 }
 
@@ -313,6 +341,22 @@ String driveImport(ShowEnv env, DrivePlaces at) {
     throw ToolError(
       "Couldn't read ${failed.length} file(s) from Google Drive (${failed.take(3).join(', ')}) - is this computer online and has Google Drive finished syncing? NOTHING was changed.",
     );
+  }
+  // a scene a button plays that Google Drive lacks: this computer's one stays
+  final staged = ShowEnv(stage.path), kept = <String>[], gone = <String>[];
+  for (final name in _missingScenes(staged)) {
+    final mine = scenePath(env, name);
+    if (mine == null || !p.isWithin(root, mine)) {
+      gone.add(name);
+      continue;
+    }
+    try {
+      _copy(File(mine), p.join(stage.path, p.relative(mine, from: root)));
+      kept.add(name);
+    } on FileSystemException {
+      stage.deleteSync(recursive: true);
+      throw ToolError("Google Drive doesn't have ${p.basename(mine)} and this computer's copy couldn't be read. NOTHING was changed.");
+    }
   }
   // 2) this computer's own files go along into the new copy (window layout
   //    only from Google Drive if this computer has none)
@@ -365,5 +409,8 @@ String driveImport(ShowEnv env, DrivePlaces at) {
     '  Google Drive folder: $dest',
     '  CHANGED  show replaced with the Google Drive copy ($n files) in $root',
     if (bName.isNotEmpty) '  old show kept as a backup: ${p.join(bk, bName)}',
+    if (kept.isNotEmpty)
+      '  WARNING: Google Drive was missing ${kept.length} scene(s) your buttons play. Kept the ones from this computer, so check them: ${_sceneNames(kept)}',
+    if (gone.isNotEmpty) '  WARNING: ${gone.length} button(s) play a scene that is on neither computer: ${_sceneNames(gone)}',
   ].join('\n');
 }

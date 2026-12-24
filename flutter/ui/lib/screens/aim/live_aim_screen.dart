@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -114,6 +115,7 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
 
   @override
   void dispose() {
+    _dragging = false;
     _lock.stop();
     _pump.close();
     _focus.dispose();
@@ -155,6 +157,8 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
   }
 
   void _endDrag() {
+    // The original pointer can still go up after the screen has closed.
+    if (!_dragging || !mounted) return;
     _lock.stop();
     setState(() => _dragging = false);
   }
@@ -209,6 +213,10 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
   KeyEventResult _key(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = HardwareKeyboard.instance, key = e.logicalKey;
+    if (_dragging && key == LogicalKeyboardKey.escape) {
+      _endDrag();
+      return KeyEventResult.handled;
+    }
     final arrow = {
       LogicalKeyboardKey.arrowLeft: (-4.0, 0.0),
       LogicalKeyboardKey.arrowRight: (4.0, 0.0),
@@ -318,6 +326,9 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
           child: Focus(
             focusNode: _focus,
             autofocus: true,
+            onFocusChange: (focused) {
+              if (!focused && _dragging && mounted) _endDrag();
+            },
             onKeyEvent: _key,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -531,7 +542,8 @@ class _LiveAimScreenState extends State<LiveAimScreen> {
         key: const ValueKey('aim-pad'),
         gestures: {EagerGestureRecognizer: GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(EagerGestureRecognizer.new, (_) {})},
         child: MouseRegion(
-          cursor: _dragging ? SystemMouseCursors.none : SystemMouseCursors.grab,
+          // AppKit balances hide and unhide itself, even while Dart is busy.
+          cursor: _dragging && (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) ? SystemMouseCursors.none : SystemMouseCursors.grab,
           child: CustomPaint(
             painter: _PadPainter(dragging: _dragging),
             child: Container(

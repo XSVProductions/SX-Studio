@@ -79,7 +79,8 @@ func driverText(_ p: UnsafeRawPointer?) -> String {
 // Never guess from a partial scan, a vendor alone or the driver's send result.
 func usbIDs(_ match: CFDictionary?, product: String? = nil) -> [UInt64]? {
     var it: io_iterator_t = 0
-    guard let match = match, IOServiceGetMatchingServices(0, match, &it) == KERN_SUCCESS, it != 0 else { return nil }
+    guard let match = match, IOServiceGetMatchingServices(0, match, &it) == KERN_SUCCESS else { return nil }
+    if it == 0 { return [] } // success with no iterator: nothing matched
     defer { IOObjectRelease(it) }
     var ids: [UInt64] = []
     while true {

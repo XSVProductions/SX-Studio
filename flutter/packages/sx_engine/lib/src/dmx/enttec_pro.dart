@@ -85,9 +85,10 @@ String? findEnttecPort() {
 }
 
 /// Try likely Enttec ports first. Even a single USB serial port could belong to another device.
+/// An Enttec's own name (its serial number starts EN) still counts when none answers, as before.
 String? pickMacEnttecPort(List<String> ports, bool Function(String) probe) {
   bool likely(String path) => path.contains('usbserial-EN');
-  return pickEnttecPort([...ports.where(likely), ...ports.where((p) => !likely(p))], probe: probe);
+  return pickEnttecPort([...ports.where(likely), ...ports.where((p) => !likely(p))], probe: probe) ?? ports.where(likely).firstOrNull;
 }
 
 /// The port the last search found, in this isolate. While it is gone (the Pro

@@ -114,7 +114,7 @@ Map<String, int> _models(ShowEnv env) {
   if (!d.existsSync()) return const {};
   final out = <String, int>{};
   final channel = RegExp(r'^Channel = ', caseSensitive: false, multiLine: true);
-  for (final f in d.listSync().whereType<File>()) {
+  for (final f in d.listSync().whereType<File>().where(isShowInput)) {
     final name = p.basename(f.path);
     if (!name.toLowerCase().endsWith('.txt') || name.toLowerCase().endsWith('_backup.txt')) continue;
     out[name.substring(0, name.length - 4)] = channel.allMatches(readText(f.path)).length;
@@ -136,7 +136,7 @@ Map<String, int> _uses(ShowEnv env) {
   for (final (dir, ext, rx) in [('scenes', '.scex', scene), ('Editor/Generator/projects', '.gpj', move)]) {
     final d = Directory(env.path(dir));
     if (!d.existsSync()) continue;
-    for (final f in d.listSync(recursive: true).whereType<File>()) {
+    for (final f in d.listSync(recursive: true).whereType<File>().where(isShowInput)) {
       if (!f.path.toLowerCase().endsWith(ext)) continue;
       final String text;
       try {

@@ -857,7 +857,7 @@ String _skipReason(String path) => switch (p.basename(path).toLowerCase()) {
 
 Set<String> _inventory(String path) => {
   for (final e in Directory(path).listSync(recursive: true, followLinks: false))
-    if (e is! Directory) p.relative(e.path, from: path).replaceAll(r'\', '/'),
+    if (e is! Directory && !isShowJunk(e.path)) p.relative(e.path, from: path).replaceAll(r'\', '/'),
 };
 
 SxShow _readArchive(String path) {

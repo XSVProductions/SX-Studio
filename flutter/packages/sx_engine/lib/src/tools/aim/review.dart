@@ -180,7 +180,7 @@ Set<String> _aimInputs(ShowEnv show) => {
   ])
     if (show.file(rel).existsSync()) rel,
   if (Directory(show.path('fixtures')).existsSync())
-    for (final f in Directory(show.path('fixtures')).listSync(followLinks: false).whereType<File>()) p.relative(f.path, from: show.root),
+    for (final f in Directory(show.path('fixtures')).listSync(followLinks: false).whereType<File>().where(isShowInput)) p.relative(f.path, from: show.root),
 };
 
 /// Reports which fixture and channel entries change in a staged scene file.

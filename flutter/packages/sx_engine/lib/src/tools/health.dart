@@ -483,7 +483,7 @@ _Scan _scanShow(ShowEnv env) {
   for (final (dir, ext) in [('scenes', '.scex'), ('Editor/Generator/projects', '.gpj')]) {
     final d = Directory(env.path(dir));
     if (!d.existsSync()) continue;
-    for (final f in d.listSync().whereType<File>()) {
+    for (final f in d.listSync().whereType<File>().where(isShowInput)) {
       if (!f.path.toLowerCase().endsWith(ext)) continue;
       if (!used.containsKey(p.normalize(p.absolute(f.path)).toLowerCase())) unused.add(p.basenameWithoutExtension(f.path));
     }

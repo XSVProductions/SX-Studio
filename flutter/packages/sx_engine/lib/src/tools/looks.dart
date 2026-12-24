@@ -194,7 +194,7 @@ ModelCaps _caps(_Defs defs, String model) {
 /// The show's scene file names, sorted.
 List<String> _sceneNames(ShowEnv env) => psSorted<String>(
   [
-    for (final f in Directory(env.path('scenes')).listSync().whereType<File>())
+    for (final f in Directory(env.path('scenes')).listSync().whereType<File>().where(isShowInput))
       if (p.basename(f.path).toLowerCase().endsWith('.scex')) p.basename(f.path),
   ],
   [(s) => s],

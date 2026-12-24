@@ -349,7 +349,7 @@ class EffectsControl implements PlayerEffectsLink {
         if (ini.existsSync()) ini.lastModifiedSync().microsecondsSinceEpoch,
         if (live.existsSync()) live.lastModifiedSync().microsecondsSinceEpoch,
         if (dir.existsSync())
-          for (final f in dir.listSync().whereType<File>()) f.lastModifiedSync().microsecondsSinceEpoch,
+          for (final f in dir.listSync().whereType<File>().where(isShowInput)) f.lastModifiedSync().microsecondsSinceEpoch,
         for (final rel in ['Editor/2DView/fixtures.ini', 'rig_state.json', 'rig_test.json', 'rig_layout.json', 'tonights_color.json'])
           if (env.file(rel).existsSync()) env.file(rel).lastModifiedSync().microsecondsSinceEpoch,
         if (pixelMapFile(settingsFolder).existsSync()) pixelMapFile(settingsFolder).lastModifiedSync().microsecondsSinceEpoch,

@@ -34,8 +34,6 @@ const importStateFile = 'gdrive_import.json';
 /// the first two.
 const _keepLocal = [syncStateFile, importStateFile, 'thelightingcontroller.ini', 'TheLightingController_Err.log'];
 
-final _junk = RegExp(r'(^|[\\/])(desktop\.ini|\.DS_Store|Icon\r|~\$[^\\/]*|\._[^\\/]*|[^\\/]*\.tmp)$', caseSensitive: false);
-
 /// Where sync and import read and write.
 class DrivePlaces {
   const DrivePlaces({required this.dest, required this.backups, this.my = '', this.override = '', this.appFound = false});
@@ -239,7 +237,7 @@ String driveSync(ShowEnv env, DrivePlaces at) {
   var copied = 0, newer = 0, same = 0;
   final failed = <String>[];
   for (final (rel, f) in _files(env.root)) {
-    if (psEq(rel, syncStateFile) || psEq(rel, importStateFile)) continue;
+    if (isShowJunk(rel) || psEq(rel, syncStateFile) || psEq(rel, importStateFile)) continue;
     final t = File(p.join(dest, rel));
     final fs = f.statSync();
     if (t.existsSync()) {
@@ -290,7 +288,7 @@ String driveImport(ShowEnv env, DrivePlaces at) {
   var n = 0;
   final failed = <String>[];
   for (final (rel, f) in _files(srcFull)) {
-    if (_junk.hasMatch(rel) || _keepLocal.any((k) => k.toLowerCase() == rel.toLowerCase())) continue;
+    if (isShowJunk(rel) || _keepLocal.any((k) => k.toLowerCase() == rel.toLowerCase())) continue;
     try {
       _copy(f, p.join(stage.path, rel));
       n++;

@@ -32,6 +32,18 @@ void main() {
 
   tearDown(() => tmp.deleteSync(recursive: true));
 
+  test('export skips desktop metadata and temporary files', () {
+    final junk = ['.DS_Store', 'desktop.ini', 'scenes/._A.scex', 'notes.tmp', r'scenes/~$A.scex'];
+    for (final path in junk) {
+      here(path).writeAsStringSync('ignored');
+    }
+    driveSync(env, at);
+    expect(there('scenes/A.scex').existsSync(), isTrue);
+    for (final path in junk) {
+      expect(there(path).existsSync(), isFalse, reason: path);
+    }
+  });
+
   test('a file deleted from the show stays on Google Drive, as the old sync left it', () {
     driveSync(env, at);
     here('scenes/B.scex').deleteSync();

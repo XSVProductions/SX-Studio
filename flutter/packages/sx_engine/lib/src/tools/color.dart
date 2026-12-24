@@ -67,7 +67,7 @@ String xmlEscape(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
 List<File> _sceneFiles(ShowEnv env) {
   final dir = Directory(env.path('scenes'));
   if (!dir.existsSync()) return const [];
-  final files = dir.listSync().whereType<File>().where((f) => f.path.toLowerCase().endsWith('.scex')).toList();
+  final files = dir.listSync().whereType<File>().where(isShowInput).where((f) => f.path.toLowerCase().endsWith('.scex')).toList();
   return psSorted<File>(files, [(f) => p.basename(f.path)]);
 }
 

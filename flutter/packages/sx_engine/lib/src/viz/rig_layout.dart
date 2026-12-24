@@ -284,7 +284,7 @@ Set<String> _rigInputs(ShowEnv env) => {
     if (env.file(rel).existsSync()) rel,
   for (final dir in ['fixtures', 'scenes', 'Editor/Generator/projects'])
     if (Directory(env.path(dir)).existsSync())
-      for (final file in Directory(env.path(dir)).listSync(followLinks: false).whereType<File>())
+      for (final file in Directory(env.path(dir)).listSync(followLinks: false).whereType<File>().where(isShowInput))
         if (dir == 'fixtures' || const {'.scex', '.gpj'}.contains(p.extension(file.path).toLowerCase())) p.relative(file.path, from: env.root),
 };
 

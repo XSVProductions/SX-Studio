@@ -2,6 +2,13 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+/// Finder metadata, Windows desktop files and temporary copies are not show inputs.
+final _junk = RegExp(r'(^|[\\/])(desktop\.ini|\.DS_Store|Icon\r|~\$[^\\/]*|\._[^\\/]*|[^\\/]*\.tmp)$', caseSensitive: false);
+
+bool isShowJunk(String path) => _junk.hasMatch(path);
+
+bool isShowInput(File file) => !isShowJunk(file.path);
+
 /// A tool refused or failed. [message] is the one line the user sees, and it
 /// matches the old tool's message word for word.
 class ToolError implements Exception {

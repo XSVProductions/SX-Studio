@@ -153,6 +153,7 @@ ComputerFacts _computerFacts(Engine e) {
     os: Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'mac' : 'other'),
     dmx: e.dmx.spec,
     audioInputs: ask(audioInputNames),
+    canListen: liveAudioAvailable,
     serialPorts: ask(serialPortNames),
     // winmm on Windows, the app's CoreMIDI calls on a Mac
     controllers: Platform.isWindows || macMidiAvailable,

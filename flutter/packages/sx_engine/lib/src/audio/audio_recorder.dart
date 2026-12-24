@@ -17,7 +17,7 @@ import 'music_detector.dart';
 /// The longest recording, in seconds. About 950 MB at 44.1 kHz.
 const maxRecordingS = 3 * 3600;
 
-/// Where recordings go: `Music\SX Studio recordings` in the user's folder.
+/// Where recordings go: the SX Studio recordings folder under Music.
 String defaultRecordingsFolder() {
   final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? Directory.systemTemp.path;
   return p.join(home, 'Music', 'SX Studio recordings');
@@ -64,13 +64,14 @@ class AudioRecorder {
   /// Seconds recorded.
   double get seconds => _frames / fs;
 
-  /// True once [maxRecordingS] is reached: nothing more is written.
-  bool get full => _frames >= maxRecordingS * fs;
+  /// At high input rates the WAV file's 32-bit length can run out first.
+  int get _limit => math.min(maxRecordingS * fs, (0xffffffff - 36) ~/ 2);
+  bool get full => _frames >= _limit;
 
   /// Adds mono samples (-1..1).
   void add(Float64List x) {
     if (_closed || x.isEmpty) return;
-    final n = math.min(x.length, maxRecordingS * fs - _frames);
+    final n = math.min(x.length, _limit - _frames);
     if (n <= 0) return;
     final out = ByteData(n * 2);
     for (var i = 0; i < n; i++) {

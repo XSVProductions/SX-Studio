@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
@@ -258,8 +259,24 @@ Future<void> _main((_Args, SendPort) a) async {
   owner.send(commands.sendPort);
   var settings = MusicSettings.fromJson(args.settings);
 
+  // Keep Stop responsive during the Mac permission prompt. Save a Record
+  // request (and any settings changes) for when the input is ready.
+  var stopped = false;
+  final pending = <Object?>[];
+  final subscription = commands.listen((m) {
+    if (m == 'q') {
+      stopped = true;
+    } else {
+      pending.add(m);
+    }
+  });
   final AudioInput input;
   try {
+    await requestAudioAccess(settings.device, () => stopped);
+    if (stopped) {
+      commands.close();
+      return;
+    }
     input = openAudioInput(settings.device);
   } on AudioInputError catch (e) {
     owner.send(MusicStatus(error: e.message).toJson());
@@ -306,7 +323,7 @@ Future<void> _main((_Args, SendPort) a) async {
     );
   }
 
-  commands.listen((m) {
+  void command(Object? m) {
     if (m == 'q') {
       if (!done.isCompleted) done.complete();
     } else if (m is String && m.startsWith('rec:')) {
@@ -327,12 +344,23 @@ Future<void> _main((_Args, SendPort) a) async {
       actions.settings = settings;
       det.leadS = settings.leadMs / 1000;
     }
-  });
+  }
+
+  subscription.onData(command);
+  pending.forEach(command);
+  pending.clear();
 
   final loop = Timer.periodic(const Duration(milliseconds: 5), (_) {
     out.keepUp();
     final t = now();
-    final x = input.read();
+    final Float64List x;
+    try {
+      x = input.read();
+    } on AudioInputError catch (e) {
+      owner.send(MusicStatus(error: e.message).toJson());
+      done.complete();
+      return;
+    }
     if (x.isNotEmpty) {
       fed += x.length;
       final r = rec;
@@ -365,10 +393,10 @@ Future<void> _main((_Args, SendPort) a) async {
 
   await done.future;
   loop.cancel();
+  commands.close();
   stopRecording();
   out.send(actions.releaseAll());
   await Future<void>.delayed(const Duration(milliseconds: 50));
   out.close();
   input.close();
-  commands.close();
 }

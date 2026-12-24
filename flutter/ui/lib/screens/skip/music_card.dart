@@ -209,8 +209,7 @@ class _MusicCardState extends State<MusicCard> {
               child: Text('Reading the settings.', style: Sx.sub),
             ),
           if (i != null) ...[
-            if (!i.canListen)
-              _note('Listening to the mixer works on Windows for now. To try a recording here, type file: and the path of a WAV file as the input.'),
+            if (!i.canListen) _note('Live audio is unavailable here. To try a recording, type file: and the path of a WAV file as the input.'),
             if (!i.os2lOn)
               _note(
                 "ShowXpress's VirtualDJ link is off, so it won't hear the beat or the button presses. Turn it on in ShowXpress: Preferences > Network > Virtual DJ: Enable (port ${i.os2lPort}).",
@@ -316,6 +315,9 @@ class _MusicCardState extends State<MusicCard> {
         child: Text('Not listening.', style: Sx.sub),
       );
     }
+    if (s.device.isEmpty) {
+      return Text('Opening the input. If asked, allow microphone access on the computer.', style: Sx.sub);
+    }
     final c = _sectionColor(s.section);
     final small = TextStyle(color: Sx.dim, fontSize: 12.5);
     return Container(
@@ -404,7 +406,7 @@ class _MusicCardState extends State<MusicCard> {
 
   Widget _inputRow(MusicInfo i) {
     final c = _fields['device']!;
-    final items = <String, String>{'': 'Automatic (the DM3, or the default input)', for (final d in i.devices) d: d};
+    final items = <String, String>{'': 'Automatic (DM3, Yamaha or default input)', for (final d in i.devices) d: d};
     return Wrap(
       spacing: 10,
       runSpacing: 8,

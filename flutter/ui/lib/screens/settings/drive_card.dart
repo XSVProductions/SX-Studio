@@ -62,7 +62,7 @@ class _DriveCardState extends State<DriveCard> with ShowWatcher {
     if (!await confirm(
       context,
       'Import the show from Google Drive?',
-      'The show on this computer is replaced by the Google Drive copy$saved. Anything changed here since then is lost. The old show is kept as a backup.'
+      'The show on this computer is replaced by the Google Drive copy$saved. Anything changed here since then is lost, except scenes your buttons play that Google Drive lacks. The old show is kept as a backup.'
           '${app.sxOpen ? '\n\nShowXpress is open: this waits until you close it.' : ''}',
       'Import',
     )) {

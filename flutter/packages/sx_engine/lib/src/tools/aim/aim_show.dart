@@ -134,7 +134,7 @@ class AimShow {
   void _setUpRoom() {
     final dir = Directory(gdir);
     final names = dir.existsSync()
-        ? dir.listSync().whereType<File>().map((f) => p.basename(f.path)).where((n) => n.toLowerCase().endsWith('.gpj'))
+        ? dir.listSync().whereType<File>().where(isShowInput).map((f) => p.basename(f.path)).where((n) => n.toLowerCase().endsWith('.gpj'))
         : <String>[];
     roomFiles = psSorted<String>(names.where((n) => psLike(n, 'AROUND ROOM*') || psLike(n, 'GRAND ENTRANCE*')), [(n) => n]);
     if (roomFiles.isEmpty) throw ToolError('No AROUND ROOM movement found in Generator. NOTHING was changed.');
@@ -407,7 +407,7 @@ class AimShow {
     final have = {for (final f in targetGpjs()) f.toLowerCase()};
     return psSorted<String>(
       [
-        for (final f in dir.listSync(followLinks: false).whereType<File>())
+        for (final f in dir.listSync(followLinks: false).whereType<File>().where(isShowInput))
           if (p.extension(f.path).toLowerCase() == '.gpj')
             if (p.basename(f.path) case final n
                 when !have.contains(n.toLowerCase()) && !checks.keys.any((c) => psEq(c, n)) && !likeAny(n, skip.map((s) => '$s*')))
@@ -593,7 +593,7 @@ class AimShow {
     if (!dir.existsSync()) return const [];
     final names = psSorted<String>(
       [
-        for (final f in dir.listSync(followLinks: false).whereType<File>())
+        for (final f in dir.listSync(followLinks: false).whereType<File>().where(isShowInput))
           if (p.extension(f.path).toLowerCase() == '.gpj') p.basename(f.path),
       ],
       [(n) => n],
@@ -653,7 +653,8 @@ class AimShow {
     final path = '$gdir/$name';
     if (File(path).existsSync()) return null;
     final secs = <String, List<String>>{};
-    final gpjs = psSorted<File>(Directory(gdir).listSync().whereType<File>().where((f) => f.path.toLowerCase().endsWith('.gpj')), [(f) => p.basename(f.path)]);
+    final files = Directory(gdir).listSync().whereType<File>().where(isShowInput);
+    final gpjs = psSorted<File>(files.where((f) => f.path.toLowerCase().endsWith('.gpj')), [(f) => p.basename(f.path)]);
     final idLine = RegExp(r'^ID = ', caseSensitive: false);
     for (final f in gpjs) {
       for (final s in _fixtureSections(f.path)) {

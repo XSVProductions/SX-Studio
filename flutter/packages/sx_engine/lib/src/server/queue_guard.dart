@@ -22,7 +22,7 @@ Map<String, String> _snapshot(ShowEnv current, ApiRoute route) {
     current.path('rig_test.json'),
     if (route.path == '/api/compare/artnet' || route.path == '/api/remote/enable') paramIniPath(current),
     if (Directory(current.path('fixtures')).existsSync())
-      for (final f in Directory(current.path('fixtures')).listSync(followLinks: false).whereType<File>()) f.path,
+      for (final f in Directory(current.path('fixtures')).listSync(followLinks: false).whereType<File>().where(isShowInput)) f.path,
   };
   return {for (final path in paths) p.normalize(p.absolute(path)): File(path).existsSync() ? sha256.convert(File(path).readAsBytesSync()).toString() : '-'};
 }

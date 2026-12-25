@@ -17,6 +17,7 @@ import '../../sx/desktop_sx_app.dart';
 import '../../sx/sx_app.dart';
 import '../../system/laptop.dart';
 import '../../tools/computer_check.dart';
+import '../../tools/mac_preshow.dart';
 import '../../tools/player_check.dart';
 import '../../tools/preshow.dart';
 import '../engine.dart';
@@ -80,7 +81,8 @@ void registerPreshowRoutes(Engine e) {
     };
     if (studio || running) items.add(PreItem(group: 'Output', level: level, title: title, detail: detail));
 
-    await check('show and laptop', () async => preshowCheck(env, laptopCheck, project: project?.path).items);
+    await check('show and laptop', () async => preshowCheck(env, laptopCheck, project: project?.path, mac: Platform.isMacOS).items);
+    if (Platform.isMacOS) await check('Mac hardware', () => macPreshow(env, e.dmx.spec, project: project?.path));
     await check('SX Player', () async {
       final facts = e.find<PlayerCheckFacts>() ?? await _playerFacts(e, env, studio: studio);
       return playerCheck(env, facts, laptopCheck.windows ? laptopCheck.facts() : null, studio: studio);
@@ -127,6 +129,7 @@ Future<PlayerCheckFacts> _playerFacts(Engine e, ShowEnv env, {required bool stud
     dmx: e.dmx.spec,
     sxInstalled: !studio && _sxInstalled(e.sx),
     serialPorts: serialPortNames(),
+    mac: Platform.isMacOS,
     novaRunning: Platform.isWindows && await novaRunning(),
     music: e.find<MusicRunner>()?.status(),
     buttons: buttons,
@@ -153,6 +156,7 @@ ComputerFacts _computerFacts(Engine e) {
     os: Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'mac' : 'other'),
     dmx: e.dmx.spec,
     audioInputs: ask(audioInputNames),
+    canListen: liveAudioAvailable,
     serialPorts: ask(serialPortNames),
     // winmm on Windows, the app's CoreMIDI calls on a Mac
     controllers: Platform.isWindows || macMidiAvailable,

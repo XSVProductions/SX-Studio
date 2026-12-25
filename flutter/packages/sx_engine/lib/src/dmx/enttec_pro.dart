@@ -2,6 +2,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
+
 import '../player/win32.dart';
 import 'dmx_output.dart';
 
@@ -69,20 +71,24 @@ List<String> serialPortNames() {
   }
 }
 
-/// Finds the port a Pro is on. On Windows each COM port is asked for its
-/// serial number (a quick question other devices ignore). On a Mac the
-/// Enttec's own name is used (its serial number starts EN), else the only
-/// USB serial port. Null when none is found.
+/// Ask for the serial number before selecting a port automatically.
 String? findEnttecPort() {
   final ports = serialPortNames();
   final ordered = _knownPorts.isEmpty ? ports : [...ports.where((p) => !_knownPorts.contains(p)), ...ports.where(_knownPorts.contains)];
-  final p = pickEnttecPort(ordered, probe: Platform.isWindows ? _WinSerial.probe : null);
+  final p = Platform.isMacOS ? pickMacEnttecPort(ordered, _MacProbe.probe) : pickEnttecPort(ordered, probe: Platform.isWindows ? _WinSerial.probe : null);
   _knownPorts = ports.toSet();
   if (p != null) {
     _lastFound = p;
     _goneTries = 0;
   }
   return p;
+}
+
+/// Try likely Enttec ports first. Even a single USB serial port could belong to another device.
+/// An Enttec's own name (its serial number starts EN) still counts when none answers, as before.
+String? pickMacEnttecPort(List<String> ports, bool Function(String) probe) {
+  bool likely(String path) => path.contains('usbserial-EN');
+  return pickEnttecPort([...ports.where(likely), ...ports.where((p) => !likely(p))], probe: probe) ?? ports.where(likely).firstOrNull;
 }
 
 /// The port the last search found, in this isolate. While it is gone (the Pro
@@ -136,7 +142,8 @@ class EnttecProDmx implements DmxOutput {
       throw DmxError('The Enttec DMX USB Pro on $_lastFound is unplugged. Plug it back in.');
     }
     String? p = to.port;
-    if (p == null) {
+    // A different USB device can take the same Mac path after an unplug.
+    if (p == null || (auto && Platform.isMacOS)) {
       _goneTries = 0;
       p = findEnttecPort();
     } else if (auto) {
@@ -208,6 +215,45 @@ abstract interface class _SerialPort {
 
 // ---------------------------------------------------------------- Mac and Linux: the device file
 
+// Darwin's nonblocking descriptor keeps an unrelated or silent serial device from hanging the search.
+abstract final class _MacProbe {
+  static final _lib = DynamicLibrary.process();
+  static final _open = _lib.lookupFunction<Int32 Function(Pointer<Utf8>, Int32), int Function(Pointer<Utf8>, int)>('open');
+  static final _read = _lib.lookupFunction<IntPtr Function(Int32, Pointer<Uint8>, IntPtr), int Function(int, Pointer<Uint8>, int)>('read');
+  static final _write = _lib.lookupFunction<IntPtr Function(Int32, Pointer<Uint8>, IntPtr), int Function(int, Pointer<Uint8>, int)>('write');
+  static final _close = _lib.lookupFunction<Int32 Function(Int32), int Function(int)>('close');
+
+  static bool probe(String path) {
+    const readWrite = 0x02, nonBlocking = 0x04;
+    final name = path.toNativeUtf8();
+    final buf = malloc<Uint8>(64);
+    var fd = -1;
+    try {
+      fd = _open(name, readWrite | nonBlocking);
+      if (fd < 0 || !_FileSerial.configure(path)) return false;
+      final request = enttecSerialRequest;
+      buf.asTypedList(request.length).setAll(0, request);
+      if (_write(fd, buf, request.length) != request.length) return false;
+      final got = <int>[];
+      final timer = Stopwatch()..start();
+      while (timer.elapsedMilliseconds < 450) {
+        sleep(const Duration(milliseconds: 10));
+        final n = _read(fd, buf, 64);
+        if (n <= 0) continue;
+        got.addAll(buf.asTypedList(n));
+        if (isEnttecSerialReply(got)) return true;
+      }
+      return false;
+    } on ProcessException {
+      return false;
+    } finally {
+      if (fd >= 0) _close(fd);
+      malloc.free(buf);
+      malloc.free(name);
+    }
+  }
+}
+
 class _FileSerial implements _SerialPort {
   _FileSerial(this._f);
 
@@ -217,12 +263,17 @@ class _FileSerial implements _SerialPort {
     // opened first: a Mac puts a port's settings back when the last program
     // holding it lets go, so stty's change only sticks while this holds it
     final f = File(path).openSync(mode: FileMode.writeOnlyAppend);
+    configure(path);
+    return _FileSerial(f);
+  }
+
+  static bool configure(String path) {
     final r = Process.runSync('/bin/stty', [if (Platform.isMacOS) '-f' else '-F', path, 'raw', '-echo', '250000']);
     if (r.exitCode != 0) {
       // some drivers refuse that speed. The Pro ignores the speed anyway, raw is what matters.
-      Process.runSync('/bin/stty', [if (Platform.isMacOS) '-f' else '-F', path, 'raw', '-echo']);
+      return Process.runSync('/bin/stty', [if (Platform.isMacOS) '-f' else '-F', path, 'raw', '-echo']).exitCode == 0;
     }
-    return _FileSerial(f);
+    return true;
   }
 
   final RandomAccessFile _f;

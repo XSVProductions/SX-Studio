@@ -32,6 +32,18 @@ void main() {
 
   tearDown(() => tmp.deleteSync(recursive: true));
 
+  test('export skips desktop metadata and temporary files', () {
+    final junk = ['.DS_Store', 'desktop.ini', 'scenes/._A.scex', 'notes.tmp', r'scenes/~$A.scex'];
+    for (final path in junk) {
+      here(path).writeAsStringSync('ignored');
+    }
+    driveSync(env, at);
+    expect(there('scenes/A.scex').existsSync(), isTrue);
+    for (final path in junk) {
+      expect(there(path).existsSync(), isFalse, reason: path);
+    }
+  });
+
   test('a file deleted from the show stays on Google Drive, as the old sync left it', () {
     driveSync(env, at);
     here('scenes/B.scex').deleteSync();
@@ -54,6 +66,22 @@ void main() {
     );
   });
 
+  test('Mac checks both home folders if CloudStorage is missing or has no usable account', () {
+    final home = p.join(tmp.path, 'home');
+    final plain = p.join(home, 'My Drive');
+    final legacy = p.join(home, 'Google Drive', 'My Drive');
+    final account = p.join(home, 'Library', 'CloudStorage', 'GoogleDrive-test');
+    expect(findMacDrive(home), isEmpty);
+    Directory(plain).createSync(recursive: true);
+    expect(findMacDrive(home), plain);
+    Directory(account).createSync(recursive: true);
+    Directory(legacy).createSync(recursive: true);
+    expect(findMacDrive(home), legacy);
+    final cloud = p.join(account, 'My Drive');
+    Directory(cloud).createSync();
+    expect(findMacDrive(home), cloud);
+  });
+
   test('Windows takes the first drive that is G or labelled Google, with My Drive on it', () {
     final have = {r'G:\My Drive', r'H:\My Drive', r'E:\My Drive', r'D:\My Drive'};
     String pick(List<(String, String)> drives) => pickMyDrive([for (final (l, n) in drives) (letter: l, label: n)], have.contains);
@@ -64,6 +92,31 @@ void main() {
     expect(pick([('C', ''), ('D', 'Backup')]), '');
     // labelled Google, but no My Drive folder
     expect(pick([('F', 'Google Drive')]), '');
+  });
+
+  test("import keeps this computer's scene when a button plays it and Google Drive lacks it", () {
+    String ini(List<String> names) =>
+        '[live]\n\n[page1]\nname = MAIN\n\n${[for (final (i, n) in names.indexed) '[page1_button${i + 1}]\nname = $n\n'].join('\n')}';
+    here('Live/live.ini').writeAsStringSync(ini(['A.scex', 'B.scex', 'NOWHERE.scex']));
+    here('scenes/UNUSED.scex').writeAsStringSync('old');
+    driveSync(env, at);
+    there('scenes/B.scex').deleteSync();
+    there('scenes/UNUSED.scex').deleteSync();
+    there('scenes/A.scex').writeAsStringSync('newer A');
+    here('scenes/B.scex').writeAsStringSync('my B');
+
+    final out = driveImport(env, at);
+    expect(here('scenes/A.scex').readAsStringSync(), 'newer A');
+    expect(here('scenes/B.scex').readAsStringSync(), 'my B');
+    expect(here('scenes/UNUSED.scex').existsSync(), isFalse, reason: 'no button plays it, so the import decides');
+    expect(out, contains('Google Drive was missing 1 scene(s) your buttons play. Kept the ones from this computer, so check them: B'));
+    expect(out, contains('1 button(s) play a scene that is on neither computer: NOWHERE'));
+    expect(there('scenes/B.scex').existsSync(), isFalse, reason: 'import never writes to Google Drive');
+  });
+
+  test('sync says which scenes the buttons play are missing', () {
+    here('Live/live.ini').writeAsStringSync('[live]\n\n[page1]\nname = MAIN\n\n[page1_button1]\nname = A.scex\n\n[page1_button2]\nname = GONE.scex\n');
+    expect(driveSync(env, at), contains('WARNING: 1 scene(s) your buttons play are not on Google Drive: GONE'));
   });
 
   test('sync and import refuse while ShowXpress is open', () {

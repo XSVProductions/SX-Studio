@@ -121,7 +121,7 @@ Iterable<String> _profiles(String root) {
   final d = Directory(p.join(root, 'fixtures'));
   if (!d.existsSync()) return const [];
   return [
-    for (final f in d.listSync().whereType<File>())
+    for (final f in d.listSync().whereType<File>().where(isShowInput))
       if (f.path.toLowerCase().endsWith('.txt')) 'fixtures/${p.basename(f.path)}',
   ];
 }

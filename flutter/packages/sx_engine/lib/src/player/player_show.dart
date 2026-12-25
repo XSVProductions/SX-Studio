@@ -342,7 +342,7 @@ Json playerList(ShowEnv env) {
   void addFiles(String dir, bool Function(String name) keep) {
     final d = Directory(p.join(root, dir));
     if (!d.existsSync()) return;
-    for (final e in d.listSync().whereType<File>()) {
+    for (final e in d.listSync().whereType<File>().where(isShowInput)) {
       final n = p.basename(e.path);
       if (keep(n)) files.add(n);
     }

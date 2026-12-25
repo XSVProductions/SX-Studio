@@ -107,7 +107,7 @@ class ShowChangeHistory implements SaveWatcher {
     for (final rel in ['scenes', 'Editor/Generator/projects', 'fixtures']) {
       final dir = Directory(show.path(rel));
       if (FileSystemEntity.typeSync(dir.path, followLinks: false) != FileSystemEntityType.directory) continue;
-      for (final file in dir.listSync(recursive: true, followLinks: false).whereType<File>()) {
+      for (final file in dir.listSync(recursive: true, followLinks: false).whereType<File>().where(isShowInput)) {
         final path = p.relative(file.path, from: show.root).replaceAll(r'\', '/');
         if (_managed(path)) take(path);
       }

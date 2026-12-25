@@ -26,7 +26,7 @@ const _projectFiles = {
 /// Relative show files the standalone reader can materialize. Native runtime
 /// metadata is kept separate from the paths exported to ShowXpress.
 bool workspaceFile(String rel) {
-  if (!rel.split('/').every(workspaceName)) return false;
+  if (isShowJunk(rel) || !rel.split('/').every(workspaceName)) return false;
   if (_projectFiles.contains(rel)) return true;
   final ext = p.extension(rel).toLowerCase();
   return rel.startsWith('scenes/') && (ext == '.scex' || ext == '.gpj') ||

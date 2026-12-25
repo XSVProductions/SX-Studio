@@ -56,10 +56,14 @@ void main() {
       expect(pickEnttecPort(['COM3'], probe: (_) => false), isNull);
     });
 
-    test('on a Mac by its name, else the only USB serial port', () {
-      expect(pickEnttecPort(['/dev/cu.usbmodem1', '/dev/cu.usbserial-EN123456']), '/dev/cu.usbserial-EN123456');
-      expect(pickEnttecPort(['/dev/cu.usbserial-A1']), '/dev/cu.usbserial-A1');
-      expect(pickEnttecPort(['/dev/cu.usbserial-A1', '/dev/cu.usbmodem1']), isNull);
+    test('Mac probes a lone USB device, and trusts an Enttec name when nothing answers', () {
+      const other = '/dev/cu.usbmodem1', likely = '/dev/cu.usbserial-EN123456';
+      expect(pickMacEnttecPort([other], (_) => false), isNull);
+      expect(pickMacEnttecPort([other, likely], (_) => false), likely);
+      final asked = <String>[];
+      expect(pickMacEnttecPort([other, likely], (path) => (asked..add(path)).last == other), other);
+      expect(asked, [likely, other]);
+      expect(enttecPortToOpen(other, const [], null).port, other);
     });
 
     test('a set port is used as it is', () {

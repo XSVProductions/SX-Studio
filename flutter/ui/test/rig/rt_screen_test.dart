@@ -101,6 +101,24 @@ void main() {
     await finish(tester, app);
   });
 
+  testWidgets('an out of date RIG ID turns saving off until it is updated', (tester) async {
+    final e = _engine();
+    final install = e.gets['/api/rt']!['install']! as Map;
+    e.gets['/api/rt']!['install'] = {...install, 'old': true};
+    final app = await pumpScreen(tester, e, 'rt', RtScreen.new);
+    await _place(tester, 0, 3);
+    expect(barButton<FilledButton>(tester, 'Review map changes').onPressed, isNull);
+    expect(find.textContaining('Update RIG ID first'), findsOneWidget);
+
+    e.gets['/api/rt']!['install'] = install;
+    await tap(tester, find.text('Update RIG ID'));
+    expect(e.posts.single.path, '/api/rt/install');
+    await _place(tester, 0, 3);
+    expect(find.textContaining('Update RIG ID first'), findsNothing);
+    expect(barButton<FilledButton>(tester, 'Review map changes').onPressed, isNotNull);
+    await finish(tester, app);
+  });
+
   testWidgets('middle towers count only for a bigger event', (tester) async {
     final e = _engine();
     final app = await pumpScreen(tester, e, 'rt', RtScreen.new);

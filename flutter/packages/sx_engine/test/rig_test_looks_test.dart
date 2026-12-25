@@ -62,6 +62,20 @@ void main() {
     expect(rtInstall(env()), contains('nothing to change'));
   });
 
+  test('mixed-case RIG ID blocks a stale save, is updated in place and keeps its spelling on the button', () {
+    write('scenes/Rig Id.Scex', '<Scene/>');
+    expect(rtPreview(env()).install.old, isTrue);
+    expect(() => rtApply(env(), {'tl-l': _id(1)}, extra: false), throwsA(isA<ToolError>()));
+    rtInstall(env());
+    expect(rtPreview(env()).install.old, isFalse);
+    expect(read('scenes/Rig Id.Scex'), contains('<Fixture id='));
+    expect(read('Live/live.ini'), contains('name = Rig Id.Scex'));
+  });
+
+  test('ambiguous RIG ID names are rejected even when one is an exact match', () {
+    expect(() => rigIdFileName(['RIG ID.scex', 'Rig Id.scex']), throwsA(isA<ToolError>().having((e) => e.message, 'reason', contains('case'))));
+  });
+
   test('a RIG ID scene with the old light green or sky blue counts as out of date and is rewritten', () {
     rtInstall(env());
     final fresh = read('scenes/RIG ID.scex');
@@ -69,6 +83,48 @@ void main() {
     expect(rtPreview(env()).install.old, isTrue);
     expect(rtInstall(env()), contains('updated the scene RIG ID'));
     expect(read('scenes/RIG ID.scex'), fresh);
+  });
+
+  test('a scene with the current colors on the wrong heads, or without a head, is out of date too', () {
+    rtInstall(env());
+    final fresh = read('scenes/RIG ID.scex');
+    // #3 yellow and #4 green swapped: every value is a current one
+    write(
+      'scenes/RIG ID.scex',
+      fresh
+          .replaceFirst('name="color" value="9"', 'name="color" value="x"')
+          .replaceFirst('name="color" value="13"', 'name="color" value="9"')
+          .replaceFirst('value="x"', 'value="13"'),
+    );
+    expect(rtPreview(env()).install.old, isTrue);
+    write('scenes/RIG ID.scex', fresh.replaceFirst(RegExp('      <Fixture id="${_id(5)}">.*?</Fixture>\n', dotAll: true), ''));
+    expect(rtPreview(env()).install.old, isTrue);
+    // aiming the scene somewhere else is fine
+    write('scenes/RIG ID.scex', fresh.replaceAll('name="tilt" value="242"', 'name="tilt" value="200"'));
+    expect(rtPreview(env()).install.old, isFalse);
+  });
+
+  test('an out of date RIG ID scene blocks saving until it is updated', () {
+    rtInstall(env());
+    write('scenes/RIG ID.scex', read('scenes/RIG ID.scex').replaceFirst('name="color" value="9"', 'name="color" value="41"'));
+    final map = read('Editor/2DView/fixtures.ini');
+    expect(
+      () => rtApply(env(), {'tl-l': _id(1)}, extra: false),
+      throwsA(isA<ToolError>().having((e) => e.message, 'message', allOf(contains('RIG ID scene is out of date'), contains('NOTHING was changed')))),
+    );
+    expect(read('Editor/2DView/fixtures.ini'), map);
+    expect(File(p.join(root, 'rig_test.json')).existsSync(), isFalse);
+    rtInstall(env());
+    rtApply(env(), {'tl-l': _id(1)}, extra: false);
+    expect(rtPreview(env()).assign, {'tl-l': _id(1)});
+  });
+
+  test('an out of date scene is updated even without a SETUP page for the button', () {
+    rtInstall(env());
+    write('scenes/RIG ID.scex', read('scenes/RIG ID.scex').replaceFirst('name="color" value="9"', 'name="color" value="41"'));
+    write('Live/live.ini', '[live]\n\n[page1]\nname = MAIN\nnb_buttons = 0\n');
+    expect(rtInstall(env()), contains('no live page called SETUP'));
+    expect(rtPreview(env()).install.old, isFalse);
   });
 
   test('a head anywhere on the grid: saved to the 2D view, counted as hung, and read back where it is', () {

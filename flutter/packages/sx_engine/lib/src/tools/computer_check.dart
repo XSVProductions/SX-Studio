@@ -5,7 +5,7 @@ import '../dmx/dmx_output.dart';
 // THIS COMPUTER: which of the rig checks can be done on the computer the
 // Pre-show Check runs on. A Windows laptop and a Mac can do different ones,
 // so the operator knows what to check by hand. Reads only.
-//   Music detection (Windows audio inputs), BPM input, the DMX output's
+//   Music detection, BPM input, the DMX output's
 //   driver or port, MIDI controllers, and the gear and laptop checks.
 //
 // New in SX Studio, no old tool to match.
@@ -16,6 +16,7 @@ class ComputerFacts {
     required this.os,
     required this.dmx,
     this.audioInputs = const [],
+    this.canListen = false,
     this.serialPorts = const [],
     this.controllers = false,
     this.chauvetDriver = false,
@@ -27,8 +28,9 @@ class ComputerFacts {
   /// The DMX output set in Settings.
   final DmxSpec dmx;
 
-  /// Audio inputs the music detector could listen to. Windows only.
+  /// Audio inputs the music detector could listen to.
   final List<String> audioInputs;
+  final bool canListen;
 
   /// Serial ports there are now, for an Enttec.
   final List<String> serialPorts;
@@ -55,9 +57,8 @@ List<PreItem> computerCheck(ComputerFacts f) {
   final windows = f.os == 'windows';
   final mac = f.os == 'mac';
 
-  // Music detection listens to an audio input, which SX Studio reads on Windows only.
-  if (!windows) {
-    add('info', 'Music detection needs Windows', 'Here beat buttons follow VirtualDJ or the BPM you set.');
+  if (!windows && !f.canListen) {
+    add('info', 'Live audio is unavailable here', 'Beat buttons can still follow VirtualDJ or the BPM you set.');
   } else if (f.audioInputs.isEmpty) {
     add(
       'warn',
@@ -91,7 +92,9 @@ List<PreItem> computerCheck(ComputerFacts f) {
           );
         }
       case EnttecProSpec():
-        if (f.serialPorts.isEmpty) {
+        if (mac) {
+          add('info', 'Check the Enttec in DMX output settings', 'A USB serial port alone cannot identify an Enttec.');
+        } else if (f.serialPorts.isEmpty) {
           add('warn', 'No serial port for an Enttec here', 'An Enttec shows up as a serial port once it is plugged in.', 'Plug it in.');
         } else {
           add('ok', 'An Enttec can be used here', 'Serial ports now: ${_list(f.serialPorts)}.');
@@ -111,7 +114,7 @@ List<PreItem> computerCheck(ComputerFacts f) {
     add('info', 'APC mini and APC40 do not work here', 'SX Studio reads MIDI controllers on Windows, and on a Mac in the SX Studio app.');
   }
 
-  if (!windows) {
+  if (!windows && !mac) {
     add('info', 'Gear and laptop checks need Windows', 'Check the controller, the DMX interface, the charger and sleep settings by hand.');
   }
   return items;

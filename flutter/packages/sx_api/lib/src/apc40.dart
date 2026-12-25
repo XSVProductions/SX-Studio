@@ -234,7 +234,7 @@ class Apc40Info {
   final List<Apc40Button> buttons;
   final List<Apc40Fader> faders;
 
-  /// False on a Mac, where the APC40 bridge doesn't run.
+  /// Whether this computer supports the APC40 bridge (WinMM or CoreMIDI).
   final bool windows;
 
   /// Null when the bridge never ran.

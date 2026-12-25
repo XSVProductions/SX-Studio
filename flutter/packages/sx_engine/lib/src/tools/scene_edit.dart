@@ -56,7 +56,7 @@ void _requireScenes(ShowEnv env) {
 
 /// The scene files in `scenes/`, sorted by name.
 List<File> _sceneFiles(ShowEnv env) {
-  final files = Directory(env.path('scenes')).listSync().whereType<File>().where((f) => p.basename(f.path).toLowerCase().endsWith('.scex'));
+  final files = Directory(env.path('scenes')).listSync().whereType<File>().where(isShowInput).where((f) => p.basename(f.path).toLowerCase().endsWith('.scex'));
   return psSorted<File>(files, [(f) => p.basename(f.path)]);
 }
 

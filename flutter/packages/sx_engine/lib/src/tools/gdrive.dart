@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 
 import '../player/win32.dart' show kernel32, winAlloc, winFree, toWide, fromWide;
+import '../show/live_ini.dart';
 import '../show/show_env.dart';
 import '../show/text_files.dart';
 import '../ps_compat.dart';
@@ -20,7 +21,9 @@ import '../ps_compat.dart';
 //   Import   the Google Drive copy replaces the show here. Everything is read
 //            into a temp folder first, so a failed read changes nothing. The
 //            old show is kept as a backup (newest 3). This computer's window
-//            layout, error log and sync notes stay.
+//            layout, error log and sync notes stay, and so does a scene a
+//            button plays when the Google Drive copy lacks it (new after
+//            2.0.46: 15 scenes were lost to such an import).
 //
 // Port of `gdrive.ps1`.
 
@@ -33,8 +36,6 @@ const importStateFile = 'gdrive_import.json';
 /// Files that belong to this computer. Import keeps them; sync never sends
 /// the first two.
 const _keepLocal = [syncStateFile, importStateFile, 'thelightingcontroller.ini', 'TheLightingController_Err.log'];
-
-final _junk = RegExp(r'(^|[\\/])(desktop\.ini|\.DS_Store|Icon\r|~\$[^\\/]*|\._[^\\/]*|[^\\/]*\.tmp)$', caseSensitive: false);
 
 /// Where sync and import read and write.
 class DrivePlaces {
@@ -93,9 +94,22 @@ DriveFound findDrive(String settingsDir) {
             File(p.join(Platform.environment['ProgramFiles'] ?? r'C:\Program Files', 'Google', 'Drive File Stream', 'launch.bat')).existsSync();
   String find() {
     if (override.isNotEmpty && Directory(override).existsSync()) return override;
-    if (Platform.isMacOS) {
-      final cs = Directory(p.join(_home, 'Library', 'CloudStorage'));
-      if (!cs.existsSync()) return '';
+    if (Platform.isMacOS) return findMacDrive(_home);
+    if (Platform.isWindows) {
+      final my = pickMyDrive(_windowsDrives(), (path) => FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound);
+      if (my.isNotEmpty) return my;
+    }
+    return _homeDrive(_home);
+  }
+
+  return DriveFound(my: find(), override: override, appFound: appFound);
+}
+
+/// Check the signed-in accounts first, then the older home folder locations.
+String findMacDrive(String home) {
+  final cs = Directory(p.join(home, 'Library', 'CloudStorage'));
+  try {
+    if (cs.existsSync()) {
       final dirs = [
         for (final d in cs.listSync().whereType<Directory>())
           if (psLike(p.basename(d.path), 'GoogleDrive-*')) d.path,
@@ -104,19 +118,18 @@ DriveFound findDrive(String settingsDir) {
         final my = p.join(d, 'My Drive');
         if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
       }
-      return '';
     }
-    if (Platform.isWindows) {
-      final my = pickMyDrive(_windowsDrives(), (path) => FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound);
-      if (my.isNotEmpty) return my;
-    }
-    for (final my in [p.join(_home, 'Google Drive', 'My Drive'), p.join(_home, 'My Drive')]) {
-      if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
-    }
-    return '';
+  } on FileSystemException {
+    // CloudStorage may not be readable.
   }
+  return _homeDrive(home);
+}
 
-  return DriveFound(my: find(), override: override, appFound: appFound);
+String _homeDrive(String home) {
+  for (final my in [p.join(home, 'Google Drive', 'My Drive'), p.join(home, 'My Drive')]) {
+    if (FileSystemEntity.typeSync(my) != FileSystemEntityType.notFound) return my;
+  }
+  return '';
 }
 
 /// The Windows half of `Find-MyDrive`: the first of [drives] (letter and
@@ -221,6 +234,29 @@ Iterable<(String, File)> _files(String dir) sync* {
   }
 }
 
+/// The files the live buttons of [show] play that aren't in it, by button
+/// name. Empty when its live.ini can't be read: Health reports that.
+List<String> _missingScenes(ShowEnv show) {
+  try {
+    return {
+      for (final b in LiveInfo.read(show).buttons)
+        if (b.name.isNotEmpty && scenePath(show, b.name) == null) b.name,
+    }.toList();
+  } on ToolError {
+    return const [];
+  } on FormatException {
+    return const [];
+  } on FileSystemException {
+    return const [];
+  }
+}
+
+/// "BLUSH, CHASE, PINK and 12 more", without the file endings.
+String _sceneNames(List<String> files) {
+  final names = [for (final f in files) p.basenameWithoutExtension(f)];
+  return names.length <= 5 ? names.join(', ') : '${names.take(5).join(', ')} and ${names.length - 5} more';
+}
+
 /// Copies a file and its modified time, like `Copy-Item`.
 void _copy(File from, String to) {
   Directory(p.dirname(to)).createSync(recursive: true);
@@ -239,7 +275,7 @@ String driveSync(ShowEnv env, DrivePlaces at) {
   var copied = 0, newer = 0, same = 0;
   final failed = <String>[];
   for (final (rel, f) in _files(env.root)) {
-    if (psEq(rel, syncStateFile) || psEq(rel, importStateFile)) continue;
+    if (isShowJunk(rel) || psEq(rel, syncStateFile) || psEq(rel, importStateFile)) continue;
     final t = File(p.join(dest, rel));
     final fs = f.statSync();
     if (t.existsSync()) {
@@ -262,11 +298,13 @@ String driveSync(ShowEnv env, DrivePlaces at) {
     }
   }
   _writeState(env.path(syncStateFile), {'synced': sortableTime(env.now()), 'target': dest});
+  final missing = _missingScenes(ShowEnv(dest));
   return [
     '  Google Drive folder: $dest',
     '  CHANGED  $copied file(s) copied, $same already up to date',
     if (newer > 0) '  $newer file(s) are newer on Google Drive - left alone',
     if (failed.isNotEmpty) '  WARNING: could not copy ${failed.length}: ${failed.take(5).join(', ')}',
+    if (missing.isNotEmpty) '  WARNING: ${missing.length} scene(s) your buttons play are not on Google Drive: ${_sceneNames(missing)}',
   ].join('\n');
 }
 
@@ -290,7 +328,7 @@ String driveImport(ShowEnv env, DrivePlaces at) {
   var n = 0;
   final failed = <String>[];
   for (final (rel, f) in _files(srcFull)) {
-    if (_junk.hasMatch(rel) || _keepLocal.any((k) => k.toLowerCase() == rel.toLowerCase())) continue;
+    if (isShowJunk(rel) || _keepLocal.any((k) => k.toLowerCase() == rel.toLowerCase())) continue;
     try {
       _copy(f, p.join(stage.path, rel));
       n++;
@@ -303,6 +341,22 @@ String driveImport(ShowEnv env, DrivePlaces at) {
     throw ToolError(
       "Couldn't read ${failed.length} file(s) from Google Drive (${failed.take(3).join(', ')}) - is this computer online and has Google Drive finished syncing? NOTHING was changed.",
     );
+  }
+  // a scene a button plays that Google Drive lacks: this computer's one stays
+  final staged = ShowEnv(stage.path), kept = <String>[], gone = <String>[];
+  for (final name in _missingScenes(staged)) {
+    final mine = scenePath(env, name);
+    if (mine == null || !p.isWithin(root, mine)) {
+      gone.add(name);
+      continue;
+    }
+    try {
+      _copy(File(mine), p.join(stage.path, p.relative(mine, from: root)));
+      kept.add(name);
+    } on FileSystemException {
+      stage.deleteSync(recursive: true);
+      throw ToolError("Google Drive doesn't have ${p.basename(mine)} and this computer's copy couldn't be read. NOTHING was changed.");
+    }
   }
   // 2) this computer's own files go along into the new copy (window layout
   //    only from Google Drive if this computer has none)
@@ -355,5 +409,8 @@ String driveImport(ShowEnv env, DrivePlaces at) {
     '  Google Drive folder: $dest',
     '  CHANGED  show replaced with the Google Drive copy ($n files) in $root',
     if (bName.isNotEmpty) '  old show kept as a backup: ${p.join(bk, bName)}',
+    if (kept.isNotEmpty)
+      '  WARNING: Google Drive was missing ${kept.length} scene(s) your buttons play. Kept the ones from this computer, so check them: ${_sceneNames(kept)}',
+    if (gone.isNotEmpty) '  WARNING: ${gone.length} button(s) play a scene that is on neither computer: ${_sceneNames(gone)}',
   ].join('\n');
 }

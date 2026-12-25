@@ -4,6 +4,22 @@ import 'package:sx_engine/sx_engine.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('Live Aim stops and releases output when the interface is lost', () async {
+    final tmp = Directory.systemTemp.createTempSync('sx_lost_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final log = File('${tmp.path}/frame.txt');
+    final live = await LiveDmx.start(FakeDmxSpec(log.path));
+    addTearDown(live.stop);
+    live.send('b:7:200');
+    File('${tmp.path}/_iface_unplugged').createSync();
+    final timer = Stopwatch()..start();
+    while (live.running && timer.elapsed < const Duration(seconds: 3)) {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    expect(live.running, isFalse);
+    expect(log.readAsStringSync(), isEmpty);
+  });
+
   test('live output sets bytes, glides 16-bit values, and goes dark on stop', () async {
     final tmp = Directory.systemTemp.createTempSync('sx_dmx_');
     addTearDown(() => tmp.deleteSync(recursive: true));

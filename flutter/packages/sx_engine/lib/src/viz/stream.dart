@@ -194,7 +194,7 @@ class VizStream {
         env.file('rig_test.json'),
         if (library case final source?) File(source.downloadedPath),
         if (library?.builtInPath case final builtIn?) File(builtIn),
-        if (fixtures.existsSync()) ...fixtures.listSync(followLinks: false).whereType<File>(),
+        if (fixtures.existsSync()) ...fixtures.listSync(followLinks: false).whereType<File>().where(isShowInput),
       ]..sort((a, b) => a.path.compareTo(b.path));
       final result = StringBuffer(env.root);
       result.writeln(gdtf?.generation ?? 0);

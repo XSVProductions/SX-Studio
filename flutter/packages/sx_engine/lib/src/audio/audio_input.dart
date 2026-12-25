@@ -1,9 +1,14 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
+
 import '../player/win32.dart';
+
+part 'audio_input_mac.dart';
 
 /// Somewhere the music comes from: a sound card input, or a recording played
 /// at real speed (for trying the detector without the mixer).
@@ -25,11 +30,30 @@ abstract interface class AudioInput {
 AudioInput openAudioInput(String device) {
   if (device.toLowerCase().startsWith('file:')) return WavFileInput(device.substring(5).trim());
   if (Platform.isWindows) return WaveIn.open(device);
-  throw AudioInputError('Listening to the mixer works on Windows for now. To try a recording, type file: and its path as the input.');
+  final api = _macApi;
+  if (api != null) return MacAudioIn.open(device, api);
+  throw AudioInputError('Live audio is unavailable here. To try a recording, type file: and its WAV path as the input.');
 }
 
+bool canListenToAudio({required bool windows, required bool mac, required bool macApi}) => windows || (mac && macApi);
+
+bool get liveAudioAvailable => canListenToAudio(windows: Platform.isWindows, mac: Platform.isMacOS, macApi: _macApi != null);
+
 /// The audio inputs on this computer, for the music card.
-List<String> audioInputNames() => Platform.isWindows ? WaveIn.names() : const [];
+List<String> audioInputNames() => Platform.isWindows ? WaveIn.names() : _macApi?.devices().values.toList() ?? const [];
+
+/// A blank choice prefers the mixer, then the system default (-1).
+int audioInputIndex(List<String> names, String want) {
+  final part = want.trim().toLowerCase();
+  int find(String part) => names.indexWhere((n) => n.toLowerCase().contains(part));
+  if (part.isEmpty) {
+    final dm3 = find('dm3');
+    return dm3 >= 0 ? dm3 : find('yamaha');
+  }
+  final index = find(part);
+  if (index < 0) throw AudioInputError('No audio input called $want. Is the mixer plugged in by USB?');
+  return index;
+}
 
 class AudioInputError implements Exception {
   AudioInputError(this.message);
@@ -92,14 +116,7 @@ class WaveIn implements AudioInput {
   /// first one with DM3 or Yamaha in its name, else Windows' default input.
   factory WaveIn.open(String want) {
     final all = names();
-    var id = -1; // WAVE_MAPPER: Windows' default
-    if (want.trim().isNotEmpty) {
-      id = all.indexWhere((n) => n.toLowerCase().contains(want.trim().toLowerCase()));
-      if (id < 0) throw AudioInputError('No audio input called $want. Is the mixer plugged in by USB?');
-    } else {
-      id = all.indexWhere((n) => n.toLowerCase().contains('dm3'));
-      if (id < 0) id = all.indexWhere((n) => n.toLowerCase().contains('yamaha'));
-    }
+    final id = audioInputIndex(all, want);
     final name = id >= 0 ? all[id] : 'Windows default input';
     final h = winAlloc<IntPtr>(8), fmt = winAlloc<Uint8>(18);
     try {

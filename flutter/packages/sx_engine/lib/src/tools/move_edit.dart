@@ -61,7 +61,7 @@ String _title(String f) => f.replaceFirst(RegExp(r'\.gpj$', caseSensitive: false
 /// Every `.gpj` in the projects folder, by name. Hidden files are left out,
 /// like `Get-ChildItem` does.
 List<File> _files(ShowEnv env) => psSorted<File>(
-  Directory(_gdir(env)).listSync().whereType<File>().where((f) {
+  Directory(_gdir(env)).listSync().whereType<File>().where(isShowInput).where((f) {
     final n = p.basename(f.path);
     return n.toLowerCase().endsWith('.gpj') && !n.startsWith('.');
   }),

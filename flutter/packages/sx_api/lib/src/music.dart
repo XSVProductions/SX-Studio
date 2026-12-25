@@ -42,7 +42,7 @@ class MusicSettings {
     );
   }
 
-  /// The audio input to listen to. '' = the first one with DM3 or Yamaha in its name, else Windows' default.
+  /// The audio input to listen to. '' = the first one with DM3 or Yamaha in its name, else the default input.
   final String device;
 
   /// Send every beat to ShowXpress, so its BPM scenes follow the music.
@@ -248,7 +248,7 @@ class MusicInfo {
   /// The audio inputs on this computer.
   final List<String> devices;
 
-  /// False where listening isn't built yet (a Mac) or not allowed (a phone's own audio).
+  /// The computer running the engine supports live audio input.
   final bool canListen;
 
   /// ShowXpress Preferences > Network > Virtual DJ is enabled, and its port.

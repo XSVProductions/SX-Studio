@@ -396,7 +396,7 @@ bool sxIsSettingsSource(String rel) => rel == _apc40Key;
 Set<String> _listed(String root) => {
   for (final dir in ['scenes', 'Editor/Generator/projects'])
     if (Directory(p.join(root, dir)).existsSync())
-      for (final f in Directory(p.join(root, dir)).listSync(recursive: true).whereType<File>())
+      for (final f in Directory(p.join(root, dir)).listSync(recursive: true).whereType<File>().where(isShowInput))
         if (_showFileRx.hasMatch(f.path)) p.relative(f.path, from: root).replaceAll(r'\', '/'),
 };
 

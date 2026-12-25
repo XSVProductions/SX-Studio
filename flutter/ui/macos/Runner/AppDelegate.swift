@@ -1,4 +1,7 @@
+import AudioToolbox
+import AVFoundation
 import Cocoa
+import CoreAudio
 import CoreMIDI
 import FlutterMacOS
 
@@ -18,6 +21,7 @@ class AppDelegate: FlutterAppDelegate {
   // when a controller is plugged in or out, and before the Dart engine
   // starts, so it finds the MIDI calls (SxMidi below).
   let midiClient: OSStatus = SxMidi.publish()
+  let audioAPI: Void = SxAudio.publish()
 
   // The app outlives its window, as the old server did (MainFlutterWindow).
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -261,4 +265,221 @@ func sxMidiSysex(_ h: Int32, _ data: UnsafePointer<UInt8>, _ length: Int32) -> I
 /// Closes [h]. Its callback is never called once this returns.
 func sxMidiClose(_ h: Int32) {
   SxMidi.shared.close(h)
+}
+
+// Audio input for sx_engine's music isolate. Only discovery runs on the
+// engine. No capture device or permission prompt is opened at startup.
+final class SxAudio {
+  static func publish() {
+    let ids: @convention(c) (UnsafeMutablePointer<UInt32>?, Int32) -> Int32 = sxAudioIDs
+    let name: @convention(c) (UInt32, UnsafeMutablePointer<UInt8>, Int32) -> Int32 = sxAudioName
+    let access: @convention(c) (Int32) -> Int32 = sxAudioAccess
+    let open: @convention(c) (UInt32, UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? = sxAudioOpen
+    let read: @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Float>, Int32) -> Int32 = sxAudioRead
+    let close: @convention(c) (UnsafeMutableRawPointer) -> Void = sxAudioClose
+    let addresses = [
+      unsafeBitCast(ids, to: UInt.self), unsafeBitCast(name, to: UInt.self),
+      unsafeBitCast(access, to: UInt.self), unsafeBitCast(open, to: UInt.self),
+      unsafeBitCast(read, to: UInt.self), unsafeBitCast(close, to: UInt.self),
+    ]
+    setenv("SX_AUDIO_API", "1," + addresses.map { String($0) }.joined(separator: ","), 1)
+  }
+
+  private let device: AudioDeviceID
+  private let rate: Double
+  private let channels: Int
+  private var queue: AudioQueueRef?
+  private let lock = NSLock()
+  private static let capacity = 65536
+  private let ring = UnsafeMutablePointer<Float>.allocate(capacity: SxAudio.capacity)
+  private var head = 0
+  private var count = 0
+  private var nextCheck: UInt64 = 0
+  private var lastData = DispatchTime.now().uptimeNanoseconds
+
+  init(_ device: AudioDeviceID, _ rate: Double, _ channels: Int) {
+    self.device = device
+    self.rate = rate
+    self.channels = channels
+  }
+
+  deinit { ring.deallocate() }
+
+  func start(_ uid: CFString) -> Bool {
+    let bytes = UInt32(channels * MemoryLayout<Float>.size)
+    var format = AudioStreamBasicDescription(
+      mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+      mBytesPerPacket: bytes, mFramesPerPacket: 1, mBytesPerFrame: bytes,
+      mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
+    let context = Unmanaged.passUnretained(self).toOpaque()
+    var created: AudioQueueRef?
+    guard AudioQueueNewInput(&format, sxAudioReceive, context, nil, nil, 0, &created) == noErr,
+          let q = created else { return false }
+    queue = q
+    var deviceUID = uid
+    let status = withUnsafePointer(to: &deviceUID) {
+      AudioQueueSetProperty(q, kAudioQueueProperty_CurrentDevice, $0, UInt32(MemoryLayout<CFString>.size))
+    }
+    guard status == noErr else { return false }
+    for _ in 0..<6 {
+      var buffer: AudioQueueBufferRef?
+      guard AudioQueueAllocateBuffer(q, UInt32(rate / 100) * bytes, &buffer) == noErr,
+            let b = buffer, AudioQueueEnqueueBuffer(q, b, 0, nil) == noErr else { return false }
+    }
+    guard AudioQueueStart(q, nil) == noErr else { return false }
+    lastData = DispatchTime.now().uptimeNanoseconds
+    return true
+  }
+
+  // The queue thread never waits for Dart. Take USB 1 and 2 (the DJ feed
+  // on a DM3), or the one channel of a mono input. Keep the newest frames.
+  func receive(_ buffer: AudioQueueBufferRef) {
+    guard lock.try() else { return }
+    defer { lock.unlock() }
+    let samples = buffer.pointee.mAudioData.assumingMemoryBound(to: Float.self)
+    let frames = Int(buffer.pointee.mAudioDataByteSize) / (channels * MemoryLayout<Float>.size)
+    var at = (head + count) % Self.capacity
+    for i in 0..<frames {
+      let j = i * channels
+      let sample = channels == 1 ? samples[j] : (samples[j] + samples[j + 1]) * 0.5
+      ring[at] = sample.isFinite ? min(1, max(-1, sample)) : 0
+      at = (at + 1) % Self.capacity
+    }
+    count += frames
+    if count > Self.capacity {
+      head = at
+      count = Self.capacity
+    }
+  }
+
+  // Poll the hardware on the reader's thread, even when callbacks dry up.
+  func read(_ out: UnsafeMutablePointer<Float>, _ size: Int) -> Int32 {
+    let now = DispatchTime.now().uptimeNanoseconds
+    if now >= nextCheck {
+      nextCheck = now + 200_000_000
+      var alive: UInt32 = 0
+      var current = 0.0
+      guard audioProperty(device, kAudioDevicePropertyDeviceIsAlive, &alive), alive != 0,
+            audioProperty(device, kAudioDevicePropertyNominalSampleRate, &current) else { return -1 }
+      if current != rate { return -2 }
+    }
+    lock.lock()
+    defer { lock.unlock() }
+    let n = min(count, size)
+    if n == 0 { return now - lastData > 2_000_000_000 ? -1 : 0 }
+    lastData = now
+    let first = min(n, Self.capacity - head)
+    out.update(from: ring + head, count: first)
+    if n > first { (out + first).update(from: ring, count: n - first) }
+    head = (head + n) % Self.capacity
+    count -= n
+    return Int32(n)
+  }
+
+  func close() {
+    if let q = queue {
+      // Synchronous disposal ends callbacks before their context goes away.
+      AudioQueueStop(q, true)
+      AudioQueueDispose(q, true)
+      queue = nil
+    }
+  }
+}
+
+private let audioSystem = AudioObjectID(kAudioObjectSystemObject)
+
+private func audioAddress(_ selector: AudioObjectPropertySelector,
+                          _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+  return AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+}
+
+private func audioProperty<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+  var address = audioAddress(selector)
+  var size = UInt32(MemoryLayout<T>.size)
+  return withUnsafeMutablePointer(to: &value) {
+    AudioObjectGetPropertyData(id, &address, 0, nil, &size, $0) == noErr
+  }
+}
+
+private func audioString(_ id: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> CFString? {
+  var value: Unmanaged<CFString>?
+  guard audioProperty(id, selector, &value) else { return nil }
+  return value?.takeRetainedValue()
+}
+
+private func audioChannels(_ id: AudioDeviceID) -> Int {
+  var address = audioAddress(kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeInput)
+  var size: UInt32 = 0
+  guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
+  let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+  defer { raw.deallocate() }
+  guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, raw) == noErr else { return 0 }
+  let buffers = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+  return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+}
+
+// Query the count first. Use stable device IDs, not list positions, when
+// getting the names and opening a device. Output-only devices have no name here.
+func sxAudioIDs(_ ids: UnsafeMutablePointer<UInt32>?, _ capacity: Int32) -> Int32 {
+  var address = audioAddress(kAudioHardwarePropertyDevices)
+  let stride = UInt32(MemoryLayout<AudioDeviceID>.stride)
+  var size: UInt32 = 0
+  guard AudioObjectGetPropertyDataSize(audioSystem, &address, 0, nil, &size) == noErr else { return 0 }
+  if let ids = ids {
+    size = min(size, UInt32(capacity) * stride)
+    guard AudioObjectGetPropertyData(audioSystem, &address, 0, nil, &size, ids) == noErr else { return 0 }
+  }
+  return Int32(size / stride)
+}
+
+func sxAudioName(_ id: UInt32, _ buf: UnsafeMutablePointer<UInt8>, _ size: Int32) -> Int32 {
+  guard audioChannels(id) > 0, let name = audioString(id, kAudioObjectPropertyName) else { return 0 }
+  let bytes = (name as String).utf8.prefix(Int(size))
+  for (i, byte) in bytes.enumerated() { buf[i] = byte }
+  return Int32(bytes.count)
+}
+
+func sxAudioAccess(_ request: Int32) -> Int32 {
+  switch AVCaptureDevice.authorizationStatus(for: .audio) {
+  case .authorized: return 1
+  case .notDetermined:
+    if request != 0 { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
+    return 0
+  default: return -1
+  }
+}
+
+func sxAudioOpen(_ id: UInt32, _ fs: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
+  var device = id
+  if device == 0 && !audioProperty(audioSystem, kAudioHardwarePropertyDefaultInputDevice, &device) { return nil }
+  var rate = 0.0
+  let channels = audioChannels(device)
+  guard channels > 0, let uid = audioString(device, kAudioDevicePropertyDeviceUID),
+        audioProperty(device, kAudioDevicePropertyNominalSampleRate, &rate),
+        rate >= 100, rate <= Double(Int32.max),
+        rate / 100 * Double(channels) * 4 <= Double(UInt32.max) else { return nil }
+  let input = SxAudio(device, rate, channels)
+  guard input.start(uid) else {
+    input.close()
+    return nil
+  }
+  fs.pointee = Int32(rate.rounded())
+  return Unmanaged.passRetained(input).toOpaque()
+}
+
+private func sxAudioReceive(_ context: UnsafeMutableRawPointer?, _ queue: AudioQueueRef, _ buffer: AudioQueueBufferRef,
+                            _ time: UnsafePointer<AudioTimeStamp>, _ packets: UInt32, _ descriptions: UnsafePointer<AudioStreamPacketDescription>?) {
+  guard let context = context else { return }
+  Unmanaged<SxAudio>.fromOpaque(context).takeUnretainedValue().receive(buffer)
+  AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
+}
+
+func sxAudioRead(_ handle: UnsafeMutableRawPointer, _ out: UnsafeMutablePointer<Float>, _ size: Int32) -> Int32 {
+  return Unmanaged<SxAudio>.fromOpaque(handle).takeUnretainedValue().read(out, Int(size))
+}
+
+func sxAudioClose(_ handle: UnsafeMutableRawPointer) {
+  let input = Unmanaged<SxAudio>.fromOpaque(handle).takeRetainedValue()
+  input.close()
 }

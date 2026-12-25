@@ -130,6 +130,13 @@ class _Biquad {
   _Biquad.highPass(double f0, double fs) : this._(false, f0, fs);
 
   _Biquad._(bool low, double f0, double fs) {
+    // A headset may supply only 8 kHz. Above Nyquist a low-pass lets
+    // everything through and a high-pass has nothing left to measure.
+    if (f0 >= fs / 2) {
+      b0 = low ? 1 : 0;
+      b1 = b2 = a1 = a2 = 0;
+      return;
+    }
     const q = 0.7071;
     final w0 = 2 * math.pi * f0 / fs, c = math.cos(w0), a = math.sin(w0) / (2 * q);
     final a0 = 1 + a;

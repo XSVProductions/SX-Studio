@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:sx_api/sx_api.dart';
 import 'package:sx_engine/sx_engine.dart';
 import 'package:sx_engine/src/server/queue_guard.dart';
+import 'package:sx_engine/src/show/workspace_files.dart';
 import 'package:test/test.dart';
 
 // Saves queued while ShowXpress is open are kept on disk, so a restart or a
@@ -54,6 +55,24 @@ void main() {
     recheck: recheck,
     file: () => file,
   );
+
+  test('Finder files stay out of scene lists and snapshots and cannot invalidate a queued Rig Test save', () {
+    final env = ShowEnv(tmp.path);
+    final rt = route('/api/rt/apply');
+    void add(String path) => env.file(path)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('<Scene/>');
+    add('scenes/RED.scex');
+    final check = captureQueuedShow(() => env, rt);
+    for (final path in ['fixtures/.DS_Store', 'fixtures/._Light.txt', 'scenes/._RED.scex', 'Editor/Generator/projects/._Spin.gpj']) {
+      add(path);
+    }
+    expect(check(), isNull);
+    expect(snapshotWorkspace(env.root).keys, ['scenes/RED.scex']);
+    expect(sceneList(env).scenes.single.file, 'RED.scex');
+    add('scenes/BLUE.scex');
+    expect(check(), isNotNull);
+  });
 
   test('queued saves come back after a restart and run once', () async {
     final first = queue();

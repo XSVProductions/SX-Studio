@@ -189,13 +189,13 @@ void main() {
     await end();
   });
 
-  testWidgets('on a Mac the status line says the APC40 works on Windows', (t) async {
+  testWidgets('the status line explains where the APC40 works without a MIDI backend', (t) async {
     final c = Canned({
       '/api/apc40': _info(windows: false),
       '/api/apc40/status': {'ok': true, 'status': null},
     });
     final (_, end) = await pumpScreen(t, c, Apc40Screen.new, tab: 'apc40');
-    expect(find.textContaining('The APC40 works with SX Studio on Windows.', findRichText: true), findsOneWidget);
+    expect(find.textContaining('The APC40 needs Windows or the SX Studio app on a Mac.', findRichText: true), findsOneWidget);
     await end();
   });
 

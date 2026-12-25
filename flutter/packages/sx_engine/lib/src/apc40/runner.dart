@@ -63,10 +63,10 @@ class Apc40Runner {
     _stateKnown = true;
   }
 
-  /// False on a Mac or Linux, in tests and with a show given for
-  /// development: then nothing ever starts (the old rule: not on a Mac, not
-  /// with `-TestRoot`, which would take the real APC40).
+  /// Development shows must never take the real controller.
   final bool enabled;
+
+  static bool canRun({required bool windows, required bool macMidi, required String? showPath}) => (windows || macMidi) && showPath == null;
 
   /// The show folder. Throws `ToolError` when there is none, and the bridge
   /// is tried again later.
@@ -177,7 +177,7 @@ class Apc40Runner {
   /// to 4 seconds. `Stop-Apc40`.
   ///
   /// The old app killed the process when it didn't stop in time. An isolate
-  /// is not killed here: winmm could still call into it, which would crash
+  /// is not killed here: the MIDI driver could still call into it, which would crash
   /// the whole app. The engine is on its way out anyway.
   Future<void> stop() async {
     _stateTimer?.cancel();

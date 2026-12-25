@@ -62,7 +62,7 @@ String flipApply(ShowEnv env, Map<String, Flip> flip) {
   var nScene = 0, nMove = 0, nVal = 0;
   for (final d in [env.path('scenes'), env.path('Editor/Generator/projects')]) {
     if (!Directory(d).existsSync()) continue;
-    for (final f in Directory(d).listSync().whereType<File>()) {
+    for (final f in Directory(d).listSync().whereType<File>().where(isShowInput)) {
       final ext = p.extension(f.path).toLowerCase();
       if (ext != '.scex' && ext != '.gpj') continue;
       final t = readText(f.path);

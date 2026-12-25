@@ -33,7 +33,8 @@ class RtInstall {
   /// True when `scenes/RIG ID.scex` exists.
   final bool scene;
 
-  /// True when that scene is a version from before the looks were fixed.
+  /// True when that scene lights a head in another look than [RtHead] says.
+  /// Rig Test refuses to save until it is updated.
   final bool old;
 
   /// True when a live button plays it.

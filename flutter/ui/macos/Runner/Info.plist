@@ -28,6 +28,8 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SX Studio listens to your selected input to follow the beat and record audio when you choose Record.</string>
 	<!-- The visualiser's WKWebView loads the app's IPv4 loopback server. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

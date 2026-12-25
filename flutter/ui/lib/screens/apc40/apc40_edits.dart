@@ -264,7 +264,7 @@ enum Apc40Dot { amber, green, red }
 /// part, the rest, and the last pad pressed.
 ({Apc40Dot dot, String bold, String text, String last}) apc40StatusLine(bool windows, Apc40Status? s, {bool studio = false, bool player = false}) {
   if (!windows) {
-    return (dot: Apc40Dot.amber, bold: '', text: 'The APC40 works with SX Studio on Windows. You can still set up its pages here.', last: '');
+    return (dot: Apc40Dot.amber, bold: '', text: 'The APC40 needs Windows or the SX Studio app on a Mac. You can still set up its pages here.', last: '');
   }
   if (s == null || !s.running) return (dot: Apc40Dot.amber, bold: '', text: 'APC40 not connected', last: '');
   switch (s.apc) {

@@ -69,14 +69,21 @@ class HelperDmx implements DmxOutput {
       throw DmxError('The DMX interface did not answer.');
     }
     if (line.startsWith('OK ')) {
-      unawaited(_drain(lines));
-      return HelperDmx._(line.substring(3), proc);
+      final output = HelperDmx._(line.substring(3), proc);
+      unawaited(output._watch(lines));
+      return output;
     }
     await proc.exitCode.timeout(const Duration(seconds: 3), onTimeout: () => proc.kill() ? -1 : -1);
     if (line == 'ERR none') throw DmxError(dmxNotFound);
     if (line.startsWith('ERR ')) throw DmxError(line.substring(4));
     final first = const LineSplitter().convert(await err).firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
     throw DmxError("The DMX output didn't start: $first");
+  }
+
+  Future<void> _watch(StreamIterator<String> lines) async {
+    while (await lines.moveNext()) {
+      if (lines.current == 'ERR DMX interface disconnected.') _alive = false;
+    }
   }
 
   @override
@@ -93,7 +100,7 @@ class HelperDmx implements DmxOutput {
 
   @override
   void send(Uint8List frame, {bool force = false}) {
-    if (_closed) return;
+    if (_closed || !_alive) return;
     final b = StringBuffer();
     for (var i = 0; i < dmxFrameSize; i++) {
       if (frame[i] == _sent[i]) continue;
@@ -122,14 +129,10 @@ class HelperDmx implements DmxOutput {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    _write('q');
+    if (_alive) _write('q');
     unawaited(_proc.stdin.close().catchError((Object _) {}));
     await _proc.exitCode.timeout(const Duration(seconds: 4), onTimeout: () => _proc.kill() ? -1 : -1);
   }
-}
-
-Future<void> _drain(StreamIterator<String> lines) async {
-  while (await lines.moveNext()) {}
 }
 
 /// True when the Mac program or library [f] holds Intel code and no Apple
